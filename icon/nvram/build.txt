@@ -1,0 +1,18 @@
+# Build icon/nvram/nvram with the ICON's own C compiler (Quantum C 3.00),
+# on an emulated fileserver whose hard disk has it (/cmds/cc). From the repo:
+#   icon-cli serve --hd YOUR-IMAGE-WITH-CC &
+#   icon-ci script icon/nvram/build.txt
+# The disk image file is not changed (the server never saves it unasked).
+power 0
+login
+floppy-new
+put fd icon/nvram/nvram.c /nvram.c --text
+put fd icon/nvram/nvstub.a /nvstub.a --text
+run mkdir 1:/tmp/nvbuild
+run cd 1:/tmp/nvbuild
+run copy 2:/nvram.c 1:/tmp/nvbuild/nvram.c
+run copy 2:/nvstub.a 1:/tmp/nvbuild/nvstub.a
+run --timeout 600 cc nvram.c nvstub.a c=nvram
+run copy 1:/tmp/nvbuild/nvram 2:/nvram
+get fd /nvram icon/nvram/nvram
+run 2:/nvram

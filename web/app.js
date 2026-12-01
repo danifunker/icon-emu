@@ -1209,8 +1209,9 @@ function pumpTyping() {
 // ---- Main loop
 // ---- NVRAM: each machine's 16-word settings chip (boot order, node number,
 // memory, monitor...). A slot uses the built-in settings until it is given its
-// own NVRAM; that is kept in this browser with whatever the ICON writes to it,
-// as the real EEPROM keeps it. Files are 32 bytes, each word low byte first,
+// own NVRAM, or the ICON writes something different to its chip; its own NVRAM
+// is kept in this browser with whatever the ICON writes to it, as the real
+// EEPROM keeps it. Files are 32 bytes, each word low byte first,
 // as a chip programmer reads the NMC9306.
 const NV_KEY = (slot) => `icon-emu.nvram.${slot}`;
 const toHex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");

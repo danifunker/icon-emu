@@ -11,3 +11,4 @@ web/version.json
 testdata/
 .DS_Store
 ._*
+/icon/nvram/nvram

@@ -113,7 +113,7 @@ get hd /user/icon/sorted.txt sorted.txt --text
 
 ### NVRAM
 
-Each slot starts with built-in NVRAM settings (fileserver node 1; workstations node 15 + slot, booting from node 1). `--nvram SLOT=FILE` or `icon-ci nvram SLOT load|set` gives a slot its own NVRAM. It is used exactly as it is at power-on, so its node number, boot order and memory size apply. It keeps whatever the ICON writes to it across power cycles, for as long as the server runs. Save it with `nvram SLOT save FILE`.
+Each slot starts with built-in NVRAM settings (fileserver node 1; workstations node 15 + slot, booting from node 1). `--nvram SLOT=FILE` or `icon-ci nvram SLOT load|set` gives a slot its own NVRAM. It is used exactly as it is at power-on, so its node number, boot order and memory size apply. It keeps whatever the ICON writes to it across power cycles, for as long as the server runs. A slot on the built-in settings gets its own NVRAM when it powers off after the ICON wrote something different to its chip (with `nvram`, `node_info` or `set_boot_type`). Save it with `nvram SLOT save FILE`.
 
 An image file is 32 bytes: 16 words, each **low byte first**, as an EPROM programmer saves the ICON's NMC9306 chip. `icon-cli nvram` reads and edits one with no machine running:
 

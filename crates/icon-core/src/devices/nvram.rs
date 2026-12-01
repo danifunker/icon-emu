@@ -180,6 +180,19 @@ pub mod presets {
         };
     }
 
+    /// Keep what the ICON wrote to a slot's chip, as the real EEPROM would.
+    /// A slot with its own NVRAM takes the chip's words; a slot on the
+    /// built-in image gets its own NVRAM only once the chip differs from that
+    /// image, so a machine nobody reconfigured keeps following the Memory
+    /// setting. Returns true if `own` changed.
+    pub fn keep_written(own: &mut Option<[u16; 16]>, chip: [u16; 16], builtin: [u16; 16]) -> bool {
+        if *own == Some(chip) || (own.is_none() && chip == builtin) {
+            return false;
+        }
+        *own = Some(chip);
+        true
+    }
+
     /// The built-in image for a network slot: the fileserver in slot 0,
     /// otherwise a workstation as node 15 + slot booting from server 1.
     pub fn for_slot(slot: usize, ram_kb: u32) -> [u16; 16] {
@@ -214,5 +227,27 @@ pub mod presets {
             0xEC2E, 0x5173, 0x3C02, 0x5173, 0x3C02, 0x2838, 0x442C, 0x0041,
             0x3C3C, 0x0300, 0x1001, 0xF4F4, 0x0001, 0xFFFB, 0xFFFF, 0xFFFF,
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::presets::{for_slot, keep_written};
+
+    #[test]
+    fn keeps_what_the_icon_writes() {
+        let builtin = for_slot(1, 512);
+        // Rewriting the built-in values leaves the slot on the built-in image.
+        let mut own = None;
+        assert!(!keep_written(&mut own, builtin, builtin));
+        assert_eq!(own, None);
+        // A real change gives the slot its own NVRAM.
+        let mut chip = builtin;
+        chip[13] = (chip[13] & !0xC) | 0x4; // monitor = rgb
+        assert!(keep_written(&mut own, chip, builtin));
+        assert_eq!(own, Some(chip));
+        // From then on the slot follows the chip, even back to the built-in words.
+        assert!(keep_written(&mut own, builtin, builtin));
+        assert_eq!(own, Some(builtin));
     }
 }
