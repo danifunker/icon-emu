@@ -439,7 +439,16 @@ The emulator renders the icon_emul levels with red and blue exchanged: `0:000 1:
 
 **Monochrome:**
 - `int 5Ch` function 0Eh (set colour, kern:748B) maps a 2-bit-per-component RGB to a nibble through the 64-byte table at kern:755D. It uses the high nibble (a grey level) when `sys+6Eh` bit 2 is set [C].
-- FA8A (latch) is 0 for B/W and 1 for colour monitors [C: win_mgr 0x4EC7/0x4EFB; dev:2C93 writes `~sys+6Eh & 1`]. **[I]** It selects the composite/mono vs RGB output.
+- FA8A (latch) is 0 for B/W and 1 for colour monitors [C: win_mgr 0x4EC7/0x4EFB; dev:2C93 writes `~sys+6Eh & 1`]. **[I]** It selects the composite/mono vs RGB output. (Note: `sys+6Eh` is NVRAM w13's low byte, so dev's `~sys+6Eh & 1` is 1 only when w13 bit 0 is 0, i.e. ICON Monochrome, `…E`; the meaning of FA8A is still open.)
+- **The kern:755D table** (64 bytes, read from a running 4.10.05 workstation), indexed by `c16 | c14<<2 | c12<<4` (the top two bits of each 0–7D00h component). The low nibble is the RGB monitor's colour; the high nibble is a grey level, black `0` to white `F`, rising with brightness (green weighs most, then red, then blue) [C]:
+  ```
+  00 14 34 5c 32 46 66 8e 52 66 86 ae 7a 8e ae ce
+  21 35 55 7d 53 68 87 af 73 87 a7 cf 9b af cf ef
+  41 55 75 9d 73 87 a7 cf 93 a7 c7 ef bb cf ef ff
+  69 7d 9d bd 9b af cf ef bb cf ef ff db ef ff ff
+  ```
+- So on a mono monitor a palette nibble is a brightness. A 4.10.05 workstation with `icon-mono` shows the logo and `Login:` with F900 = C (the console's grey, which is 7 on a colour monitor) and loads w11 (F4F4: grey 4, white) after login [C, icon-emu].
+- **Emulator:** a machine whose NVRAM has w13 bits 2–3 = 3 at power-on gets a mono monitor; it draws nibble *n* as grey *n*·17 (linear, untinted). The phosphor colour of the ICON and Roland mono monitors is not known.
 
 ### 4.4 6845 CRTC [C]
 

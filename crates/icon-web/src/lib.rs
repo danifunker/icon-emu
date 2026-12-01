@@ -495,8 +495,9 @@ impl Network {
     }
 
     pub fn power_off(&mut self, slot: usize) {
-        if let (Some(m), Some(Some(nv))) = (self.lan.power_off(slot), self.nvram.get_mut(slot)) {
-            *nv = m.board.nvram.words;
+        let builtin = presets::for_slot(slot, self.ram_kb);
+        if let (Some(m), Some(own)) = (self.lan.power_off(slot), self.nvram.get_mut(slot)) {
+            presets::keep_written(own, m.board.nvram.words, builtin);
         }
     }
 
@@ -563,9 +564,20 @@ impl Network {
         self.m(slot).is_some_and(|m| m.board.parallel.active(m.board.cycles, CPU_HZ as u64 / 2))
     }
 
-    /// True if the ICON wrote its NVRAM since the last call (then clears the flag).
+    /// True if the ICON wrote its NVRAM since the last call (then clears the
+    /// flag). What it wrote is kept as the slot's own NVRAM, as the real chip
+    /// keeps it (see `presets::keep_written`).
     pub fn take_nvram_dirty(&mut self, slot: usize) -> bool {
-        self.m_mut(slot).is_some_and(|m| std::mem::take(&mut m.board.nvram.dirty))
+        let builtin = presets::for_slot(slot, self.ram_kb);
+        let Some(m) = self.m_mut(slot) else { return false };
+        if !std::mem::take(&mut m.board.nvram.dirty) {
+            return false;
+        }
+        let chip = m.board.nvram.words;
+        if let Some(own) = self.nvram.get_mut(slot) {
+            presets::keep_written(own, chip, builtin);
+        }
+        true
     }
 
     pub fn is_on(&self, slot: usize) -> bool {

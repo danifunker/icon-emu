@@ -1,0 +1,25 @@
+; nvstub.a: the kernel's NVRAM services (int 5Ch), callable from C.
+; Each takes its C arguments from the stack, as /sys/node_info's do.
+;   nv_write(word, value)  fn 2Ch: write word 0-15 (needs the key first)
+;   nv_read(word)          fn 2Dh: read word 0-15
+;   nv_key(0xADB0)         fn 49h: arm the write key (cleared by each write)
+; See docs/nvram_rtc_disk_install.md section 1.2.
+
+		seg 1
+<nv_write>:
+		mov	ax,#44
+		int	92
+		ret
+<nv_read>:
+		mov	ax,#45
+		int	92
+		ret
+<nv_key>:
+		mov	ax,#73
+		int	92
+		ret
+		seg 3
+		export	<nv_write>
+		export	<nv_read>
+		export	<nv_key>
+		end

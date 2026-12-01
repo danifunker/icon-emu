@@ -135,6 +135,35 @@ House has its own QNX shell window, so this keeps students out of the prompt *af
 - `/config/net.config` lists the nodes. `verify_net` checks it against the network and fills in the hardware database.
 - If the network hangs, the fileserver may have run out of virtual circuits. `kill_vcs`, or reboot the fileserver and then every workstation ⚠.
 
+## Changing the NVRAM from the ICON: `nvram`
+
+Each ICON keeps its settings in its NVRAM chip: boot order, node number, the fileserver it boots from, memory, monitor and so on. `nv_config` only shows them. **`nvram`** ([icon/nvram](../icon/nvram/README.md)) shows them and changes them while the machine runs. It works on real ICONs and in the emulator, and each machine reads and writes its own chip. Log in as `root`.
+
+```
+nvram                          show the settings and the 16 words
+nvram node=20 server=1         change settings: it lists the changes and asks y/n
+nvram loaders=network +y       change them without asking
+nvram +h                       list every setting
+```
+
+- The names are those of `icon-cli nvram`: `loaders` (any of `floppy,network,hd,rom`, or `none`), `board`, `ram`, `local-floppy`, `serial-ports`, `rtc`, `keyboard`, `speech` (`yes`/`no`), `node`, `server`, `boot-file`, `hw-serial` and `sw-serial` (e.g. `707-870712-867`). `wN=HEX` sets raw word N (0 to 15), and `wN.B=0|1` sets one bit.
+- **Screen:** `monitor` is `rgb`, `icon-colour`, `roland-colour`, `icon-mono` or `roland-mono`. `palette` is four hex digits, the colours the ROM loads at power-on, low digit first: the usual `f4f4` is white on dark blue, and `2f2f` is green on white. Each digit is an RGBI colour (as on a CGA). `crtc` is the screen timing, R0 to R9 as ten hex bytes separated by commas (`38,28,2c,44,41,00,3c,3c,00,03`). With `icon-mono` or `roland-mono` the emulator shows a black-and-white monitor from the next power-on, and each palette digit is then a grey level from `0` (black) to `f` (white): `f4f4` is white on dark grey.
+- After writing, it reads every word back and reports any that didn't take.
+- **The ROM reads the NVRAM at power-on**, so most changes apply at the next restart. Programs that ask the kernel, such as `nv_config`, see them straight away.
+- **Be careful with `loaders`, `ram`, `node` and the CRTC words.** A wrong value can stop the machine from booting. On a real ICON you then need a chip programmer to put the NVRAM right. In the emulator, use the web page's NVRAM panel or `icon-ci nvram SLOT set`.
+- **In the emulator, changes are kept like on the real chip.** A machine on the built-in settings gets its own NVRAM the first time the ICON writes a value that differs from them (its NVRAM button turns amber). The web page keeps it in the browser; `icon-cli serve` keeps it until the server stops (`icon-ci nvram SLOT save FILE` saves it).
+
+**Installing it.** Put `nvram` on a diskette (the Files panel, or `put fd nvram /nvram`), then on the fileserver:
+
+```
+chattr 1:/cmds a=+c
+copy 2:/nvram 1:/cmds/nvram
+chattr 1:/cmds/nvram a=+e
+chattr 1:/cmds a=-c
+```
+
+Files copied in from your computer aren't executable until `chattr … a=+e`. System 4.10.01 doesn't let even `root` create files in `/cmds` until `a=+c` is set, which the last line turns off again. Building `nvram` needs the C compiler; see [icon/nvram](../icon/nvram/README.md).
+
 ## Printing
 
 The fileserver has a dot-matrix printer (a Panasonic KX-P1091) on its parallel port. Set it up once, as `root` on the fileserver: `attach_printer n=1 d=3 t=p1091`. If that says `Node 1 not found in network`, run `verify_net` first (answer `n` to removing nodes). Then `print FILE` prints from any machine, and `/sys/print_screen` prints the screen. Printouts come out as PDFs; see [the printer notes](printer.md).

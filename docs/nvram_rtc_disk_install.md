@@ -66,8 +66,8 @@ There are `int 5Ch` handlers in `hd_boot`. The dispatcher is at `009C:5C94`: for
 
 | fn | Handler | Action (CONFIRMED) | Callers seen |
 |---|---|---|---|
-| 2C | 66B1 | write word *n* (n ≤ 15), needs key | — |
-| 2D | 67CD | read word *n* (no range check) | nv_config, machine_test, kernel init |
+| 2C | 66B1 | write word *n* (n ≤ 15), needs key. C call `(n, value)`; returns 0 (tested: `icon/nvram`) | `icon/nvram` |
+| 2D | 67CD | read word *n* (no range check) | nv_config, machine_test, kernel init, `icon/nvram` |
 | 33 | 685A | `w12 & 0x000F` (**boot-file selector**) | nv_config, set_boot_type |
 | 34 | 6863 | `w10 & 0xFF` (**boot / cluster server node**) | cluster_id, nv_config, node_info |
 | 35 | 686C | `w10 >> 8` (**own node ID**) | nv_config |

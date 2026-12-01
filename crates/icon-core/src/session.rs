@@ -197,8 +197,9 @@ impl Rig {
             *c = Console::default();
         }
         let m = self.lan.power_off(slot);
-        if let (Some(m), Some(Some(nv))) = (&m, self.nvram.get_mut(slot)) {
-            *nv = m.board.nvram.words;
+        let builtin = presets::for_slot(slot, self.ram_kb);
+        if let (Some(m), Some(own)) = (&m, self.nvram.get_mut(slot)) {
+            presets::keep_written(own, m.board.nvram.words, builtin);
         }
         m
     }

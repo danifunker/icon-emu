@@ -66,6 +66,10 @@ pub struct Board {
     latch_fa8x: [bool; 8],
     pub arcnet: Com9026,
     pub palette: [u8; 4],
+    /// A monochrome monitor is attached: NVRAM word 13 bits 2-3 = 3 at
+    /// power-on (ICON Monochrome or Roland MB-121A). The monitor is hardware,
+    /// so a later NVRAM change shows at the next power-on.
+    pub mono_monitor: bool,
     pub straps: u8,
     /// FA88 output (beeper / trouble LED) and a log of its edges.
     pub fa88: u8,
@@ -153,6 +157,7 @@ impl Machine {
             latch_fa8x: [false; 8],
             arcnet: Com9026::default(),
             palette: [0; 4],
+            mono_monitor: (cfg.nvram[13] >> 2) & 3 == 3,
             // At power-up the keyboard reports CAPS LOCK and CUR LOCK released.
             kbd_queue: VecDeque::from([0xAF, 0xBF]),
             kbd_latch: 0xFF,
@@ -592,7 +597,16 @@ impl Board {
             0x000, 0xA00, 0x090, 0xAB0, 0x00B, 0x909, 0x099, 0x999,
             0x333, 0xF00, 0x0F0, 0xFF0, 0x00F, 0xF0F, 0x0FF, 0xFFF,
         ];
+        // On a monochrome monitor the nibble is a grey level, 0 black to 15
+        // white: the kernel's set-colour table (kern:755D) gives each colour
+        // a grey level in its high nibble and loads that when the monitor is
+        // mono (sysblock +6Eh bit 2).
+        let mono = self.mono_monitor;
         let rgb = |i: u8| {
+            if mono {
+                let g = (i & 15) * 17;
+                return [g, g, g, 255];
+            }
             let c = IBGR[(i & 15) as usize];
             [((c >> 8) & 15) as u8 * 17, ((c >> 4) & 15) as u8 * 17, (c & 15) as u8 * 17, 255]
         };
@@ -889,5 +903,30 @@ impl Board {
             }
             _ => self.note_unknown(port),
         }
+    }
+}
+
+#[cfg(test)]
+mod monitor_tests {
+    use super::*;
+    use crate::devices::nvram::presets;
+
+    fn machine(nv: [u16; 16]) -> Machine {
+        Machine::new(Config { rom: vec![0; 0x8000], patch_800k_floppy: false, ram_kb: 512, nvram: nv, straps: STRAPS_NORMAL, host_time: 0, disk_controller: false })
+    }
+
+    #[test]
+    fn mono_monitor_shows_grey_levels() {
+        let colour = presets::workstation();
+        let mut mono = colour;
+        mono[13] = (mono[13] & 0xFFF0) | 0xE; // ICON Monochrome
+        let (mut c, mut m) = (machine(colour), machine(mono));
+        assert!(!c.board.mono_monitor && m.board.mono_monitor);
+        for b in [&mut c.board, &mut m.board] {
+            b.palette = [4, 4, 15, 15]; // the NVRAM default F4F4, 2 bpp at reset
+        }
+        // Colour: dark blue. Mono: grey level 4 of 15.
+        assert_eq!(&c.board.render_rgba()[..4], &[0, 0, 0xBB, 255]);
+        assert_eq!(&m.board.render_rgba()[..4], &[68, 68, 68, 255]);
     }
 }
