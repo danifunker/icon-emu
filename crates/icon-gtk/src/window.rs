@@ -851,6 +851,38 @@ pub fn shoot(window: &gtk::Widget, path: &Path) -> Result<(), String> {
     renderer.render_texture(&node, None).save_to_png(path).map_err(|e| e.to_string())
 }
 
+thread_local! {
+    /// Shots asked for and not taken yet (the test hook's `quit` waits).
+    static PENDING_SHOTS: Cell<u32> = const { Cell::new(0) };
+}
+
+pub fn shots_pending() -> bool {
+    PENDING_SHOTS.get() > 0
+}
+
+/// Shoot `w` just after it next paints: a widget's picture is its last
+/// render, which a running screen throws away every frame, so between
+/// frames there may be none.
+pub fn shoot_after_paint(w: gtk::Widget, path: std::path::PathBuf) {
+    let report = |r: Result<(), String>, path: &Path| match r {
+        Ok(()) => eprintln!("script: saved {}", path.display()),
+        Err(e) => eprintln!("script: {}: {e}", path.display()),
+    };
+    let Some(clock) = w.frame_clock() else { return report(shoot(&w, &path), &path) };
+    PENDING_SHOTS.set(PENDING_SHOTS.get() + 1);
+    let handler: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::default();
+    let h = handler.clone();
+    let target = w.clone();
+    let id = clock.connect_after_paint(move |clock| {
+        let Some(id) = h.borrow_mut().take() else { return };
+        clock.disconnect(id);
+        PENDING_SHOTS.set(PENDING_SHOTS.get().saturating_sub(1));
+        report(shoot(&target, &path), &path);
+    });
+    *handler.borrow_mut() = Some(id);
+    w.queue_draw();
+}
+
 fn find_named(w: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
     if w.widget_name() == name {
         return Some(w.clone());

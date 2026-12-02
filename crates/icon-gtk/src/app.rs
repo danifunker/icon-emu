@@ -498,6 +498,19 @@ pub fn request_quit() {
     send(AppAction::RequestQuit);
 }
 
+/// The test hook's `quit`: once the shots asked for are saved (at most a
+/// few seconds' wait), as the close box.
+fn quit_after_shots() {
+    fn attempt(left: u32) {
+        if crate::window::shots_pending() && left > 0 {
+            glib::timeout_add_local_once(Duration::from_millis(50), move || attempt(left - 1));
+        } else {
+            request_quit();
+        }
+    }
+    attempt(100);
+}
+
 /// `Effect::Quit`: every guard passed.
 pub fn allow_quit() {
     with(|s| s.may_quit = true);
@@ -606,16 +619,7 @@ fn script_step() {
                     }
                 };
                 match target {
-                    Some(w) => match crate::window::shoot(&w, &path) {
-                        Ok(()) => eprintln!("script: saved {}", path.display()),
-                        // Mid-change (a grab let go, a surface remapped): once more, a moment later.
-                        Err(_) => {
-                            glib::timeout_add_local_once(Duration::from_millis(300), move || match crate::window::shoot(&w, &path) {
-                                Ok(()) => eprintln!("script: saved {}", path.display()),
-                                Err(e) => eprintln!("script: {}: {e}", path.display()),
-                            });
-                        }
-                    },
+                    Some(w) => crate::window::shoot_after_paint(w, path),
                     None => eprintln!("script: shot: no window {}", window.as_deref().unwrap_or(ids::WINDOW)),
                 }
             });
@@ -654,7 +658,7 @@ fn script_step() {
         Step::Size(w, h) => {
             with(|s| s.main.window.set_default_size(w, h));
         }
-        Step::Quit => later(request_quit),
+        Step::Quit => later(quit_after_shots),
         Step::Widget(id) => later(move || {
             // What its control does. One the controller has no action for (a
             // window's own: the NVRAM tabs, a prompt's button) is clicked
