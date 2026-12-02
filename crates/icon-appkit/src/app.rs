@@ -25,6 +25,9 @@ struct Shell {
     win: MainWindow,
     /// The controller agreed to quit (disks written): let terminate through.
     may_quit: bool,
+    /// Held while a machine runs: without it App Nap slows the frame timer
+    /// to a crawl once the app is in the background (as in IRIS).
+    busy: Option<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
 }
 
 thread_local! {
@@ -110,7 +113,7 @@ fn start(mtm: MainThreadMarker) {
     crate::menu::install(mtm, &target);
     let (app, fx) = AppController::new();
     let win = MainWindow::new(mtm, target.clone(), &app);
-    SHELL.with(|s| *s.borrow_mut() = Some(Shell { app, win, may_quit: false }));
+    SHELL.with(|s| *s.borrow_mut() = Some(Shell { app, win, may_quit: false, busy: None }));
     // 60 frames a second, in every run-loop mode, so the machines keep
     // running while a menu is open or a panel is up.
     let timer = unsafe { NSTimer::timerWithTimeInterval_target_selector_userInfo_repeats(1.0 / 60.0, &target, sel!(frame:), None, true) };
@@ -226,10 +229,27 @@ pub fn allow_quit() {
     with(|s| s.may_quit = true);
 }
 
+/// Hold or let go of the App Nap exemption as machines go on and off.
+fn keep_awake(s: &mut Shell) {
+    let running = (0..s.app.slots()).any(|slot| s.app.is_on(slot));
+    let info = objc2_foundation::NSProcessInfo::processInfo();
+    match (running, s.busy.take()) {
+        (true, None) => {
+            let options = objc2_foundation::NSActivityOptions::UserInitiatedAllowingIdleSystemSleep;
+            s.busy = Some(info.beginActivityWithOptions_reason(options, &crate::ui::ns("Running ICON machines")));
+        }
+        (true, Some(a)) => s.busy = Some(a),
+        // SAFETY: the token beginActivity gave back, ended once.
+        (false, Some(a)) => unsafe { info.endActivity(&a) },
+        (false, None) => {}
+    }
+}
+
 /// The frame timer: run the machines one frame and redraw.
 pub fn tick() {
     script_step();
     let fx = with(|s| {
+        keep_awake(s);
         let fx = s.app.tick();
         s.win.draw(&s.app);
         fx
