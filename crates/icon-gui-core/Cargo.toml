@@ -1,0 +1,20 @@
+[package]
+name = "icon-gui-core"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "The desktop apps' shared model and controllers (no UI toolkit), after IRIS's iris-gui-core"
+publish = false
+
+[dependencies]
+icon-core = { path = "../icon-core" }
+# The ICON kept local time; the battery clock and file dates need the time zone.
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.154"
+# Speaker and speech output. Not a UI toolkit; each shell only asks for sound on or off.
+cpal = { version = "0.16", optional = true }
+
+[features]
+default = ["audio"]
+audio = ["dep:cpal"]

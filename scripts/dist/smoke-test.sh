@@ -11,6 +11,29 @@ ARCHIVE="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 source "$(dirname "$0")/lib.sh"
 
 WORK=$(stage_dir)
+
+# The macOS app: run its binary with the test script hook. It must find the
+# ROM in its own Resources, power the fileserver on and draw the ROM's screen.
+if [[ "$ARCHIVE" == *-gui-macos-*.zip ]]; then
+    trap 'rm -rf "$WORK"' EXIT
+    ditto -x -k "$ARCHIVE" "$WORK"
+    APP=$(ls -d "$WORK"/*.app)
+    codesign --verify --deep "$APP"
+    mkdir -p "$WORK/home"
+    DUMP="$WORK/screen.ppm"
+    HOME="$WORK/home" ICON_APPKIT_SCRIPT="power.0;wait:5;dump:$DUMP;quit" \
+        "$APP/Contents/MacOS/icon-appkit" &
+    APP_PID=$!
+    for _ in $(seq 1 120); do kill -0 "$APP_PID" 2>/dev/null || break; sleep 0.5; done
+    kill "$APP_PID" 2>/dev/null && die "the app did not quit by itself"
+    [ -s "$DUMP" ] || die "the app wrote no screen dump"
+    # The ROM's diagnostics screen is drawn: some pixels are not black.
+    lit=$(tail -c +16 "$DUMP" | od -An -v -tu1 | tr -s ' ' '\n' | grep -cv '^0*$' || true)
+    [ "${lit:-0}" -gt 1000 ] || die "the app's screen stayed dark ($lit lit bytes)"
+    log "smoke test passed: $(basename "$ARCHIVE") ($lit lit bytes)"
+    exit 0
+fi
+
 EXE=""
 case "$ARCHIVE" in
     *.zip) EXE=.exe; (cd "$WORK" && { unzip -q "$ARCHIVE" 2>/dev/null || 7z x -bd "$ARCHIVE" >/dev/null; }) ;;

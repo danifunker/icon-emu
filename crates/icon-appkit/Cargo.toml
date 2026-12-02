@@ -1,0 +1,27 @@
+[package]
+name = "icon-appkit"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "The ICON emulator's native macOS app: AppKit over icon-gui-core's controllers"
+publish = false
+
+# A pure view over icon_gui_core::controller, as IRIS's AppKit shell is over
+# iris-gui-core: it renders, maps input to actions and carries out effects.
+# Everything is gated on macOS, so `cargo build --workspace` elsewhere builds
+# a binary that only says so.
+
+[[bin]]
+name = "icon-appkit"
+path = "src/main.rs"
+
+[dependencies]
+icon-gui-core = { path = "../icon-gui-core" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"
+objc2-quartz-core = "0.3"
+objc2-core-graphics = "0.3"
+objc2-core-foundation = "0.3"

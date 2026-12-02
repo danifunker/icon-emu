@@ -11,8 +11,11 @@ set -euo pipefail
 DIST_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$DIST_ROOT"
 
-# What every archive is called: ICON-emu-cli-<os>-<arch>-<version>.<ext>.
+# What every archive is called: ICON-emu-{cli,gui}-<os>-<arch>-<version>.<ext>.
 PRODUCT="ICON-emu"
+# The desktop app.
+APP_NAME="ICON Emulator"
+BUNDLE_ID="io.github.danifunker.icon-emu"
 
 # The Rel 2.11 boot ROM, donated by vintagecomputer.ca. It is never in git:
 # packaging downloads it from its own release and checks it, as the Pages
@@ -111,6 +114,15 @@ build_cli() {  # <target>
     ensure_target "$1"
     group_start "cargo build icon-cli + icon-ci ($1)"
     cargo build --release --locked --target "$1" -p icon-cli
+    group_end
+}
+
+# The native desktop app (crates/icon-appkit on macOS).
+build_app() {  # <target> <package>
+    [ "$SKIP_BUILD" = 1 ] && return 0
+    ensure_target "$1"
+    group_start "cargo build $2 ($1)"
+    cargo build --release --locked --target "$1" -p "$2"
     group_end
 }
 
