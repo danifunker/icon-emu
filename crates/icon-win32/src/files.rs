@@ -97,22 +97,20 @@ fn layout(ui: &Ui, w: i32, h: i32) {
         win::place(ui.fix, w - pad - fw, y, fw, bh);
         y += th.max(bh) + s(8);
     }
-    // The copy bar.
+    // The copy bar, and why the copy cannot go there now (wrapping, under it).
     let copy = ui.copy.borrow();
     if !copy.is_empty() {
         let mut x = pad;
-        for (i, c) in copy.iter().enumerate() {
+        for (i, c) in copy.iter().enumerate().take(6) {
             let text = win::get_text(*c);
             let cw = match i {
                 0 => win::measure(d, F::Body, &text, None).0 + s(6),
-                1 => s(220),
-                2 => s(220),
+                1 | 2 => s(220),
                 3 => win::measure(d, F::Body, &text, None).0 + s(28),
-                4 | 5 => win::button_width(d, &text),
-                _ => (w - pad - x).max(s(100)),
+                _ => win::button_width(d, &text),
             };
             let (yy, hh) = match i {
-                0 | 6 => (y + s(5), s(20)),
+                0 => (y + s(5), s(20)),
                 1 | 2 => (y + s(1), s(300)),
                 3 => (y + s(4), s(20)),
                 _ => (y, bh),
@@ -120,7 +118,13 @@ fn layout(ui: &Ui, w: i32, h: i32) {
             win::place(*c, x, yy, cw, hh);
             x += cw + s(8);
         }
-        y += bh + s(8);
+        y += bh + s(6);
+        if let Some(why) = copy.get(6) {
+            let (_, th) = win::measure(d, F::Small, &win::get_text(*why), Some(w - 2 * pad));
+            win::place(*why, pad, y, w - 2 * pad, th);
+            y += th + s(6);
+        }
+        y += s(2);
     }
     drop(copy);
     let bottom = h - pad - s(18) * 2 - s(6);

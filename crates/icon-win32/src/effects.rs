@@ -225,6 +225,7 @@ fn ask(owner: HWND, spec: &TextSpec) -> Option<String> {
         ..Default::default()
     };
     let dlg = win::top_panel(Some(owner), &spec.title, "ask.window", 420, 150, handlers);
+    win::enter_submits(dlg);
     let d = win::dpi(dlg);
     let s = |v| win::sc(d, v);
     let (cw, _) = win::client_size(dlg);

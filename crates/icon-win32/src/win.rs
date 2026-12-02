@@ -158,7 +158,12 @@ fn reg_dword(key: PCWSTR, value: PCWSTR) -> Option<u32> {
 }
 
 fn read_theme() -> Theme {
-    let dark = reg_dword(w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"), w!("AppsUseLightTheme")) == Some(0);
+    // ICON_WIN32_THEME=light|dark overrides the system's (for testing both).
+    let dark = match std::env::var("ICON_WIN32_THEME").ok().as_deref() {
+        Some("dark") => true,
+        Some("light") => false,
+        _ => reg_dword(w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"), w!("AppsUseLightTheme")) == Some(0),
+    };
     // The user's accent colour (ABGR), else Windows 11's default blue.
     let accent = reg_dword(w!("Software\\Microsoft\\Windows\\DWM"), w!("AccentColor")).map(|c| COLORREF(c & 0x00ff_ffff));
     if dark {
@@ -213,6 +218,8 @@ thread_local! {
     static CTLS: RefCell<HashMap<isize, Ctl>> = RefCell::default();
     static FRAMES: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
     static TIP: RefCell<TipState> = RefCell::default();
+    /// Windows where Enter in a field presses the default button (prompts).
+    static ENTER_SUBMITS: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
     /// Top-level windows by widget id (the test hook's shots).
     static WINDOWS: RefCell<Vec<(String, HWND)>> = const { RefCell::new(Vec::new()) };
 }
@@ -220,6 +227,15 @@ thread_local! {
 /// Remember a top-level window by its widget id (for the test hook's shots).
 pub fn register_window(id: &str, hwnd: HWND) {
     WINDOWS.with(|w| w.borrow_mut().push((id.to_string(), hwnd)));
+}
+
+/// Enter in a field of `top` also presses its default button.
+pub fn enter_submits(top: HWND) {
+    ENTER_SUBMITS.with(|e| {
+        let mut e = e.borrow_mut();
+        e.retain(|h| is_window(*h));
+        e.push(top);
+    });
 }
 
 /// An open top-level window of ours by its widget id.
@@ -729,11 +745,13 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM,
         WM_KEYDOWN if kind == Some(Kind::Field) => {
             if wp.0 as u16 == VK_RETURN.0 {
                 commit(hwnd);
-                // Then the window's default button, if it has one (a
-                // prompt's OK, the wizard's Create).
+                // In a prompt, Enter is also OK (in a form it only commits
+                // the field: Create waits for the other answers).
                 let top = top_of(hwnd);
-                if let Some(b) = default_button(top) {
-                    let _ = PostMessageW(Some(GetParent(b).unwrap_or(top)), WM_COMMAND, WPARAM(1), LPARAM(0));
+                if ENTER_SUBMITS.with(|e| e.borrow().contains(&top)) {
+                    if let Some(b) = default_button(top) {
+                        let _ = PostMessageW(Some(GetParent(b).unwrap_or(top)), WM_COMMAND, WPARAM(1), LPARAM(0));
+                    }
                 }
                 return LRESULT(0);
             }

@@ -445,6 +445,9 @@ impl MainWindow {
             if !IsZoomed(self.hwnd).as_bool() {
                 let side = win::px(self.hwnd, SIDE_W);
                 r.right += if shown { side } else { -side };
+                // Still 4:3 if the screen could not keep its size (the work
+                // area's edge).
+                fit(&mut r, WMSZ_BOTTOMRIGHT);
                 let _ = SetWindowPos(self.hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
             }
         }
@@ -1090,8 +1093,17 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             return LRESULT(1);
         }
         WM_GETMINMAXINFO => {
+            // The smallest window: a 320 x 240 screen with everything around it.
             let mm = &mut *(lp.0 as *mut MINMAXINFO);
-            mm.ptMinTrackSize = POINT { x: win::px(hwnd, 640), y: win::px(hwnd, 420) };
+            if let Some(u) = ui() {
+                let mut wr = RECT::default();
+                let _ = GetWindowRect(hwnd, &mut wr);
+                let (cw, ch) = win::client_size(hwnd);
+                let side = if u.sidebar.get() { win::px(hwnd, SIDE_W) } else { 0 };
+                let ncw = (wr.right - wr.left) - cw;
+                let nch = (wr.bottom - wr.top) - ch;
+                mm.ptMinTrackSize = POINT { x: ncw + side + win::px(hwnd, 320), y: nch + win::px(hwnd, TOOLBAR_H + STATUS_H) + win::px(hwnd, 240) };
+            }
             return LRESULT(0);
         }
         WM_TIMER if wp.0 == app::TIMER_FRAME => {
