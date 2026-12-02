@@ -14,6 +14,8 @@ use crate::ui::{ns, Target};
 enum Item {
     /// A controller command: title, widget id, key equivalent.
     Cmd(&'static str, &'static str, &'static str),
+    /// The same with Control held too.
+    CmdCtrl(&'static str, &'static str, &'static str),
     /// A standard AppKit action sent down the responder chain.
     Std(&'static str, Sel, &'static str),
     Sep,
@@ -25,6 +27,11 @@ fn item(mtm: MainThreadMarker, target: &Target, it: &Item) -> Retained<NSMenuIte
             let m = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(mtm.alloc(), &ns(title), Some(sel!(act:)), &ns(key)) };
             unsafe { m.setTarget(Some(target)) };
             m.setIdentifier(Some(&ns(id)));
+            m
+        }
+        Item::CmdCtrl(title, id, key) => {
+            let m = item(mtm, target, &Item::Cmd(title, id, key));
+            m.setKeyEquivalentModifierMask(NSEventModifierFlags::Command | NSEventModifierFlags::Control);
             m
         }
         Item::Std(title, action, key) => unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(mtm.alloc(), &ns(title), Some(*action), &ns(key)) },
@@ -43,8 +50,58 @@ fn submenu(mtm: MainThreadMarker, target: &Target, bar: &NSMenu, title: &str, it
     menu
 }
 
+/// A shell-drawn menu from the controller's model (right-click menus):
+/// sections between separators, then submenus. Entries are enabled as the
+/// model says, not by validation.
+pub fn build(mtm: MainThreadMarker, target: &Target, model: &icon_gui_core::controller::properties::Menu) -> Retained<NSMenu> {
+    let menu = NSMenu::new(mtm);
+    menu.setAutoenablesItems(false);
+    fill(mtm, target, &menu, model);
+    menu
+}
+
+/// Put `model`'s entries into `menu` (emptied first).
+pub fn fill(mtm: MainThreadMarker, target: &Target, menu: &NSMenu, model: &icon_gui_core::controller::properties::Menu) {
+    use icon_gui_core::controller::properties::MenuEntry;
+    menu.removeAllItems();
+    menu.setAutoenablesItems(false);
+    let entry = |e: &MenuEntry| {
+        let action = if e.id.starts_with("key.") { sel!(strip:) } else { sel!(act:) };
+        let it = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(mtm.alloc(), &ns(&e.label), Some(action), &ns("")) };
+        unsafe { it.setTarget(Some(target)) };
+        it.setIdentifier(Some(&ns(&e.id)));
+        it.setEnabled(e.enabled.is_yes());
+        if let Some(why) = e.enabled.reason() {
+            it.setToolTip(Some(&ns(why)));
+        }
+        if e.checked {
+            it.setState(objc2_app_kit::NSControlStateValueOn);
+        }
+        it
+    };
+    for (i, section) in model.sections.iter().enumerate() {
+        if i > 0 {
+            menu.addItem(&NSMenuItem::separatorItem(mtm));
+        }
+        for e in section {
+            menu.addItem(&entry(e));
+        }
+    }
+    for (title, entries) in &model.submenus {
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        let sub = NSMenu::initWithTitle(mtm.alloc(), &ns(title));
+        sub.setAutoenablesItems(false);
+        for e in entries {
+            sub.addItem(&entry(e));
+        }
+        let host = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(mtm.alloc(), &ns(title), None, &ns("")) };
+        host.setSubmenu(Some(&sub));
+        menu.addItem(&host);
+    }
+}
+
 pub fn install(mtm: MainThreadMarker, target: &Target) {
-    use Item::{Cmd, Sep, Std};
+    use Item::{Cmd, CmdCtrl, Sep, Std};
     let bar = NSMenu::new(mtm);
     let app = submenu(
         mtm,
@@ -71,18 +128,37 @@ pub fn install(mtm: MainThreadMarker, target: &Target) {
         &bar,
         "File",
         &[
+            Cmd("New Network…", cmd::NEW_NETWORK, "n"),
+            Sep,
             Cmd("Open Hard Disk Image…", cmd::OPEN_HARD_DISK, "o"),
             Cmd("New 10 MB Hard Disk (blank)…", cmd::NEW_HARD_DISK_10, ""),
             Cmd("New 64 MB Hard Disk (factory-formatted)…", cmd::NEW_HARD_DISK_64, ""),
             Cmd("Save a Copy of the Hard Disk…", cmd::SAVE_HARD_DISK_AS, ""),
             Cmd("Detach Hard Disk", cmd::DETACH_HARD_DISK, ""),
             Sep,
-            Cmd("Insert Diskette…", cmd::INSERT_FLOPPY, "i"),
+            Cmd("Insert Diskette…", cmd::INSERT_FLOPPY, ""),
             Cmd("New Blank Diskette…", cmd::NEW_FLOPPY, ""),
             Cmd("Save a Copy of the Diskette…", cmd::SAVE_FLOPPY_AS, ""),
             Cmd("Eject Diskette", cmd::EJECT_FLOPPY, "e"),
             Sep,
+            Cmd("Files on the Disks…", cmd::FILES, "F"),
+            Cmd("Printer and Printouts…", cmd::PRINTER, "P"),
+            Sep,
             Std("Close Window", sel!(performClose:), "w"),
+        ],
+    );
+    submenu(
+        mtm,
+        target,
+        &bar,
+        "Edit",
+        &[
+            Std("Cut", sel!(cut:), "x"),
+            Std("Copy", sel!(copy:), "c"),
+            Std("Paste", sel!(paste:), "v"),
+            Std("Select All", sel!(selectAll:), "a"),
+            Sep,
+            Cmd("Type Text…", cmd::TYPE_TEXT, "t"),
         ],
     );
     submenu(
@@ -93,11 +169,17 @@ pub fn install(mtm: MainThreadMarker, target: &Target) {
         &[
             Cmd("Power On or Off", cmd::POWER, "p"),
             Cmd("Capture Keyboard and Mouse", cmd::CAPTURE, "k"),
+            CmdCtrl("Full Screen", cmd::FULL_SCREEN, "f"),
+            Cmd("NVRAM Settings…", cmd::NVRAM, ""),
+            Cmd("Properties…", cmd::PROPERTIES, "i"),
             Sep,
             Cmd("Add Workstation", cmd::ADD_WORKSTATION, ""),
             Cmd("Remove Last Workstation", cmd::REMOVE_WORKSTATION, ""),
             Sep,
             Cmd("Choose Boot ROM…", cmd::CHOOSE_ROM, ""),
+            Cmd("Choose the Fileserver's Boot ROM…", cmd::CHOOSE_ROM_FS, ""),
+            Cmd("Choose the Workstations' Boot ROM…", cmd::CHOOSE_ROM_WS, ""),
+            Cmd("Use the Same Boot ROM for Every Machine", cmd::SAME_ROM, ""),
             Cmd("Use the Built-in Boot ROM", cmd::BUNDLED_ROM, ""),
             Sep,
             Cmd("Memory: 512 KB", cmd::RAM_512, ""),

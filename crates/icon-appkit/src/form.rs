@@ -1,0 +1,128 @@
+//! A form drawn from the controller's fields (`controller::properties::Field`):
+//! the Properties window and the New Network wizard share it.
+
+use objc2::rc::Retained;
+use objc2::{sel, MainThreadMarker};
+use objc2_app_kit::{NSColor, NSFont, NSLayoutAttribute, NSStackView, NSTextField, NSUserInterfaceLayoutOrientation, NSView};
+use objc2_foundation::NSArray;
+
+use icon_gui_core::controller::app::AppController;
+use icon_gui_core::controller::ids;
+use icon_gui_core::controller::properties::{Field, FieldKind};
+
+use crate::ui::{button, checkbox, field, label, manual, ns, popup, Target};
+
+fn stack(mtm: MainThreadMarker, vertical: bool, spacing: f64) -> Retained<NSStackView> {
+    let s = NSStackView::stackViewWithViews(&NSArray::new(), mtm);
+    s.setOrientation(if vertical { NSUserInterfaceLayoutOrientation::Vertical } else { NSUserInterfaceLayoutOrientation::Horizontal });
+    s.setSpacing(spacing);
+    s.setAlignment(if vertical { NSLayoutAttribute::Leading } else { NSLayoutAttribute::CenterY });
+    s
+}
+
+/// One property: the label on the left, the control, help underneath.
+pub fn field_row(mtm: MainThreadMarker, t: &Target, app: &AppController, f: &Field) -> Retained<NSView> {
+    let enabled = f.enabled.is_yes();
+    let control: Retained<NSView> = match &f.kind {
+        FieldKind::Choice { options, selected } => {
+            let items: Vec<(String, bool)> = options.iter().enumerate().map(|(i, o)| (o.clone(), i == *selected)).collect();
+            let p = popup(mtm, &f.id, &items, t);
+            p.setEnabled(enabled);
+            Retained::into_super(Retained::into_super(Retained::into_super(p)))
+        }
+        FieldKind::Toggle(on) => {
+            let b = checkbox(mtm, "", &f.id, *on, t, sel!(value:));
+            b.setEnabled(enabled);
+            Retained::into_super(Retained::into_super(b))
+        }
+        FieldKind::Text { value, monospace } => {
+            let tf = field(mtm, &f.id, value, 260.0, t);
+            if *monospace {
+                tf.setFont(Some(&NSFont::monospacedSystemFontOfSize_weight(12.0, 0.0)));
+            }
+            tf.setEnabled(enabled);
+            Retained::into_super(Retained::into_super(tf))
+        }
+        FieldKind::Path { value, buttons } => {
+            let s = stack(mtm, true, 6.0);
+            let v = label(mtm, value, 12.0);
+            v.setSelectable(true);
+            s.addArrangedSubview(&v);
+            s.addArrangedSubview(&button_row(mtm, t, app, buttons));
+            Retained::into_super(s)
+        }
+        FieldKind::Toggles(items) => {
+            let s = stack(mtm, false, 12.0);
+            for (title, id, on) in items {
+                s.addArrangedSubview(&checkbox(mtm, title, id, *on, t, sel!(value:)));
+            }
+            Retained::into_super(s)
+        }
+        FieldKind::Words(words) => {
+            let rows = stack(mtm, true, 6.0);
+            for half in 0..2 {
+                let r = stack(mtm, false, 6.0);
+                for (i, w) in words.iter().enumerate().skip(half * 8).take(8) {
+                    r.addArrangedSubview(&label(mtm, &format!("w{i}"), 11.0));
+                    let tf = field(mtm, &ids::nvram_word(i), &format!("{w:04X}"), 50.0, t);
+                    tf.setFont(Some(&NSFont::monospacedSystemFontOfSize_weight(11.5, 0.0)));
+                    r.addArrangedSubview(&tf);
+                }
+                rows.addArrangedSubview(&r);
+            }
+            Retained::into_super(rows)
+        }
+        FieldKind::Note { text, warn } => {
+            let l = label(mtm, text, 12.0);
+            l.setTextColor(Some(&*(if *warn { NSColor::systemOrangeColor() } else { NSColor::secondaryLabelColor() })));
+            l.setPreferredMaxLayoutWidth(560.0);
+            Retained::into_super(Retained::into_super(l))
+        }
+        FieldKind::Report(text) => {
+            let l = label(mtm, text, 10.5);
+            l.setFont(Some(&NSFont::monospacedSystemFontOfSize_weight(10.5, 0.0)));
+            l.setSelectable(true);
+            Retained::into_super(Retained::into_super(l))
+        }
+        FieldKind::Buttons(buttons) => Retained::into_super(button_row(mtm, t, app, buttons)),
+    };
+    let right = stack(mtm, true, 3.0);
+    right.addArrangedSubview(&control);
+    if let Some(h) = f.help.as_ref().filter(|h| !h.is_empty()) {
+        let l = NSTextField::wrappingLabelWithString(&ns(h), mtm);
+        l.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+        l.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        l.setPreferredMaxLayoutWidth(520.0);
+        right.addArrangedSubview(&l);
+    }
+    if let Some(why) = f.enabled.reason() {
+        let l = label(mtm, why, 11.0);
+        l.setTextColor(Some(&NSColor::systemOrangeColor()));
+        right.addArrangedSubview(&l);
+    }
+    let row = stack(mtm, false, 14.0);
+    row.setAlignment(NSLayoutAttribute::FirstBaseline);
+    let name: Retained<NSTextField> = label(mtm, &f.label, 12.0);
+    name.setAlignment(objc2_app_kit::NSTextAlignment::Right);
+    name.setTextColor(Some(&NSColor::secondaryLabelColor()));
+    manual(&name);
+    name.widthAnchor().constraintEqualToConstant(120.0).setActive(true);
+    row.addArrangedSubview(&name);
+    row.addArrangedSubview(&right);
+    Retained::into_super(row)
+}
+
+pub fn button_row(mtm: MainThreadMarker, t: &Target, app: &AppController, buttons: &[(String, String)]) -> Retained<NSStackView> {
+    let s = stack(mtm, false, 6.0);
+    for (title, id) in buttons {
+        let b = button(mtm, title, id, t, sel!(act:));
+        if let Some(a) = app.action_for(id) {
+            let e = app.enabled(&a);
+            b.setEnabled(e.is_yes());
+            b.setToolTip(e.reason().map(ns).as_deref());
+        }
+        s.addArrangedSubview(&b);
+    }
+    s
+}
+
