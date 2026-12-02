@@ -106,6 +106,21 @@ impl Network {
         true
     }
 
+    /// Keep only the first `slots` nodes (at least the fileserver), if the
+    /// ones going are off: a solo ICON is the fileserver's board on its own.
+    pub fn truncate(&mut self, slots: usize) -> bool {
+        let slots = slots.max(1);
+        if self.lan.nodes.iter().skip(slots).any(|n| n.is_some()) {
+            return false;
+        }
+        self.lan.nodes.truncate(slots);
+        self.lan.grow();
+        self.kinds.truncate(slots);
+        self.nvram.truncate(slots);
+        self.printers.truncate(slots);
+        true
+    }
+
     /// Packets this node has sent or received so far (for its coax light).
     pub fn activity(&self, slot: usize) -> f64 {
         self.lan.activity.get(slot).copied().unwrap_or(0) as f64
