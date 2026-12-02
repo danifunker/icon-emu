@@ -10,15 +10,23 @@ files. Output goes to `dist/` unless you pass `--out`.
 | `package-macos.sh` | `ICON-emu-gui-macos-universal-V.dmg` and `.zip` (the desktop app, "ICON Emulator.app") and `ICON-emu-cli-macos-universal-V.tar.gz` (`icon-cli`, `icon-ci`), all universal; signs and notarizes when credentials are set |
 | `macos-app.sh` | just the app bundle around an `icon-appkit` binary: Info.plist, the icon, the ROM in `Contents/Resources` |
 | `package-linux.sh` | `ICON-emu-cli-linux-{x64,arm64}-V.tar.gz` |
-| `package-windows.sh` | `ICON-emu-cli-windows-{x64,x86,arm64}-V.zip` (run from Git Bash) |
-| `smoke-test.sh ARCHIVE` | unpacks an archive and checks that it runs here: the server finds the bundled ROM, `icon-ci` reaches it, the ROM runs its diagnostics. For the macOS app, runs it with its `ICON_APPKIT_SCRIPT` test hook and checks the ROM draws its screen |
+| `package-windows.sh` | `ICON-emu-cli-windows-{x64,x86,arm64}-V.zip`, the desktop app as `ICON-emu-gui-windows-{x64,x86,arm64}-V.zip` (`icon-win32.exe`) and its installer `ICON-emu-Setup-windows-{x64,x86,arm64}-V.exe` (Inno Setup, from `icon-emu.iss`; run from Git Bash) |
+| `smoke-test.sh ARCHIVE` | unpacks an archive and checks that it runs here: the server finds the bundled ROM, `icon-ci` reaches it, the ROM runs its diagnostics. For the macOS app, runs it with its `ICON_APPKIT_SCRIPT` test hook and checks the ROM draws its screen; for the Windows app, the same with `ICON_WIN32_SCRIPT`, keeping window shots in `$SMOKE_SHOTS` |
 | `version.sh` | the version string: `nightly.YYYY.MM.DD`, `X.Y.Z`, or `dev.<commit>` |
 | `release-notes.sh` | the release body with the downloads table, and the list of expected files |
 | `publish-github.sh` | replaces a GitHub release with the files in a directory (IRIS's, unchanged) |
 
 The app's icon is `crates/icon-appkit/assets/AppIcon.icns`, made from the
 web page's icon by `crates/icon-appkit/assets/make-icon.sh` (committed, so
-packaging needs no ImageMagick).
+packaging needs no ImageMagick). The Windows app's is
+`crates/icon-win32/assets/AppIcon.ico`, made by `make-icon.py` beside it
+(Python and Pillow; also committed).
+
+The Windows app and its installer carry the ROM beside `icon-win32.exe`,
+where the app looks for it (`icon_gui_core::model::paths::bundled_rom`).
+The installer needs Inno Setup 6 (`choco install innosetup`; `ISCC` names
+another compiler); without it `package-windows.sh` skips the installer with
+a warning, unless `REQUIRE_INSTALLER=1` (as in CI).
 
 Every command-line archive holds the two programs, the **Rel 2.11 boot ROM**
 (`icon1_rom_rel2.11_combined.bin`), `LICENSE`, `THIRD_PARTY.md`, and

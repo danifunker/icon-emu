@@ -81,7 +81,8 @@ jobs:
           echo "Building \`$VERSION\` from \`$(git rev-parse --short HEAD)\`" >> "$GITHUB_STEP_SUMMARY"
 
   # x86 (32-bit) is built on the x64 runner, which also runs it; arm64 builds
-  # and runs on GitHub's Windows arm64 runner.
+  # and runs on GitHub's Windows arm64 runner. Each makes the command-line
+  # zip, the desktop app's zip and its installer, and runs the app itself.
   windows:
     name: Windows (${{ matrix.arch }})
     needs: version
@@ -109,10 +110,25 @@ jobs:
             ~/.cargo/git
           key: dist-${{ matrix.target }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: dist-${{ matrix.target }}-
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
       - name: Build and package
+        env:
+          REQUIRE_INSTALLER: "1"
         run: scripts/dist/package-windows.sh --target ${{ matrix.target }} --version "${{ needs.version.outputs.version }}"
       - name: Smoke test
-        run: scripts/dist/smoke-test.sh "dist/ICON-emu-cli-windows-${{ matrix.arch }}-${{ needs.version.outputs.version }}.zip"
+        env:
+          SMOKE_SHOTS: shots
+        run: |
+          scripts/dist/smoke-test.sh "dist/ICON-emu-cli-windows-${{ matrix.arch }}-${{ needs.version.outputs.version }}.zip"
+          scripts/dist/smoke-test.sh "dist/ICON-emu-gui-windows-${{ matrix.arch }}-${{ needs.version.outputs.version }}.zip"
+      # The app's window, off and running, as the smoke test saw it.
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screenshots-windows-${{ matrix.arch }}
+          path: shots/*
+          if-no-files-found: warn
       - uses: actions/upload-artifact@v7
         with:
           name: dist-windows-${{ matrix.arch }}
