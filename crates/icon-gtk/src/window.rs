@@ -203,7 +203,9 @@ impl MainWindow {
             window,
             #[strong]
             stack,
-            move || sizer.open(&window, &stack)
+            move || {
+                sizer.open(&window, &stack);
+            }
         ));
         glib::timeout_add_local(Duration::from_millis(200), move || {
             sizer.watch(&window, &stack);
@@ -748,6 +750,8 @@ fn wire_library(list: &gtk::ListBox, rows: &Rc<RefCell<Vec<LibraryItem>>>, synci
 /// Opens the window at its size and settles it back to 4:3 after resizes.
 #[derive(Default)]
 struct Sizer {
+    /// The window has been given its opening size.
+    opened: Cell<bool>,
     last: Cell<(i32, i32)>,
     /// A resize was seen and has not settled yet: which way it went.
     moving: Cell<Option<bool>>,
@@ -784,17 +788,29 @@ impl Sizer {
         }
     }
 
-    fn open(&self, window: &adw::ApplicationWindow, page: &gtk::Stack) {
-        let Some((cw, ch)) = Self::chrome(window, page) else { return };
+    /// Size the window for a 960 x 720 screen (or what fits); `false` while
+    /// it is not laid out yet.
+    fn open(&self, window: &adw::ApplicationWindow, page: &gtk::Stack) -> bool {
+        if self.opened.get() {
+            return true;
+        }
+        let Some((cw, ch)) = Self::chrome(window, page) else { return false };
         let (sw, sh) = Self::space(window);
         let (w, h) = chrome::window_for_screen(720.0, cw, ch, sw, sh);
         self.set(window, w, h);
         self.last.set((w as i32, h as i32));
+        self.opened.set(true);
+        true
     }
 
     /// Every 200 ms: a size that changed and then held still is snapped to 4:3.
     fn watch(&self, window: &adw::ApplicationWindow, page: &gtk::Stack) {
         if !window.is_visible() || window.is_maximized() || window.is_fullscreen() {
+            return;
+        }
+        // Not laid out when the window opened (a slow start): open it now.
+        if !self.opened.get() {
+            self.open(window, page);
             return;
         }
         let now = (window.width(), window.height());
@@ -810,6 +826,11 @@ impl Sizer {
         }
         let Some(by_width) = self.moving.take() else { return };
         let Some((cw, ch)) = Self::chrome(window, page) else { return };
+        // Already 4:3 (to a pixel or two): leave it.
+        let (pw, ph) = (now.0 as f64 - cw, now.1 as f64 - ch);
+        if (pw * 3.0 - ph * 4.0).abs() <= 8.0 {
+            return;
+        }
         let (sw, sh) = Self::space(window);
         let (w, h) = chrome::snap_to_4_3(now.0 as f64, now.1 as f64, cw, ch, by_width, sw.max(now.0 as f64), sh.max(now.1 as f64));
         self.set(window, w, h);

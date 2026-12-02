@@ -72,8 +72,17 @@ pub fn busy() -> bool {
 }
 
 /// Do `f` from the main loop, once the handler on the stack has returned.
+/// At the frame timer's priority (input's too), not below it as an idle
+/// callback would be: under load (slow software rendering) frames and
+/// redraws fill the loop, and a click must still take effect.
 pub fn later(f: impl FnOnce() + 'static) {
-    glib::idle_add_local_once(f);
+    let mut f = Some(f);
+    glib::idle_add_local_full(glib::Priority::DEFAULT, move || {
+        if let Some(f) = f.take() {
+            f();
+        }
+        glib::ControlFlow::Break
+    });
 }
 
 pub fn application() -> Option<adw::Application> {
@@ -533,6 +542,20 @@ pub fn close_requested() -> glib::Propagation {
 
 // ---- The frame timer ---------------------------------------------------------------
 
+/// The frame timer: it fires more often than frames are due, and each
+/// firing runs the frames that are. At the default priority, with input and
+/// `later`, so the machines keep their pace however slowly the window draws.
+/// Each firing arms the next only when it is done: a repeating timeout
+/// counts from the start of its firing, so one that takes longer than its
+/// period would fire back to back and the window would never draw. This
+/// way there is always a gap for drawing and the rest.
+fn frame_timer() {
+    glib::timeout_add_local_once(Duration::from_millis(4), || {
+        on_timer();
+        frame_timer();
+    });
+}
+
 /// The frame timer fired: run the frames that are due (catching up a few
 /// after a stall, never a burst), then draw once.
 fn on_timer() {
@@ -550,6 +573,28 @@ fn on_timer() {
         tick();
     }
     draw();
+    perf(frames, now.elapsed());
+}
+
+/// `ICON_GTK_FPS=1`: once a second, how many frames ran and how long the
+/// timer's work took (the machines run at 60).
+fn perf(frames: u32, spent: Duration) {
+    thread_local! {
+        static P: Cell<(Instant, u32, u32, Duration)> = Cell::new((Instant::now(), 0, 0, Duration::ZERO));
+    }
+    if std::env::var_os("ICON_GTK_FPS").is_none() {
+        return;
+    }
+    P.with(|p| {
+        let (start, n, firings, busy) = p.get();
+        let (n, firings, busy) = (n + frames, firings + 1, busy + spent);
+        if start.elapsed() >= Duration::from_secs(1) {
+            eprintln!("fps: {n} frames in {firings} firings, {} ms busy", busy.as_millis());
+            p.set((Instant::now(), 0, 0, Duration::ZERO));
+        } else {
+            p.set((start, n, firings, busy));
+        }
+    });
 }
 
 /// One frame: the script, the machines, the periodic work.
@@ -735,13 +780,6 @@ fn start(app: &adw::Application) {
         s.main.show(&s.app);
         refresh(s);
     });
-    // The frame timer: more often than frames are due; each firing runs
-    // the frames that are. Below input, redraws and idle callbacks in
-    // priority (as WM_TIMER is on Windows): when frames run late it must
-    // not starve the window's own drawing or the actions waiting in `later`.
-    glib::timeout_add_local_full(Duration::from_millis(4), glib::Priority::LOW, || {
-        on_timer();
-        glib::ControlFlow::Continue
-    });
+    frame_timer();
     run_effects(fx);
 }

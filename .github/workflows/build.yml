@@ -338,7 +338,9 @@ jobs:
           name: screenshots-appimage-${{ matrix.arch }}
           path: shots/*
           if-no-files-found: warn
+      # Kept even when the smoke test fails, to try the AppImage elsewhere.
       - uses: actions/upload-artifact@v7
+        if: always()
         with:
           name: dist-appimage-${{ matrix.arch }}
           path: dist/*
