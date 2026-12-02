@@ -1,0 +1,91 @@
+[package]
+name = "icon-gtk"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "The ICON emulator's native Linux app: GTK 4 and libadwaita over icon-gui-core's controllers"
+publish = false
+
+# A pure view over icon_gui_core::controller, as IRIS's GTK shell is over
+# iris-gui-core: it renders, maps input to actions and carries out effects.
+# The toolkit is gated on Linux, so `cargo build --workspace` on macOS or
+# Windows builds a binary that only says so.
+
+[[bin]]
+name = "icon-gtk"
+path = "src/main.rs"
+
+# Packaging: the Linux packages carry this app (scripts/dist/package-linux.sh).
+# Asset paths resolve against this directory, as cargo-deb and
+# cargo-generate-rpm read them — except the binary, which must be written as
+# exactly `target/release/icon-gtk`. Both tools special-case that one prefix and
+# rewrite it to target/<triple>/release when --target is passed; a relative
+# `../../target/...` is left alone, so the package would silently take the
+# host build (cargo-deb even says so, as a warning the scripts do not fail on).
+# The ROM is the checked copy scripts/dist/lib.sh keeps in target/rom/.
+[package.metadata.deb]
+name = "icon-emu"
+maintainer = "Dani Sarfati <dani@funkervogt.com>"
+copyright = "2025 Dani Sarfati"
+license-file = "../../LICENSE"
+extended-description = "ICON Emulator runs a LEXICON fileserver and ICON workstations, the Unisys/CEMCORP school computers, on their own ICONET network in one window: hard disk and diskette images written back as the ICON changes them, the trackball as the mouse, printouts, NVRAM settings and the files on the disks. It includes the ICON's Rel 2.11 boot ROM, donated by vintagecomputer.ca for preservation and emulation."
+# dpkg-shlibdeps resolves GTK, libadwaita and ALSA to this distro's package
+# names, so none of them is hardcoded here.
+depends = "$auto"
+section = "otherosfs"
+priority = "optional"
+assets = [
+  ["target/release/icon-gtk", "usr/bin/icon-gtk", "755"],
+  ["assets/icon-256.png", "usr/share/icons/hicolor/256x256/apps/icon-gtk.png", "644"],
+  ["assets/icon-128.png", "usr/share/icons/hicolor/128x128/apps/icon-gtk.png", "644"],
+  ["assets/icon-64.png", "usr/share/icons/hicolor/64x64/apps/icon-gtk.png", "644"],
+  ["icon-gtk.desktop", "usr/share/applications/icon-gtk.desktop", "644"],
+  ["../../target/rom/icon1_rom_rel2.11_combined.bin", "usr/share/icon-emu/icon1_rom_rel2.11_combined.bin", "644"],
+  ["../../LICENSE", "usr/share/doc/icon-emu/LICENSE", "644"],
+  ["../../THIRD_PARTY.md", "usr/share/doc/icon-emu/THIRD_PARTY.md", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "icon-emu"
+license = "MIT AND BSD-3-Clause"
+summary = "ICON Emulator: the Unisys/CEMCORP ICON and its LEXICON fileserver"
+# cargo-generate-rpm detects no shared-library dependencies by itself, so
+# the toolkit is named here.
+requires = { gtk4 = "*", libadwaita = "*" }
+assets = [
+  { source = "target/release/icon-gtk", dest = "/usr/bin/icon-gtk", mode = "755" },
+  { source = "assets/icon-256.png", dest = "/usr/share/icons/hicolor/256x256/apps/icon-gtk.png", mode = "644" },
+  { source = "assets/icon-128.png", dest = "/usr/share/icons/hicolor/128x128/apps/icon-gtk.png", mode = "644" },
+  { source = "assets/icon-64.png", dest = "/usr/share/icons/hicolor/64x64/apps/icon-gtk.png", mode = "644" },
+  { source = "icon-gtk.desktop", dest = "/usr/share/applications/icon-gtk.desktop", mode = "644" },
+  { source = "../../target/rom/icon1_rom_rel2.11_combined.bin", dest = "/usr/share/icon-emu/icon1_rom_rel2.11_combined.bin", mode = "644" },
+  { source = "../../LICENSE", dest = "/usr/share/doc/icon-emu/LICENSE", mode = "644", doc = true },
+  { source = "../../THIRD_PARTY.md", dest = "/usr/share/doc/icon-emu/THIRD_PARTY.md", mode = "644", doc = true },
+]
+
+[dependencies]
+icon-gui-core = { path = "../icon-gui-core" }
+
+# GTK 4.12 and libadwaita 1.5 are what Ubuntu 24.04 carries, and the Linux
+# packages are built there, so the floor costs nothing we ship.
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk4 = { version = "0.11", features = ["v4_12"] }
+libadwaita = { version = "0.9", features = ["v1_5"] }
+# Draws the shared icon set (icon-gui-core/assets/icons/*.svg); line art
+# only. GTK's own SVG support goes through gdk-pixbuf's loader, which is not
+# installed everywhere.
+resvg = { version = "0.50", default-features = false }
+# The window shots the test hook saves come from GSK; nothing else here
+# writes images.
+
+# Exclusive mode's pointer (src/capture.rs), as IRIS does it: GTK 4 has no
+# pointer lock, warp or grab, so capture goes to the display server below
+# it, through GDK's own connection: the Wayland `pointer-constraints` and
+# `relative-pointer` protocols, or an X11 `XGrabPointer`. `client_system` is
+# required: the objects are built on GDK's `wl_display`, and only the
+# libwayland backend can wrap a foreign proxy. x11-dl loads Xlib at run
+# time, so a Wayland-only host needs no libX11 installed.
+wayland-client = "0.31.10"
+wayland-backend = { version = "0.3.10", features = ["client_system"] }
+wayland-protocols = { version = "0.32.8", features = ["client", "unstable"] }
+x11-dl = "2.19.1"

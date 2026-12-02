@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=ICON Emulator
+GenericName=ICON computer emulator
+Comment=Emulates the Unisys/CEMCORP ICON workstation and its LEXICON fileserver
+Exec=icon-gtk
+Icon=icon-gtk
+Categories=Emulator;
+Terminal=false
+StartupNotify=true
+StartupWMClass=io.github.danifunker.icon-emu
