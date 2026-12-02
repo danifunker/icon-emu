@@ -12,11 +12,9 @@ use windows::core::{w, BOOL, PCSTR, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::System::SystemServices::{SS_NOPREFIX, SS_NOTIFY, SS_RIGHT};
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
-use windows::Win32::UI::Accessibility::{AutomationId_Property_GUID, CAccPropServices, IAccPropServices};
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, GetKeyState, IsWindowEnabled, SetFocus, VK_CONTROL, VK_ESCAPE, VK_RETURN};
@@ -214,10 +212,14 @@ thread_local! {
     static FONTS: RefCell<HashMap<(F, u32), HFONT>> = RefCell::default();
     static CTLS: RefCell<HashMap<isize, Ctl>> = RefCell::default();
     static FRAMES: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
-    static ACC: RefCell<Option<IAccPropServices>> = const { RefCell::new(None) };
     static TIP: RefCell<TipState> = RefCell::default();
     /// Top-level windows by widget id (the test hook's shots).
     static WINDOWS: RefCell<Vec<(String, HWND)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Remember a top-level window by its widget id (for the test hook's shots).
+pub fn register_window(id: &str, hwnd: HWND) {
+    WINDOWS.with(|w| w.borrow_mut().push((id.to_string(), hwnd)));
 }
 
 /// An open top-level window of ours by its widget id.
@@ -516,18 +518,7 @@ pub fn click_by_id(id: &str) -> bool {
 /// Give `hwnd` its widget id as its UI Automation id (what scripts and
 /// accessibility tools find it by, as AppKit's accessibility identifier).
 pub fn set_automation_id(hwnd: HWND, id: &str) {
-    ACC.with(|acc| {
-        let mut acc = acc.borrow_mut();
-        if acc.is_none() {
-            *acc = unsafe { CoCreateInstance::<_, IAccPropServices>(&CAccPropServices, None, CLSCTX_INPROC_SERVER) }.ok();
-        }
-        if let Some(a) = acc.as_ref() {
-            let w = wide(id);
-            unsafe {
-                let _ = a.SetHwndPropStr(hwnd, OBJID_CLIENT.0 as u32, CHILDID_SELF, AutomationId_Property_GUID, pcwstr(&w));
-            }
-        }
-    });
+    crate::uia::set(hwnd, id);
 }
 
 /// A child control of `parent`, with its widget id (`""` for none).
@@ -1082,7 +1073,7 @@ pub fn child_panel(parent: HWND, handlers: Handlers) -> HWND {
 
 fn set_handlers(hwnd: HWND, h: Handlers) {
     unsafe {
-        let old = SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(Box::new(h)) as isize);
+        let old = set_long(hwnd, GWLP_USERDATA, Box::into_raw(Box::new(h)) as isize);
         if old != 0 {
             drop(Box::from_raw(old as *mut Handlers));
         }
@@ -1091,7 +1082,7 @@ fn set_handlers(hwnd: HWND, h: Handlers) {
 
 fn handlers<'a>(hwnd: HWND) -> Option<&'a Handlers> {
     unsafe {
-        let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Handlers;
+        let p = get_long(hwnd, GWLP_USERDATA) as *const Handlers;
         p.as_ref()
     }
 }
@@ -1217,7 +1208,7 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             return LRESULT(0);
         }
         WM_GETMINMAXINFO => {
-            if GetParent(hwnd).is_err() || GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_CHILD.0 == 0 {
+            if GetParent(hwnd).is_err() || get_long(hwnd, GWL_STYLE) as u32 & WS_CHILD.0 == 0 {
                 let mm = &mut *(lp.0 as *mut MINMAXINFO);
                 mm.ptMinTrackSize = POINT { x: px(hwnd, 420), y: px(hwnd, 260) };
                 return LRESULT(0);
@@ -1251,7 +1242,7 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
         }
         WM_NCDESTROY => {
             forget_frame(hwnd);
-            let p = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) as *mut Handlers;
+            let p = set_long(hwnd, GWLP_USERDATA, 0) as *mut Handlers;
             if !p.is_null() {
                 drop(Box::from_raw(p));
             }
@@ -1299,10 +1290,8 @@ pub fn scroller(parent: HWND, page_handlers: Handlers) -> (HWND, HWND) {
 
 /// How tall the page is (pixels); the scroll bar follows.
 pub fn set_page_height(scroll: HWND, h: i32) {
-    unsafe {
-        SetWindowLongPtrW(scroll, GWLP_USERDATA, h as isize);
-        relayout_scroll(scroll);
-    }
+    set_long(scroll, GWLP_USERDATA, h as isize);
+    relayout_scroll(scroll);
 }
 
 fn page_of(scroll: HWND) -> Option<HWND> {
@@ -1312,7 +1301,7 @@ fn page_of(scroll: HWND) -> Option<HWND> {
 fn relayout_scroll(scroll: HWND) {
     unsafe {
         let (w, h) = client_size(scroll);
-        let content = GetWindowLongPtrW(scroll, GWLP_USERDATA) as i32;
+        let content = get_long(scroll, GWLP_USERDATA) as i32;
         let mut si = SCROLLINFO { cbSize: std::mem::size_of::<SCROLLINFO>() as u32, fMask: SIF_POS, ..Default::default() };
         let _ = GetScrollInfo(scroll, SB_VERT, &mut si);
         let max_pos = (content - h).max(0);
@@ -1422,10 +1411,8 @@ impl Flow {
         let h = control(self.page, Kind::Label(tone), text, "");
         set_font(h, f);
         if right {
-            unsafe {
-                let st = GetWindowLongPtrW(h, GWL_STYLE);
-                SetWindowLongPtrW(h, GWL_STYLE, st | SS_RIGHT.0 as isize);
-            }
+            let st = get_long(h, GWL_STYLE);
+            set_long(h, GWL_STYLE, st | SS_RIGHT.0 as isize);
         }
         let (_, th) = measure(self.dpi, f, text, Some(w));
         place(h, x, y, w, th);
@@ -1611,4 +1598,20 @@ fn menu_font(dpi: u32) -> HFONT {
             CreateFontIndirectW(&ncm.lfMenuFont)
         })
     })
+}
+
+/// GetWindowLongPtrW, also on 32-bit Windows (where it is GetWindowLongW).
+pub fn get_long(hwnd: HWND, index: WINDOW_LONG_PTR_INDEX) -> isize {
+    #[allow(clippy::unnecessary_cast)]
+    unsafe {
+        GetWindowLongPtrW(hwnd, index) as isize
+    }
+}
+
+/// SetWindowLongPtrW, also on 32-bit Windows; returns the old value.
+pub fn set_long(hwnd: HWND, index: WINDOW_LONG_PTR_INDEX, value: isize) -> isize {
+    #[allow(clippy::unnecessary_cast)]
+    unsafe {
+        SetWindowLongPtrW(hwnd, index, value as _) as isize
+    }
 }

@@ -599,7 +599,7 @@ impl EditorWindow {
     /// Wrap the selection in the underline marks.
     pub fn underline(&self) {
         // ES_READONLY: the controller said the file cannot be saved.
-        if unsafe { GetWindowLongPtrW(self.text, GWL_STYLE) } as u32 & 0x0800 != 0 {
+        if win::get_long(self.text, GWL_STYLE) as u32 & 0x0800 != 0 {
             return;
         }
         let mut start = 0u32;

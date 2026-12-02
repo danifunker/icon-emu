@@ -179,7 +179,19 @@ pub fn send(action: AppAction) {
 /// An input event (keys, the trackball): applied at once; the views catch
 /// up on the next frame.
 pub fn send_input(action: AppAction) {
-    let fx = with(|s| s.app.apply(action));
+    // ICON_WIN32_KEYLOG: each key and button as it goes to the controller.
+    if matches!(action, AppAction::KeyDown(_) | AppAction::KeyUp(_) | AppAction::MouseButton { .. } | AppAction::FocusLost) && std::env::var_os("ICON_WIN32_KEYLOG").is_some() {
+        eprintln!("input: {action:?}");
+    }
+    let fx = with(|s| {
+        // The modifiers held for this key or button go first.
+        let mut fx = match action {
+            AppAction::KeyDown(_) | AppAction::MouseButton { down: true, .. } => crate::display::flush_pending(&mut s.app),
+            _ => Vec::new(),
+        };
+        fx.extend(s.app.apply(action));
+        fx
+    });
     run_effects(fx.unwrap_or_default());
 }
 

@@ -36,6 +36,8 @@ mod printer;
 #[cfg(windows)]
 mod shot;
 #[cfg(windows)]
+mod uia;
+#[cfg(windows)]
 mod win;
 #[cfg(windows)]
 mod window;
