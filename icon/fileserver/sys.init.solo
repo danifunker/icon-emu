@@ -1,0 +1,243 @@
+"
+" QNX 4.10 SYS.INIT with ICON_LOOK and ICON3 SUPPORT
+" MODIFIED: A FILESERVER ALSO STARTS LIKE A SOLO (STANDALONE) ICON
+" INITIAL SEARCH PATHS:
+"    network/cluster:    1
+"    storage:            [boot_node]
+"    workstation:        [boot_node]
+"TURN OFF INPUT GATE SO KEYBOARD INPUT WILL NOT STOP OUTPUT
+stty -igate
+"FORCE NODE UP, BUT NOT IF ICON2 WITH HARD DISK
+/sys/machine_test +s
+if eq #? 0000 then
+	alive +u >*$null
+endif
+"TURN THE NET BLINKER ON
+/sys/net_blink_on
+"START THE TIMER
+/sys/timer &
+"MAKE SURE MACHINE BOOTED FROM THE RIGHT CLUSTER FS
+/sys/check_machine
+"TEST FOR MACHINE FUNCTION: 0 = WORKSTATION, 1 = CLUSTER FS, 2 = STORAGE FS
+/sys/machine_test +f
+if eq #? 0000 goto Workstation
+    "TEST FOR SOLO ICON2
+    /sys/machine_test +s
+    if eq #? 0001 goto solo_icon2
+    "THIS IS A FILESERVER
+    "START LOCAL VERSION OF THE POLLER
+    pri 11
+    /sys/poll +l -v p=5 r=8 &
+    pri 8
+    "MOUNT LOCAL HARD DRIVES and SET SEARCH ORDER
+    /sys/mount_localdisks
+    if eq #? 0001 /sys/mount_localdisks +a
+    "TEST FOR MACHINE TYPE: 0 = ICON, 1 = ICON2, 2 = ICONNET 286/386
+    /sys/machine_test +t
+    if ne #? 0002 goto icon_fs
+    "ICONNET 286/386 FILESERVER
+    /sys/machine_test +c
+    if eq #? 0002 then
+        "ICONNET 286 FILESERVER:
+        /sys/add_cache n=50
+        mount disk 2 /drivers/fd_atp
+        "TEST IF CLUSTER OR STORAGE: 1 = CLUSTER FS, 2 = STORAGE FS
+        /sys/machine_test +f
+        if eq #? 0001 then
+            "ICONNET 286 CLUSTER FILESERVER
+            "SET THE DATE FROM THE REAL TIME CLOCK
+            /sys/read_rtc
+            "START THE BOOTING TASKS
+            /sys/bootrec &
+            "START DBASE ADMINISTRATOR
+            pri 6
+                /sys/dbase_admin &
+            pri 8
+            "DEFINE THE NAME SERVER
+            def_server 1 1 +l
+        endif
+    endif
+    /sys/machine_test +c
+    if eq #? 0003 then
+        "ICONNET 386 FILESERVER
+        /sys/machine_test +m
+        if ge #? 0800 then
+            /sys/add_cache n=100 t=34
+        else
+            /sys/machine_test +m
+            if ge #? 0400 then
+                /sys/add_cache n=50
+            else
+                /sys/add_cache n=35
+            endif
+        endif
+        mount disk 2 /drivers/fd_atp
+        "TEST IF CLUSTER OR STORAGE: 1 = CLUSTER FS, 2 = STORAGE FS
+        /sys/machine_test +f
+        if eq #? 0001 then
+            "ICONNET 386 CLUSTER FILESERVER
+            "SET THE DATE FROM THE REAL TIME CLOCK
+            /sys/read_rtc
+            "MOUNT RAMDISK IF MORE THAN 3712 K RAM INSTALLED
+            /sys/machine_test +m
+            if ge #? 0e80 then
+                mount ramdisk 8 s=800k
+                dinit 8 -p
+                mkdir 8:/boot
+                copy 1:/boot/ws_boot 8:/boot/ws_boot
+                copy 1:/boot/ws2_high_boot 8:/boot/ws2_high_boot
+                copy 1:/boot/ws_atp_boot 8:/boot/ws_atp_boot
+                copy 1:/boot/ws3_boot 8:/boot/ws3_boot
+                copy 1:/boot/ws2_emul_nologin 8:/boot/ws2_emul_nologin
+            endif
+            "START THE BOOTING TASKS
+            /sys/bootrec &
+            "START DBASE ADMINISTRATOR
+            pri 6
+                /sys/dbase_admin &
+            pri 8
+            "DEFINE THE NAME SERVER
+            def_server 1 1 +l
+        endif
+        "MOUNT THE SECOND FLOPPY DRIVE IF INSTALLED
+        /sys/machine_test +F2
+        if ne #? 0000 then
+            mount disk 7 d=2 p=2
+            "SET NETWORK ACCESS ( READ / WRITE )
+            nacc 7 +r +w
+        endif
+    endif
+    goto allfsvers
+:solo_icon2
+    "SOLO ICON2
+    "DEFINE DISK SEARCH ORDER
+    search 1
+    "MOUNT THE LOCAL FLOPPY DRIVE IF PRESENT
+    /sys/machine_test +F1
+    if ne #? 0000 mount disk 2 /drivers/ws2_fd
+    "SET THE DATE FROM THE REAL TIME CLOCK
+    /sys/read_rtc
+    "START DBASE ADMINISTRATOR
+    pri 8
+    goto ws_tasks
+:icon_fs
+    "ICON FILESERVER
+    mount disk 2 /drivers/fd
+    /sys/machine_test +m
+    if ge #? 0400 /sys/add_cache n=35
+    "TEST IF CLUSTER OR STORAGE: 1 = CLUSTER FS, 2 = STORAGE FS
+    /sys/machine_test +f
+    if eq #? 0001 then
+        "ICON CLUSTER FILESERVER
+        "SET THE DATE FROM THE REAL TIME CLOCK
+        /sys/read_rtc
+        "START THE BOOTING TASKS
+        /sys/bootrec &
+        "START DBASE ADMINISTRATOR
+        pri 6
+           /sys/dbase_admin &
+        pri 8
+        "DEFINE THE NAME SERVER
+        def_server 1 1 +l
+    endif
+:allfsvers
+    "SET NETWORK ACCESS ( READ / WRITE )
+    nacc 2 +r +w
+    "SOLO: EVERY FILESERVER ALSO RUNS THE WORKSTATION TASKS (FLOATING-POINT
+    "LIBRARY, ENVIRONMENT MANAGER), AS A STANDALONE ICON DOES
+    goto ws_tasks
+:Workstation
+    "THIS IS A WORKSTATION
+    "MOUNT REMOTE DISKS FROM THE CLUSTER ID AND SET THE SEARCH PATH
+    /sys/mount_remdisks
+    "MOUNT THE LOCAL FLOPPY IF PRESENT
+    /sys/machine_test +F1
+    if ne #? 0000 then
+        /sys/machine_test +t
+        if eq #? 0000 mount disk 5 /drivers/ws_floppy
+        /sys/machine_test +t
+        if eq #? 0001 mount disk 5 /drivers/ws2_fd
+        /sys/machine_test +t
+        if eq #? 0002 mount disk 5 /drivers/fd_atp
+    endif
+    "MOUNT THE LOCAL HARD DISK ON AN ICON2 IF PRESENT AND SET THE SEARCH PATH
+    /sys/machine_test +t
+    if eq #? 0001 then
+        /sys/machine_test +H1
+        if ne #? 0000 mount disk 8 /drivers/ws2_hd
+    endif
+:ws_tasks
+    "MOUNT THE FLOATING-POINT LIBRARY
+    /sys/machine_test +8
+    if eq #? 0000 then
+        mount lib /config/float.slib
+    else
+        mount lib /config/float8087.slib
+    endif
+    "TEST FOR MACHINE TYPE: 0 = ICON, 1 = ICON2, 2 = ICONNET 286/386
+    /sys/machine_test +t
+    if lt #? 0002 then
+        /sys/start_env_mgr
+    else
+        /sys/machine_test +b
+        if eq #? 0003 then
+			/sys/set_rtc > $null >* $null
+            /sys/start_env_mgr
+        endif
+    endif
+	"IF WE HAVE A HARD DISK, INCLUDE IT IN THE SEARCH PATH
+	/sys/machine_test +t
+	if eq #? 0001 then
+		/sys/machine_test +H1
+    	if ne #? 0000 then
+			/sys/machine_test +s
+			if eq #? 0001 then
+				search 1 8
+			else
+	        	base 10
+		        /sys/cluster_id -d
+				search [#?] 8
+        		base 16
+        	endif
+		else
+			if eq #? 0001 then
+				search 1
+			else
+	        	base 10
+		        /sys/cluster_id -d
+				search [#?]
+        		base 16
+        	endif
+		endif
+	endif
+:solo_tasks
+    "SOLO: STANDALONE EXTRAS FROM /config/solo.sys.init, FILESERVERS ONLY
+    /sys/machine_test +f
+    if ne #? 0000 then
+        /sys/speech &
+        if +f /sys/snap_admin /sys/snap_admin &
+        "ICON KEYBOARD MODE FOR OESS PROGRAMS (TOUR); REMOVE TO KEEP QNX KEYS
+        /util/qnx_tty_stop
+    endif
+:Finish
+"START THE PRINTER DAEMON
+/sys/start_daemon &
+"RUN THE USER SYS.INIT IF PRESENT
+if +f /config/u_sys.init.#n then
+    /config/u_sys.init.#n
+    goto quit
+endif
+"TEST FOR MACHINE FUNCTION: 0 = WORKSTATION, 1 = CLUSTER FS, 2 = STORAGE FS
+/sys/machine_test +f
+if ne #? 0000 then
+    if +f /config/user_fs_sys.init /config/user_fs_sys.init
+else
+    if +f /config/user_ws_sys.init /config/user_ws_sys.init
+endif
+:quit
+"TURN ON INPUT GATE if ICON LOOK INSTALLED
+if +d /icon_look then
+else
+	stty +igate
+endif
+
