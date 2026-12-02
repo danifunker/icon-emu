@@ -38,7 +38,15 @@ need() {
     done
 }
 
-host_target() { rustc -vV | awk '/^host:/ {print $2}'; }
+# The host's Rust target; before Rust is installed (appimage.sh --install-deps),
+# the usual Linux one for this machine.
+host_target() {
+    if command -v rustc >/dev/null 2>&1; then
+        rustc -vV | awk '/^host:/ {print $2}'
+    else
+        echo "$(uname -m)-unknown-linux-gnu"
+    fi
+}
 
 # Make sure the toolchain cargo uses has the std for TARGET.
 ensure_target() {
@@ -65,6 +73,16 @@ bundled_rom() {
     local got; got=$(sha1_of "$f")
     [ "$got" = "$ROM_SHA1" ] || die "$f has SHA-1 $got, expected $ROM_SHA1"
     echo "$f"
+}
+
+# Version string for package managers that need a leading digit (deb, rpm):
+# 1.2.3 stays as it is, nightly.2026.10.17 becomes 0~nightly.2026.10.17 and
+# dev.<commit> becomes 0~dev.<commit>, so a real release always sorts above.
+pkg_version() {
+    case "$1" in
+        [0-9]*) echo "$1" ;;
+        *) echo "0~$1" ;;
+    esac
 }
 
 # Common option parsing. Sets VERSION, TARGET, OUT_DIR, SKIP_BUILD and leaves
@@ -117,7 +135,8 @@ build_cli() {  # <target>
     group_end
 }
 
-# The native desktop app (crates/icon-appkit on macOS).
+# A native desktop app (crates/icon-appkit on macOS, icon-win32 on Windows,
+# icon-gtk on Linux).
 build_app() {  # <target> <package>
     [ "$SKIP_BUILD" = 1 ] && return 0
     ensure_target "$1"

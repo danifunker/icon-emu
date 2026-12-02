@@ -9,9 +9,10 @@ files. Output goes to `dist/` unless you pass `--out`.
 |---|---|
 | `package-macos.sh` | `ICON-emu-gui-macos-universal-V.dmg` and `.zip` (the desktop app, "ICON Emulator.app") and `ICON-emu-cli-macos-universal-V.tar.gz` (`icon-cli`, `icon-ci`), all universal; signs and notarizes when credentials are set |
 | `macos-app.sh` | just the app bundle around an `icon-appkit` binary: Info.plist, the icon, the ROM in `Contents/Resources` |
-| `package-linux.sh` | `ICON-emu-cli-linux-{x64,arm64}-V.tar.gz` |
+| `package-linux.sh` | the Linux desktop app (`icon-gtk`, GTK 4 and libadwaita) as `ICON-emu-gui-linux-{x64,arm64,riscv64}-V.deb` and `.rpm` (package `icon-emu`), `.pkg.tar.zst` (Arch) and, with `--formats tar`, a plain `.tar.gz`; and `ICON-emu-cli-linux-{x64,arm64,riscv64}-V.tar.gz` (`icon-cli`, `icon-ci`). `--formats deb,rpm,pkg,tar` picks the app's formats (default `deb,rpm,pkg`); `--target riscv64gc-unknown-linux-gnu` cross-builds |
+| `appimage.sh` | `ICON-emu-gui-linux-{x64,arm64}-V.AppImage`, with quick-sharun from Anylinux-AppImages; run as root in the `ghcr.io/pkgforge-dev/archlinux` container (`--install-deps` installs what it needs) |
 | `package-windows.sh` | `ICON-emu-cli-windows-{x64,x86,arm64}-V.zip`, the desktop app as `ICON-emu-gui-windows-{x64,x86,arm64}-V.zip` (`icon-win32.exe`) and its installer `ICON-emu-Setup-windows-{x64,x86,arm64}-V.exe` (Inno Setup, from `icon-emu.iss`; run from Git Bash) |
-| `smoke-test.sh ARCHIVE` | unpacks an archive and checks that it runs here: the server finds the bundled ROM, `icon-ci` reaches it, the ROM runs its diagnostics. For the macOS app, runs it with its `ICON_APPKIT_SCRIPT` test hook and checks the ROM draws its screen; for the Windows app, the same with `ICON_WIN32_SCRIPT`, keeping window shots in `$SMOKE_SHOTS` |
+| `smoke-test.sh ARCHIVE` | unpacks an archive and checks that it runs here: the server finds the bundled ROM, `icon-ci` reaches it, the ROM runs its diagnostics. For the macOS app, runs it with its `ICON_APPKIT_SCRIPT` test hook and checks the ROM draws its screen; for the Windows app, the same with `ICON_WIN32_SCRIPT`; for the Linux app (AppImage, `.deb`, `.rpm`, GUI tarball), the same with `ICON_GTK_SCRIPT` under `xvfb-run` and `dbus-run-session` with a temporary HOME. Window shots go to `$SMOKE_SHOTS`; `SMOKE_EMULATOR=qemu-riscv64` runs the programs under qemu-user |
 | `version.sh` | the version string: `nightly.YYYY.MM.DD`, `X.Y.Z`, or `dev.<commit>` |
 | `release-notes.sh` | the release body with the downloads table, and the list of expected files |
 | `publish-github.sh` | replaces a GitHub release with the files in a directory (IRIS's, unchanged) |
@@ -20,7 +21,22 @@ The app's icon is `crates/icon-appkit/assets/AppIcon.icns`, made from the
 web page's icon by `crates/icon-appkit/assets/make-icon.sh` (committed, so
 packaging needs no ImageMagick). The Windows app's is
 `crates/icon-win32/assets/AppIcon.ico`, made by `make-icon.py` beside it
-(Python and Pillow; also committed).
+(Python and Pillow; also committed). The Linux app's hicolor icons are
+`crates/icon-gtk/assets/icon-{64,128,256}.png`, made by `make-icon.py`
+beside them, and its menu entry is `crates/icon-gtk/icon-gtk.desktop`.
+
+The Linux packages install the app as `/usr/bin/icon-gtk` and the ROM as
+`/usr/share/icon-emu/icon1_rom_rel2.11_combined.bin`, where the app looks
+(`../share/icon-emu` from its own folder); the AppImage carries it in
+`share/icon-emu` inside itself (found through `$APPDIR`), and the GUI
+tarball beside `icon-gtk`. deb and rpm versions need a leading digit, so a
+nightly is packaged as `0~nightly.YYYY.MM.DD` and a dev build as
+`0~dev.<commit>` (a release sorts above both). `package-linux.sh` checks
+what it made: the deb's Architecture and its resolved Depends (libc6 and
+libgtk-4, no `-cross` package), the rpm's arch and that it installs
+`/usr/bin/icon-gtk`, that both carry the very binary built (`same_binary`,
+a sha256), the Arch package's `.PKGINFO` (`depend = gtk4`, `libadwaita`),
+and every tarball's members.
 
 The Windows app and its installer carry the ROM beside `icon-win32.exe`,
 where the app looks for it (`icon_gui_core::model::paths::bundled_rom`).
@@ -68,6 +84,23 @@ scripts/dist/package-linux.sh --version 1.2.3
 Windows x86 is built and tested on the x64 runner, Windows arm64 on
 `windows-11-arm`, Linux arm64 on `ubuntu-24.04-arm`. The Linux archives need
 the glibc of Ubuntu 24.04 or later.
+
+Linux, as IRIS does it, in three jobs:
+
+- `linux` (x64 on `ubuntu-24.04`, arm64 on `ubuntu-24.04-arm`) makes the
+  deb, rpm and Arch package and the CLI archive, and smoke-tests the deb's
+  app and the CLI.
+- `appimage` (x64 and arm64) builds the AppImage in the Arch container and
+  smoke-tests it (extracted with `--appimage-extract`).
+- `riscv64`, "Linux riscv64 (cross)": no GitHub runner is riscv64, so it
+  cross-compiles in a `debian:trixie` container with the `:riscv64` GTK,
+  libadwaita and ALSA development packages installed beside the host's,
+  and makes the deb, rpm, GUI tarball and CLI archive (no AppImage: the
+  sharun tooling has no riscv64 path). It checks that the programs are
+  RISC-V (`file`), then smoke-tests the CLI archive and the GUI tarball
+  under `qemu-riscv64` (user-mode emulation against the same multiarch
+  libraries), the app under Xvfb with GTK's cairo renderer and a longer
+  wait for the ROM's screen.
 
 ## macOS signing and notarization
 

@@ -6,9 +6,20 @@
 # "Diagnostics Report" screen, which is what this waits for.
 #
 #   scripts/dist/smoke-test.sh ARCHIVE
+#
+# The desktop apps' archives (macOS zip, Windows zip, and on Linux the
+# AppImage, .deb, .rpm and GUI tarball) are run with their test hook instead.
+#
+# SMOKE_EMULATOR runs the Linux programs under an emulator (the riscv64 job's
+# `qemu-riscv64`); SMOKE_WAIT is how long the app runs before its screen is
+# read (default 15 seconds; longer under an emulator).
 [ -f "${1:-}" ] || { echo "usage: smoke-test.sh ARCHIVE" >&2; exit 2; }
 ARCHIVE="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 source "$(dirname "$0")/lib.sh"
+# An emulator in front of the Linux programs, when they are another arch's.
+EMU=()
+[ -z "${SMOKE_EMULATOR:-}" ] || read -r -a EMU <<< "$SMOKE_EMULATOR"
+SMOKE_WAIT="${SMOKE_WAIT:-15}"
 
 WORK=$(stage_dir)
 
@@ -73,6 +84,64 @@ if [[ "$ARCHIVE" == *-gui-windows-*.zip ]]; then
     exit 0
 fi
 
+# The Linux app: unpack the AppImage, the .deb, the .rpm or the GUI tarball,
+# then run icon-gtk under Xvfb (and a D-Bus session of its own) with the test
+# hook, a temporary HOME and XDG folders. It must find the ROM where that
+# package puts it (beside itself, /usr/share/icon-emu, or inside the
+# AppImage), power the fileserver on, draw the ROM's screen and quit by
+# itself. The window shots go to $SMOKE_SHOTS (CI keeps them).
+linux_gui() {  # <program> <name>
+    local prog="$1" name="$2"
+    need xvfb-run dbus-run-session
+    trap 'rm -rf "$WORK"' EXIT
+    local shots="${SMOKE_SHOTS:-$WORK/shots}"
+    mkdir -p "$shots" "$WORK/home"
+    shots=$(cd "$shots" && pwd)
+    local dump="$WORK/screen.ppm" log="$WORK/app.log"
+    # Started from elsewhere, so it can only find the ROM where it was put.
+    (cd / && env HOME="$WORK/home" XDG_DATA_HOME="$WORK/home/.local/share" XDG_CONFIG_HOME="$WORK/home/.config" \
+        XDG_CACHE_HOME="$WORK/home/.cache" XDG_RUNTIME_DIR="$WORK/run" \
+        ICON_GTK_SCRIPT="wait:1;shot:$shots/$name-off.png;power.0;wait:$SMOKE_WAIT;dump:$dump;shot:$shots/$name.png;quit" \
+        timeout $((SMOKE_WAIT * 4 + 120)) xvfb-run -a -s "-screen 0 1600x1000x24" dbus-run-session -- ${EMU[@]+"${EMU[@]}"} "$prog" >"$log" 2>&1) &
+    local pid=$!
+    mkdir -p "$WORK/run" && chmod 700 "$WORK/run"
+    wait "$pid" || { cat "$log" >&2; die "the app exited with an error (or did not quit by itself)"; }
+    grep '^script:' "$log" >&2 || true
+    [ -s "$dump" ] || { cat "$log" >&2; die "the app wrote no screen dump"; }
+    # The ROM's diagnostics screen is drawn: some pixels are not black.
+    lit=$(tail -c +16 "$dump" | od -An -v -tu1 | tr -s ' ' '\n' | grep -cv '^0*$' || true)
+    [ "${lit:-0}" -gt 1000 ] || die "the app's screen stayed dark ($lit lit bytes)"
+    [ -s "$shots/$name.png" ] || die "the app saved no window shot"
+    # Its data folder is the same layout as on macOS and Windows.
+    [ -f "$WORK/home/.local/share/icon-emu/gui.json" ] || die "no gui.json in the app's data folder"
+    ls "$WORK/home/.local/share/icon-emu/networks/"*.toml >/dev/null 2>&1 || die "no network file in the app's data folder"
+    log "smoke test passed: $(basename "$ARCHIVE") ($lit lit bytes; shots in $shots)"
+    exit 0
+}
+case "$ARCHIVE" in
+    *-gui-linux-*.AppImage)
+        chmod +x "$ARCHIVE"
+        (cd "$WORK" && "$ARCHIVE" --appimage-extract >/dev/null)
+        [ -x "$WORK/squashfs-root/AppRun" ] || die "the AppImage did not extract"
+        [ -s "$WORK/squashfs-root/share/icon-emu/$ROM_NAME" ] || die "the AppImage holds no boot ROM"
+        # As the AppImage's runtime does when it mounts itself.
+        export APPDIR="$WORK/squashfs-root" APPIMAGE="$ARCHIVE"
+        linux_gui "$WORK/squashfs-root/AppRun" "$(basename "$ARCHIVE" .AppImage)" ;;
+    *-gui-linux-*.deb)
+        dpkg-deb -x "$ARCHIVE" "$WORK/root"
+        [ -s "$WORK/root/usr/share/icon-emu/$ROM_NAME" ] || die "the deb holds no boot ROM"
+        linux_gui "$WORK/root/usr/bin/icon-gtk" "$(basename "$ARCHIVE" .deb)" ;;
+    *-gui-linux-*.rpm)
+        mkdir -p "$WORK/root"
+        (cd "$WORK/root" && rpm2cpio "$ARCHIVE" | cpio -id --quiet)
+        [ -s "$WORK/root/usr/share/icon-emu/$ROM_NAME" ] || die "the rpm holds no boot ROM"
+        linux_gui "$WORK/root/usr/bin/icon-gtk" "$(basename "$ARCHIVE" .rpm)" ;;
+    *-gui-linux-*.tar.gz)
+        tar -C "$WORK" -xzf "$ARCHIVE"
+        [ -s "$WORK/$ROM_NAME" ] || die "the tarball holds no boot ROM"
+        linux_gui "$WORK/icon-gtk" "$(basename "$ARCHIVE" .tar.gz)" ;;
+esac
+
 EXE=""
 case "$ARCHIVE" in
     *.zip) EXE=.exe; (cd "$WORK" && { unzip -q "$ARCHIVE" 2>/dev/null || 7z x -bd "$ARCHIVE" >/dev/null; }) ;;
@@ -80,6 +149,15 @@ case "$ARCHIVE" in
 esac
 CLI="$WORK/icon-cli$EXE"; CI="$WORK/icon-ci$EXE"
 chmod +x "$CLI" "$CI" 2>/dev/null || true
+if [ ${#EMU[@]} -gt 0 ]; then
+    # Through the emulator: little scripts in front of the programs.
+    for p in icon-cli icon-ci; do
+        mv "$WORK/$p" "$WORK/$p.bin"
+        printf '#!/bin/sh\nexec %s "%s" "$@"\n' "${EMU[*]}" "$WORK/$p.bin" > "$WORK/$p"
+        chmod +x "$WORK/$p"
+    done
+    # The ROM stays beside the real program, where it looks.
+fi
 "$CLI" --version
 "$CI" --version
 

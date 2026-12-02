@@ -43,7 +43,17 @@ assets() {
     echo "${P}-gui-macos-universal-${V}.dmg"
     echo "${P}-gui-macos-universal-${V}.zip"
     echo "${P}-cli-macos-universal-${V}.tar.gz"
-    for a in x64 arm64; do echo "${P}-cli-linux-${a}-${V}.tar.gz"; done
+    for a in x64 arm64; do
+        echo "${P}-gui-linux-${a}-${V}.AppImage"
+        echo "${P}-gui-linux-${a}-${V}.deb"
+        echo "${P}-gui-linux-${a}-${V}.rpm"
+        echo "${P}-gui-linux-${a}-${V}.pkg.tar.zst"
+        echo "${P}-cli-linux-${a}-${V}.tar.gz"
+    done
+    echo "${P}-gui-linux-riscv64-${V}.deb"
+    echo "${P}-gui-linux-riscv64-${V}.rpm"
+    echo "${P}-gui-linux-riscv64-${V}.tar.gz"
+    echo "${P}-cli-linux-riscv64-${V}.tar.gz"
 }
 
 if [ -n "$CHECK" ]; then
@@ -79,10 +89,13 @@ cat <<NOTES
 | Windows x64 | $(dl installer "${P}-Setup-windows-x64-${V}.exe") · $(dl zip "${P}-gui-windows-x64-${V}.zip") | $(dl zip "${P}-cli-windows-x64-${V}.zip") |
 | Windows x86 (32-bit) | $(dl installer "${P}-Setup-windows-x86-${V}.exe") · $(dl zip "${P}-gui-windows-x86-${V}.zip") | $(dl zip "${P}-cli-windows-x86-${V}.zip") |
 | Windows arm64 | $(dl installer "${P}-Setup-windows-arm64-${V}.exe") · $(dl zip "${P}-gui-windows-arm64-${V}.zip") | $(dl zip "${P}-cli-windows-arm64-${V}.zip") |
-| Linux x64 | coming | $(dl tar.gz "${P}-cli-linux-x64-${V}.tar.gz") |
-| Linux arm64 | coming | $(dl tar.gz "${P}-cli-linux-arm64-${V}.tar.gz") |
+| Linux x64 | $(dl AppImage "${P}-gui-linux-x64-${V}.AppImage") · $(dl deb "${P}-gui-linux-x64-${V}.deb") · $(dl rpm "${P}-gui-linux-x64-${V}.rpm") · $(dl "Arch pkg" "${P}-gui-linux-x64-${V}.pkg.tar.zst") | $(dl tar.gz "${P}-cli-linux-x64-${V}.tar.gz") |
+| Linux arm64 | $(dl AppImage "${P}-gui-linux-arm64-${V}.AppImage") · $(dl deb "${P}-gui-linux-arm64-${V}.deb") · $(dl rpm "${P}-gui-linux-arm64-${V}.rpm") · $(dl "Arch pkg" "${P}-gui-linux-arm64-${V}.pkg.tar.zst") | $(dl tar.gz "${P}-cli-linux-arm64-${V}.tar.gz") |
+| Linux riscv64 | $(dl deb "${P}-gui-linux-riscv64-${V}.deb") · $(dl rpm "${P}-gui-linux-riscv64-${V}.rpm") · $(dl tar.gz "${P}-gui-linux-riscv64-${V}.tar.gz") | $(dl tar.gz "${P}-cli-linux-riscv64-${V}.tar.gz") |
 
-**ICON Emulator** (the macOS app; on Windows the installer adds it to the Start menu, and the zip runs from any folder) runs a LEXICON fileserver and ICON workstations in one window: open a hard disk image (it is written back as the ICON changes it), insert diskettes, and click a screen to use the mouse as the trackball.
+Not sure which to pick? On Windows take the installer, on macOS the dmg, on Linux the AppImage.
+
+**ICON Emulator** (the macOS app; on Windows the installer adds it to the Start menu, and the zip runs from any folder; on Linux the AppImage runs as it is, and the packages add it to the applications menu) runs a LEXICON fileserver and ICON workstations in one window: open a hard disk image (it is written back as the ICON changes it), insert diskettes, and click a screen to use the mouse as the trackball.
 
 Each command-line archive holds \`icon-cli\`, the emulator (headless: \`icon-cli serve\` runs an ICON network), and \`icon-ci\`, the client for its control socket. \`README.md\` inside explains both. To use the emulator in your browser instead, open [the web version](https://danifunker.github.io/icon-emu/).
 

@@ -234,22 +234,31 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  # The GTK app as .deb, .rpm and Arch package, and the command-line
+  # archive; x64 on ubuntu-24.04 and arm64 on GitHub's arm64 runner, each
+  # smoke-testing what it built: the .deb's app under Xvfb, and the CLI.
   linux:
-    name: Linux (${{ matrix.arch }})
+    name: Linux packages (${{ matrix.arch }})
     needs: version
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { arch: x64,   target: x86_64-unknown-linux-gnu,  runner: *ubuntu }
-          - { arch: arm64, target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm }
+          - &linux_x64   { arch: x64,   target: x86_64-unknown-linux-gnu,  runner: *ubuntu }
+          - &linux_arm64 { arch: arm64, target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm }
     steps:
       - uses: actions/checkout@v5
         with:
           ref: ${{ needs.version.outputs.ref }}
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libgtk-4-dev libadwaita-1-dev libasound2-dev libwayland-dev \
+            dpkg-dev rpm rpm2cpio cpio zstd xvfb xauth dbus libgl1-mesa-dri fonts-dejavu-core
       - name: Toolchain
         run: rustup toolchain install && rustup target add ${{ matrix.target }}
+      # Registry and git only: release `target` trees overflow the cache quota.
       - uses: actions/cache@v5
         with:
           path: |
@@ -257,20 +266,180 @@ jobs:
             ~/.cargo/git
           key: dist-${{ matrix.target }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: dist-${{ matrix.target }}-
+      - name: Packagers
+        run: cargo install --locked cargo-deb cargo-generate-rpm
       - name: Build and package
-        run: scripts/dist/package-linux.sh --target ${{ matrix.target }} --version "${{ needs.version.outputs.version }}"
+        run: scripts/dist/package-linux.sh --formats deb,rpm,pkg --target ${{ matrix.target }} --version "${{ needs.version.outputs.version }}"
       - name: Smoke test
-        run: scripts/dist/smoke-test.sh "dist/ICON-emu-cli-linux-${{ matrix.arch }}-${{ needs.version.outputs.version }}.tar.gz"
+        env:
+          SMOKE_SHOTS: shots
+        run: |
+          scripts/dist/smoke-test.sh "dist/ICON-emu-cli-linux-${{ matrix.arch }}-${{ needs.version.outputs.version }}.tar.gz"
+          scripts/dist/smoke-test.sh "dist/ICON-emu-gui-linux-${{ matrix.arch }}-${{ needs.version.outputs.version }}.deb"
+      # The app's window, off and running, as the smoke test saw it.
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screenshots-linux-${{ matrix.arch }}
+          path: shots/*
+          if-no-files-found: warn
       - uses: actions/upload-artifact@v7
         with:
           name: dist-linux-${{ matrix.arch }}
           path: dist/*
           if-no-files-found: error
 
+  # The GTK app as an AppImage, built in the Arch Linux container quick-sharun
+  # expects (it bundles the libraries of the system it runs on), as IRIS's.
+  appimage:
+    name: Linux AppImage (${{ matrix.arch }})
+    needs: version
+    runs-on: ${{ matrix.runner }}
+    container: ghcr.io/pkgforge-dev/archlinux:latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - *linux_x64
+          - *linux_arm64
+    steps:
+      # git first, so checkout makes a real clone.
+      - name: git
+        run: pacman -Syu --noconfirm git
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.version.outputs.ref }}
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      # Registry and git only: release `target` trees overflow the cache quota.
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: dist-appimage-${{ matrix.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: dist-appimage-${{ matrix.arch }}-
+      - name: Build and bundle
+        run: >
+          scripts/dist/appimage.sh --install-deps
+          --target ${{ matrix.target }}
+          --version "${{ needs.version.outputs.version }}"
+      - name: Smoke test
+        env:
+          SMOKE_SHOTS: shots
+        run: scripts/dist/smoke-test.sh "dist/ICON-emu-gui-linux-${{ matrix.arch }}-${{ needs.version.outputs.version }}.AppImage"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screenshots-appimage-${{ matrix.arch }}
+          path: shots/*
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-appimage-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  # No GitHub-hosted riscv64 runner exists, so this cross-compiles on x86_64
+  # Debian 13, where riscv64 is a release architecture and the :riscv64 -dev
+  # packages install next to the host's (as IRIS's job does). No AppImage:
+  # the sharun tooling has no riscv64 path. What it built is smoke-tested
+  # under qemu-user, the riscv64 libraries coming from the same multiarch
+  # install.
+  riscv64:
+    name: Linux riscv64 (cross)
+    needs: version
+    runs-on: *ubuntu
+    container: debian:trixie
+    env:
+      # The container runs as root but Actions sets HOME=/github/home; rustup
+      # refuses that mismatch, so pin HOME and the rustup/cargo paths.
+      HOME: /root
+      RUSTUP_HOME: /usr/local/rustup
+      CARGO_HOME: /usr/local/cargo
+      CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_LINKER: riscv64-linux-gnu-gcc
+      CC_riscv64gc_unknown_linux_gnu: riscv64-linux-gnu-gcc
+      CXX_riscv64gc_unknown_linux_gnu: riscv64-linux-gnu-g++
+      AR_riscv64gc_unknown_linux_gnu: riscv64-linux-gnu-ar
+      PKG_CONFIG_ALLOW_CROSS: "1"
+      PKG_CONFIG_SYSROOT_DIR: "/"
+      PKG_CONFIG_PATH: /usr/lib/riscv64-linux-gnu/pkgconfig:/usr/share/pkgconfig
+      BINDGEN_EXTRA_CLANG_ARGS: "--target=riscv64-unknown-linux-gnu -I/usr/include/riscv64-linux-gnu"
+    steps:
+      - name: Host toolchain and riscv64 sysroot
+        run: |
+          set -eux
+          dpkg --add-architecture riscv64
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl xz-utils git pkg-config file rpm rpm2cpio cpio zstd dpkg-dev \
+            build-essential crossbuild-essential-riscv64 clang libclang-dev llvm \
+            qemu-user xvfb xauth dbus dbus-x11 fonts-dejavu-core \
+            libgtk-4-dev:riscv64 libadwaita-1-dev:riscv64 libasound2-dev:riscv64 libwayland-dev:riscv64
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.version.outputs.ref }}
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Rust
+        run: |
+          set -eux
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none --no-modify-path
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+          export PATH="$CARGO_HOME/bin:$PATH"
+          rustup show
+          rustup target add riscv64gc-unknown-linux-gnu
+          # Host tools: drop the riscv64 pkg-config/bindgen settings or any -sys
+          # crate they build would link against the riscv64 sysroot.
+          env -u PKG_CONFIG_PATH -u PKG_CONFIG_SYSROOT_DIR -u PKG_CONFIG_ALLOW_CROSS -u BINDGEN_EXTRA_CLANG_ARGS \
+            cargo install --locked cargo-deb cargo-generate-rpm
+      - uses: actions/cache@v5
+        with:
+          path: |
+            /usr/local/cargo/registry
+            /usr/local/cargo/git
+          key: dist-riscv64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: dist-riscv64-
+      - name: Build and package
+        run: >
+          scripts/dist/package-linux.sh --formats deb,rpm,tar
+          --target riscv64gc-unknown-linux-gnu
+          --version "${{ needs.version.outputs.version }}"
+      - name: Check what was built
+        run: |
+          set -eux
+          V="${{ needs.version.outputs.version }}"
+          tar -xzOf "dist/ICON-emu-gui-linux-riscv64-$V.tar.gz" icon-gtk > /tmp/icon-gtk
+          file /tmp/icon-gtk | grep -q "RISC-V"
+          tar -xzOf "dist/ICON-emu-cli-linux-riscv64-$V.tar.gz" icon-cli > /tmp/icon-cli
+          file /tmp/icon-cli | grep -q "RISC-V"
+      # qemu-user runs the riscv64 programs against the riscv64 libraries
+      # installed above (no binfmt: a container cannot register one).
+      - name: Smoke test (under qemu-riscv64)
+        env:
+          SMOKE_EMULATOR: qemu-riscv64
+          SMOKE_SHOTS: shots
+          SMOKE_WAIT: "40"
+          GSK_RENDERER: cairo
+        run: |
+          scripts/dist/smoke-test.sh "dist/ICON-emu-cli-linux-riscv64-${{ needs.version.outputs.version }}.tar.gz"
+          scripts/dist/smoke-test.sh "dist/ICON-emu-gui-linux-riscv64-${{ needs.version.outputs.version }}.tar.gz"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screenshots-linux-riscv64
+          path: shots/*
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-linux-riscv64
+          path: dist/*
+          if-no-files-found: error
+
   # Everything the downloads table links to must exist before anyone publishes.
   check:
     name: Check the release files
-    needs: [version, windows, macos, linux]
+    needs: [version, windows, macos, linux, appimage, riscv64]
     runs-on: *ubuntu
     steps:
       - uses: actions/checkout@v5
