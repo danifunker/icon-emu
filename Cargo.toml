@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/icon-core", "crates/icon-printer", "crates/icon-cli", "crates/icon-web", "crates/icon-gui-core", "crates/icon-appkit", "crates/icon-win32"]
+members = ["crates/icon-core", "crates/icon-printer", "crates/icon-cli", "crates/icon-web", "crates/icon-gui-core", "crates/icon-appkit", "crates/icon-win32", "crates/icon-gtk"]
 
 [workspace.package]
 edition = "2021"
