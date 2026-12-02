@@ -43,8 +43,9 @@ scripts/dist/package-linux.sh --version 1.2.3
 ## Workflows
 
 - `build.yml` builds every archive on its own platform, smoke-tests it there,
-  and checks that every file the downloads table links to exists. Run it by
-  hand to test a branch.
+  and checks that every file the downloads table links to exists. It runs on
+  pull requests that change the code or the packaging; run it by hand to test
+  any other branch.
 - `nightly.yml` runs daily at 05:00 UTC, builds `main` as
   `nightly.YYYY.MM.DD`, and replaces the single `nightly` pre-release. It skips
   the day when `main` has not moved.

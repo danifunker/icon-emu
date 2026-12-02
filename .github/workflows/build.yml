@@ -8,6 +8,7 @@
 # Called by nightly.yml and release.yml, which then publish what this leaves
 # behind as workflow artifacts named dist-*. Run it by hand (Actions > Build >
 # Run workflow) to check that a branch builds everywhere without publishing.
+# It also runs on pull requests that change the code or the packaging.
 #
 # Runner images are pinned: a glibc-linked Linux binary needs at least the
 # build host's glibc, so ubuntu-24.04 decides which distros the Linux archives
@@ -31,9 +32,28 @@ on:
         type: boolean
         default: false
   workflow_dispatch:
+  # Every pull request that touches what goes into the archives builds and
+  # smoke-tests them on every platform. Nothing is published.
+  pull_request:
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "scripts/dist/**"
+      - "docs/HEADLESS.md"
+      - "LICENSE"
+      - "THIRD_PARTY.md"
+      - ".github/workflows/build.yml"
 
 permissions:
   contents: read
+
+# A newer push to a pull request replaces the run still building the older one.
+# Nightly and release runs (workflow_call) each get a group of their own.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('build-pr-{0}', github.event.pull_request.number) || format('build-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
