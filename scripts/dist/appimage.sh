@@ -81,7 +81,10 @@ LIBDBUS=/usr/lib/libdbus-1.so.3
 [ -e "$LIBDBUS" ] || die "$LIBDBUS not found (install dbus)"
 # ALSA's own plugins are dlopened too (cpal reaches PipeWire or PulseAudio
 # through them); carry the ones a desktop has.
-ALSA_PLUGINS=$(find /usr/lib/alsa-lib -name 'libasound_module_*.so' 2>/dev/null | tr '\n' ' ')
+ALSA_PLUGINS=""
+if [ -d /usr/lib/alsa-lib ]; then
+    ALSA_PLUGINS=$(find /usr/lib/alsa-lib -name 'libasound_module_*.so' | tr '\n' ' ')
+fi
 (cd "$WORK" && ./quick-sharun /usr/bin/icon-gtk "$LIBDBUS" $ALSA_PLUGINS)
 find "$WORK/AppDir" -name 'libdbus-1.so.3*' | grep -q . \
     || die "libdbus-1.so.3 was not bundled; the file dialogs would not reach the portal"

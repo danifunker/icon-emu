@@ -132,19 +132,12 @@ requires = { $REQS }"
     rpm -qp --qf '%{NAME} %{VERSION} %{ARCH}\n' "$OUT_DIR/$BASE.rpm"
     [ "$(rpm -qp --qf '%{ARCH}' "$OUT_DIR/$BASE.rpm")" = "$PKG_ARCH" ] \
         || die "$BASE.rpm is not arch $PKG_ARCH"
-    rpm -qpl "$OUT_DIR/$BASE.rpm" | grep -qx /usr/bin/icon-gtk \
-        || die "$BASE.rpm does not install /usr/bin/icon-gtk"
-    rpm -qpl "$OUT_DIR/$BASE.rpm" | grep -qx "/usr/share/icon-emu/$ROM_NAME" \
-        || die "$BASE.rpm does not install the boot ROM"
-    if command -v rpm2cpio >/dev/null && command -v cpio >/dev/null; then
-        D=$(stage_dir)
-        (cd "$D" && rpm2cpio "$OUT_DIR/$BASE.rpm" | cpio -id --quiet)
-        [ -f "$D/usr/bin/icon-gtk" ] || die "$BASE.rpm did not unpack /usr/bin/icon-gtk"
-        same_binary "$D/usr/bin/icon-gtk" "$BASE.rpm"
-        rm -rf "$D"
-    else
-        warn "no rpm2cpio and cpio: not checking that $BASE.rpm holds the binary built"
-    fi
+    RPM_FILES=$(rpm -qpl "$OUT_DIR/$BASE.rpm" 2>/dev/null)
+    grep -qx /usr/bin/icon-gtk <<< "$RPM_FILES" || die "$BASE.rpm does not install /usr/bin/icon-gtk"
+    grep -qx "/usr/share/icon-emu/$ROM_NAME" <<< "$RPM_FILES" || die "$BASE.rpm does not install the boot ROM"
+    # The rpm records each file's sha256: the binary's must be the one built.
+    RPM_SHA=$(rpm -qp --qf '[%{FILENAMES} %{FILEDIGESTS}\n]' "$OUT_DIR/$BASE.rpm" 2>/dev/null | awk '$1 == "/usr/bin/icon-gtk" { print $2 }')
+    [ "$RPM_SHA" = "$GUI_SHA" ] || die "$BASE.rpm holds a different icon-gtk than the one built for $TARGET ($RPM_SHA, expected $GUI_SHA); check the asset path in $GTK_DIR/Cargo.toml"
     group_end
 fi
 
@@ -180,10 +173,11 @@ EOF
     (cd "$S" && tar --zstd -cf "$OUT_DIR/$BASE.pkg.tar.zst" .PKGINFO usr)
     rm -rf "$S"
     INFO=$(tar --zstd -xOf "$OUT_DIR/$BASE.pkg.tar.zst" .PKGINFO)
-    printf '%s\n' "$INFO" | grep -qx "arch = $PKG_ARCH" || die "$BASE.pkg.tar.zst .PKGINFO is not arch $PKG_ARCH"
-    printf '%s\n' "$INFO" | grep -qx "depend = gtk4" || die "$BASE.pkg.tar.zst .PKGINFO does not depend on gtk4"
-    printf '%s\n' "$INFO" | grep -qx "depend = libadwaita" || die "$BASE.pkg.tar.zst .PKGINFO does not depend on libadwaita"
-    tar --zstd -tf "$OUT_DIR/$BASE.pkg.tar.zst" | grep -qx usr/bin/icon-gtk || die "$BASE.pkg.tar.zst does not install usr/bin/icon-gtk"
+    grep -qx "arch = $PKG_ARCH" <<< "$INFO" || die "$BASE.pkg.tar.zst .PKGINFO is not arch $PKG_ARCH"
+    grep -qx "depend = gtk4" <<< "$INFO" || die "$BASE.pkg.tar.zst .PKGINFO does not depend on gtk4"
+    grep -qx "depend = libadwaita" <<< "$INFO" || die "$BASE.pkg.tar.zst .PKGINFO does not depend on libadwaita"
+    PKG_FILES=$(tar --zstd -tf "$OUT_DIR/$BASE.pkg.tar.zst")
+    grep -qx usr/bin/icon-gtk <<< "$PKG_FILES" || die "$BASE.pkg.tar.zst does not install usr/bin/icon-gtk"
     group_end
 fi
 
