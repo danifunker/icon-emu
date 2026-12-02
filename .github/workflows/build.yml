@@ -324,9 +324,13 @@ jobs:
           scripts/dist/appimage.sh --install-deps
           --target ${{ matrix.target }}
           --version "${{ needs.version.outputs.version }}"
+      # Xvfb has no GPU: Arch's GTK picks its Vulkan renderer there and draws
+      # in software so slowly that the frame timer starves (the ICON ran a
+      # few frames in 15 s). Cairo draws the same window at full speed.
       - name: Smoke test
         env:
           SMOKE_SHOTS: shots
+          GSK_RENDERER: cairo
         run: scripts/dist/smoke-test.sh "dist/ICON-emu-gui-linux-${{ matrix.arch }}-${{ needs.version.outputs.version }}.AppImage"
       - uses: actions/upload-artifact@v7
         if: always()
