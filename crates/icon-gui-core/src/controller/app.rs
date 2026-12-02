@@ -98,6 +98,9 @@ pub enum AppAction {
     FilesExport,
     /// Copy host files into the open folder (text gets the ICON's line ends).
     FilesImport,
+    /// Copy these host files into the open folder (files dropped on the
+    /// list): as if the import picker had chosen them, so clashes ask first.
+    FilesImportPaths(Vec<PathBuf>),
     FilesNewFolder,
     /// Delete the selected file, or folder with everything in it.
     FilesDelete,
@@ -626,7 +629,7 @@ impl AppController {
                 Some(r) if r.text => Enabled::Yes,
                 _ => Enabled::No("Select a text file".into()),
             },
-            AppAction::FilesImport | AppAction::FilesNewFolder => self.files_writable(),
+            AppAction::FilesImport | AppAction::FilesImportPaths(_) | AppAction::FilesNewFolder => self.files_writable(),
             AppAction::FilesDelete => match self.files().and_then(|f| f.selected_row()) {
                 None => Enabled::No("Select a file or folder".into()),
                 Some(r) if r.system => Enabled::No("QNX's free-space map: deleting it would break the disk".into()),
@@ -1577,6 +1580,7 @@ impl AppController {
             | AppAction::FilesEdit
             | AppAction::FilesExport
             | AppAction::FilesImport
+            | AppAction::FilesImportPaths(_)
             | AppAction::FilesNewFolder
             | AppAction::FilesDelete
             | AppAction::EditorSave(_)
@@ -1825,6 +1829,26 @@ mod tests {
         assert!(matches!(fx.as_slice(), [Effect::Confirm(_)]));
         a.apply(AppAction::Answer(Answer::Confirmed { purpose: app_files::CONFIRM_DELETE, yes: true }));
         assert!(!a.files().unwrap().entries.iter().any(|e| e.name == "notes"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn dropped_files_import_like_picked_ones() {
+        let dir = std::env::temp_dir().join(format!("icon-gui-drop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mut a, _) = AppController::with_settings_file(dir.join("settings.json"));
+        // With the Files window closed there is nowhere to drop them.
+        assert!(!a.enabled(&AppAction::FilesImportPaths(Vec::new())).is_yes());
+        a.apply(AppAction::Answer(Answer::Picked { purpose: PICK_HD_NEW_64, paths: vec![dir.join("hd.img")] }));
+        a.apply(AppAction::OpenFiles);
+        let host = dir.join("dropped.txt");
+        std::fs::write(&host, "dropped\n").unwrap();
+        let fx = a.apply(AppAction::FilesImportPaths(vec![host.clone()]));
+        assert!(matches!(fx.as_slice(), [Effect::Toast(_)]), "{fx:?}");
+        assert!(a.files().unwrap().entries.iter().any(|e| e.name == "dropped.txt" && e.text));
+        // Dropping it again asks before replacing.
+        let fx = a.apply(AppAction::FilesImportPaths(vec![host]));
+        assert!(matches!(fx.as_slice(), [Effect::Confirm(c)] if c.destructive), "{fx:?}");
         std::fs::remove_dir_all(&dir).ok();
     }
 

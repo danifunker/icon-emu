@@ -412,6 +412,9 @@ impl AppController {
                 spec.multiple = true;
                 fx.push(Effect::PickFile(spec));
             }
+            AppAction::FilesImportPaths(paths) => {
+                self.files_answer(&Answer::Picked { purpose: PICK_IMPORT, paths }, fx);
+            }
             AppAction::FilesNewFolder => fx.push(Effect::AskText(TextSpec {
                 purpose: ASK_FOLDER,
                 title: "New Folder".into(),
