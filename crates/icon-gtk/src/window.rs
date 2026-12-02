@@ -144,7 +144,7 @@ impl MainWindow {
         window.connect_close_request(|_| app::close_requested());
         window.connect_is_active_notify(|w| {
             if !w.is_active() {
-                app::later(app::lost_app);
+                app::window_inactive();
             }
         });
         sidebar_btn.connect_toggled(glib::clone!(

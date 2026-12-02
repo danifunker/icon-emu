@@ -69,14 +69,19 @@ pub fn report(s: &str) -> gtk::Label {
     l
 }
 
-/// A row of buttons, each enabled as the controller says.
-pub fn button_row(ctl: &AppController, buttons: &[(String, String)]) -> gtk::Box {
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+/// A row of buttons, each enabled as the controller says; it wraps rather
+/// than widen the window.
+pub fn button_row(ctl: &AppController, buttons: &[(String, String)]) -> gtk::FlowBox {
+    let row = gtk::FlowBox::builder().selection_mode(gtk::SelectionMode::None).column_spacing(6).row_spacing(6).max_children_per_line(8).homogeneous(false).build();
     for (title, id) in buttons {
         let b = button_with(None, title, id);
         let (e, _) = ctl.state(id);
         set_enabled(b.upcast_ref(), &e, "");
-        row.append(&b);
+        row.insert(&b, -1);
+        // The button takes the keyboard, not the cell around it.
+        if let Some(cell) = b.parent() {
+            cell.set_focusable(false);
+        }
     }
     row
 }

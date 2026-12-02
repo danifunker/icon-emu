@@ -65,7 +65,10 @@ fn accel(s: Shortcut) -> String {
 pub fn install(app: &adw::Application) {
     for m in menu_bar() {
         for it in m.items {
-            let MenuItem::Command { id, shortcut, check, .. } = it else { continue };
+            let (id, shortcut, check) = match it {
+                MenuItem::Command { id, shortcut, check, .. } => (id, shortcut, check),
+                MenuItem::Separator => continue,
+            };
             let name = action_name(id);
             let action = if check { gio::SimpleAction::new_stateful(&name, None, &false.to_variant()) } else { gio::SimpleAction::new(&name, None) };
             let owned = id.to_string();

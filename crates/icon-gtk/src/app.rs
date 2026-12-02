@@ -222,6 +222,30 @@ pub fn screen_focus_lost() {
     acts.into_iter().for_each(send_input);
 }
 
+/// Whether one of the app's windows is in front.
+fn app_active() -> bool {
+    application().is_some_and(|a| a.windows().iter().any(|w| w.is_active()))
+}
+
+/// A window of ours went inactive. If none of ours is active (the app is no
+/// longer in front, not just another of its windows), every key is let go
+/// at once, and exclusive mode after a moment: a desktop asks whether the
+/// app may have its shortcuts (GNOME, the first time) in a dialog of its
+/// own, and answering it must not cost the capture that asked.
+pub fn window_inactive() {
+    later(|| {
+        if app_active() {
+            return;
+        }
+        screen_focus_lost();
+        glib::timeout_add_local_once(Duration::from_secs(3), || {
+            if !app_active() {
+                lost_app();
+            }
+        });
+    });
+}
+
 /// The app is no longer in front: let go of every key, and of the mouse.
 pub fn lost_app() {
     screen_focus_lost();

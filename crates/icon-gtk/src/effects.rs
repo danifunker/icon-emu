@@ -75,8 +75,9 @@ fn alert(severity: Severity, title: &str, message: &str) {
     dialog.add_response("ok", "OK");
     dialog.set_default_response(Some("ok"));
     dialog.set_close_response("ok");
-    if severity == Severity::Error {
-        dialog.set_response_appearance("ok", adw::ResponseAppearance::Destructive);
+    match severity {
+        Severity::Error => dialog.set_response_appearance("ok", adw::ResponseAppearance::Destructive),
+        Severity::Warning | Severity::Info => {}
     }
     dialog.set_widget_name("alert.window");
     present(&dialog, |_| {});
