@@ -185,20 +185,33 @@ jobs:
           fi
           echo "identity=$ID" >> "$GITHUB_OUTPUT"
 
+      # The App Store Connect API key for notarization: MACOS_NOTARIZE_API_KEY
+      # (this repository's name; APP_STORE_CONNECT_PRIVATE_KEY, IRIS's, also
+      # works). Either the .p8 file's text as it is, or base64 of it.
       - name: Write the notarization key
+        id: notary
         env:
-          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+          API_KEY: ${{ secrets.MACOS_NOTARIZE_API_KEY || secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
         run: |
-          if [ -n "$APP_STORE_CONNECT_PRIVATE_KEY" ]; then
-            echo "$APP_STORE_CONNECT_PRIVATE_KEY" | base64 --decode > "$RUNNER_TEMP/notary.p8"
+          if [ -z "$API_KEY" ]; then
+            echo "::warning::MACOS_NOTARIZE_API_KEY is not set: notarizing with an Apple ID if one is set, else not at all."
+            exit 0
           fi
+          if printf '%s' "$API_KEY" | grep -q -- "-----BEGIN PRIVATE KEY-----"; then
+            printf '%s\n' "$API_KEY" > "$RUNNER_TEMP/notary.p8"
+          else
+            printf '%s' "$API_KEY" | base64 --decode > "$RUNNER_TEMP/notary.p8"
+          fi
+          grep -q -- "-----BEGIN PRIVATE KEY-----" "$RUNNER_TEMP/notary.p8" \
+            || { echo "::error::MACOS_NOTARIZE_API_KEY is neither a .p8 key nor base64 of one."; exit 1; }
+          echo "path=$RUNNER_TEMP/notary.p8" >> "$GITHUB_OUTPUT"
 
       - name: Build, sign, notarize and package
         env:
           MACOS_SIGN_IDENTITY: ${{ steps.signing.outputs.identity }}
-          NOTARY_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
-          NOTARY_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
-          NOTARY_KEY_PATH: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY != '' && format('{0}/notary.p8', runner.temp) || '' }}
+          NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARIZE_API_KEY_ID || secrets.APP_STORE_CONNECT_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARIZE_API_ISSUER || secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          NOTARY_KEY_PATH: ${{ steps.notary.outputs.path }}
           NOTARY_APPLE_ID: ${{ secrets.MACOS_NOTARIZE_APPLE_ID }}
           NOTARY_PASSWORD: ${{ secrets.MACOS_NOTARIZE_PASSWORD }}
           NOTARY_TEAM_ID: ${{ secrets.MACOS_TEAM_ID }}

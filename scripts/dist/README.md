@@ -71,15 +71,15 @@ the glibc of Ubuntu 24.04 or later.
 
 ## macOS signing and notarization
 
-`build.yml` signs and notarizes the macOS programs when these repository
-secrets exist (the same names IRIS uses), and falls back to ad-hoc signing
+`build.yml` signs and notarizes the macOS app and programs when these
+repository secrets exist, and falls back to ad-hoc signing
 with a warning when they do not:
 
 | Secret | What it is |
 |---|---|
 | `MACOS_CERTIFICATE` | base64 of a .p12 holding the **Developer ID Application** certificate and its private key |
 | `MACOS_CERTIFICATE_PWD` | the .p12 password |
-| `APP_STORE_CONNECT_KEY_ID`, `APP_STORE_CONNECT_ISSUER_ID`, `APP_STORE_CONNECT_PRIVATE_KEY` | App Store Connect API key (base64 of the .p8), used for notarization |
+| `MACOS_NOTARIZE_API_KEY_ID`, `MACOS_NOTARIZE_API_ISSUER`, `MACOS_NOTARIZE_API_KEY` | App Store Connect API key used for notarization: its key ID, issuer ID, and the .p8 file (its text as it is, or base64 of it). IRIS's names, `APP_STORE_CONNECT_KEY_ID` / `_ISSUER_ID` / `_PRIVATE_KEY`, work too |
 | `MACOS_NOTARIZE_APPLE_ID`, `MACOS_NOTARIZE_PASSWORD`, `MACOS_TEAM_ID` | alternative to the API key: Apple ID, app-specific password, team ID |
 
 Locally, `package-macos.sh` reads `MACOS_SIGN_IDENTITY` and either
