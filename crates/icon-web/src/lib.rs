@@ -4,14 +4,10 @@
 //! Each slot has a machine kind, and each kind its own boot ROM, so a
 //! fileserver ROM and a workstation ROM can differ (later: ICON2, ICON3).
 
-use icon_core::devices::nvram::presets;
 use icon_core::devices::wd1002::Disk;
-use icon_core::lan::Lan;
-use icon_core::machine::{Config, Machine, CPU_HZ, STRAPS_NORMAL};
+use icon_core::network;
 use icon_core::nvconfig;
 use wasm_bindgen::prelude::*;
-
-pub const FILESERVER: usize = 0;
 
 /// A blank 10 MB (306 x 4 x 17) hard disk image.
 #[wasm_bindgen]
@@ -372,352 +368,210 @@ pub fn normalize_hard_disk(image: Vec<u8>) -> Vec<u8> {
     Disk::hard_auto(image).data
 }
 
-fn check_rom(rom: &[u8]) -> Result<(), JsError> {
-    if rom.len() != 0x8000 {
-        return Err(JsError::new("expected a 32 KB ROM image (the two 16 KB EPROMs interleaved, even bytes first)"));
-    }
-    Ok(())
-}
+pub use icon_core::network::{FILESERVER, ICON, LEXICON};
 
-/// Machine kinds a slot can hold. Only the original ICON hardware is emulated so far.
-pub const LEXICON: &str = "lexicon";
-pub const ICON: &str = "icon";
-const NODE_KINDS: [&str; 1] = [ICON];
-
+/// The ICONET segment, as `icon_core::network::Network` runs it.
 #[wasm_bindgen]
-pub struct Network {
-    lan: Lan,
-    /// Kind of machine in each slot.
-    kinds: Vec<String>,
-    /// Boot ROM per machine kind.
-    roms: std::collections::HashMap<String, Vec<u8>>,
-    /// Memory fitted to every machine: 512, or 1024 for the 1 MB upgrade card.
-    ram_kb: u32,
-    /// Each slot's own NVRAM, if it has one (see `Rig::nvram`).
-    nvram: Vec<Option<[u16; 16]>>,
-    /// Which slots have a printer on their parallel port.
-    printers: Vec<bool>,
-}
-
-impl Default for Network {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+#[derive(Default)]
+pub struct Network(network::Network);
 
 #[wasm_bindgen]
 impl Network {
     /// A segment with the fileserver and one ICON workstation, and no ROMs yet.
     #[wasm_bindgen(constructor)]
     pub fn new() -> Network {
-        Network { lan: Lan::new(2), kinds: vec![LEXICON.into(), ICON.into()], roms: Default::default(), ram_kb: 512, nvram: vec![None; 2], printers: vec![true, false] }
+        Network(network::Network::new())
     }
 
     /// Set the boot ROM for one machine kind ("lexicon", "icon"). Machines
     /// pick it up at their next power-on.
     pub fn set_rom(&mut self, kind: &str, rom: &[u8]) -> Result<(), JsError> {
-        check_rom(rom)?;
-        self.roms.insert(kind.to_string(), rom.to_vec());
-        Ok(())
+        self.0.set_rom(kind, rom).map_err(|e| JsError::new(&e))
     }
 
     /// Memory for machines powered on from now: 512 KB, or 1024 KB (the
     /// CEMCORP 1 MB upgrade card, which needs the Rel 2.11 boot ROM).
     pub fn set_ram_kb(&mut self, kb: u32) {
-        self.ram_kb = if kb == 1024 { 1024 } else { 512 };
+        self.0.set_ram_kb(kb)
     }
 
     pub fn has_rom(&self, kind: &str) -> bool {
-        self.roms.contains_key(kind)
+        self.0.has_rom(kind)
     }
 
     /// Number of slots (fileserver plus workstations).
     pub fn slots(&self) -> usize {
-        self.lan.nodes.len()
+        self.0.slots()
     }
 
     /// The machine kind in a slot.
     pub fn kind(&self, slot: usize) -> String {
-        self.kinds.get(slot).cloned().unwrap_or_default()
+        self.0.kind(slot)
     }
 
     /// Add a powered-off node of the given kind; returns its slot number.
     pub fn add_node(&mut self, kind: &str) -> Result<usize, JsError> {
-        if !NODE_KINDS.contains(&kind) {
-            return Err(JsError::new(&format!("{kind} nodes are not emulated yet")));
-        }
-        self.lan.nodes.push(None);
-        self.lan.grow();
-        self.kinds.push(kind.to_string());
-        self.nvram.push(None);
-        self.printers.push(false);
-        Ok(self.lan.nodes.len() - 1)
+        self.0.add_node(kind).map_err(|e| JsError::new(&e))
     }
 
     /// Remove the last node if it is off and not the only workstation.
     pub fn remove_last_node(&mut self) -> bool {
-        if self.lan.nodes.len() <= 2 || self.lan.nodes.last().is_some_and(|n| n.is_some()) {
-            return false;
-        }
-        self.lan.nodes.pop();
-        self.lan.grow();
-        self.kinds.pop();
-        self.nvram.pop();
-        self.printers.pop();
-        true
+        self.0.remove_last_node()
     }
 
     /// Packets this node has sent or received so far (for its coax light).
     pub fn activity(&self, slot: usize) -> f64 {
-        self.lan.activity.get(slot).copied().unwrap_or(0) as f64
+        self.0.activity(slot)
     }
 
     /// Power a machine on. `host_time` is local wall-clock seconds (for the
     /// fileserver's battery clock); disks are attached separately. Fails if
     /// there is no ROM for the slot's kind.
     pub fn power_on(&mut self, slot: usize, host_time: f64) -> Result<(), JsError> {
-        let Some(kind) = self.kinds.get(slot) else { return Err(JsError::new("no such node")) };
-        let rom = self.roms.get(kind).ok_or_else(|| JsError::new(&format!("no {kind} ROM loaded")))?.clone();
-        let fs = slot == FILESERVER;
-        let nvram = self.boot_nvram(slot);
-        let mut m = Machine::new(Config {
-            rom,
-            patch_800k_floppy: false,
-            ram_kb: self.ram_kb,
-            nvram,
-            straps: STRAPS_NORMAL,
-            host_time: host_time as i64,
-            disk_controller: fs,
-        });
-        m.board.parallel.online = self.printers.get(slot).copied().unwrap_or(false);
-        self.lan.power_on(slot, m);
-        Ok(())
+        self.0.power_on(slot, host_time).map_err(|e| JsError::new(&e))
     }
 
     pub fn power_off(&mut self, slot: usize) {
-        let builtin = presets::for_slot(slot, self.ram_kb);
-        if let (Some(m), Some(own)) = (self.lan.power_off(slot), self.nvram.get_mut(slot)) {
-            presets::keep_written(own, m.board.nvram.words, builtin);
-        }
+        self.0.power_off(slot)
     }
 
     /// The slot's NVRAM now, as a 32-byte image (words low byte first): the
     /// running machine's chip, else what it will power on with.
     pub fn nvram(&self, slot: usize) -> Vec<u8> {
-        let w = self.m(slot).map(|m| m.board.nvram.words).unwrap_or_else(|| self.boot_nvram(slot));
-        nvconfig::to_bin(&w)
+        self.0.nvram(slot)
     }
 
     /// The built-in image the slot gets when it has no NVRAM of its own.
     pub fn default_nvram(&self, slot: usize) -> Vec<u8> {
-        nvconfig::to_bin(&presets::for_slot(slot, self.ram_kb))
+        self.0.default_nvram(slot)
     }
 
     /// True if the slot has its own NVRAM rather than the built-in image.
     pub fn has_own_nvram(&self, slot: usize) -> bool {
-        self.nvram.get(slot).is_some_and(|n| n.is_some())
+        self.0.has_own_nvram(slot)
     }
 
     /// Give the slot its own NVRAM (32-byte image), or an empty array to go
     /// back to the built-in image. A running machine's chip changes at once;
     /// the ROM reads it at the next power-on.
     pub fn set_nvram(&mut self, slot: usize, image: &[u8]) -> Result<(), JsError> {
-        let words = if image.is_empty() { None } else { Some(nvconfig::from_bin(image).map_err(|e| JsError::new(&e))?) };
-        let n = self.nvram.get_mut(slot).ok_or_else(|| JsError::new("no such node"))?;
-        *n = words;
-        let w = self.boot_nvram(slot);
-        if let Some(m) = self.m_mut(slot) {
-            m.board.nvram.words = w;
-        }
-        Ok(())
+        self.0.set_nvram(slot, image).map_err(|e| JsError::new(&e))
     }
 
     /// Attach or remove the printer on a slot's parallel port. With none (or
     /// switched off-line) the ICON waits, as for a real printer off-line.
     pub fn set_printer(&mut self, slot: usize, on: bool) {
-        if let Some(p) = self.printers.get_mut(slot) {
-            *p = on;
-        }
-        if let Some(m) = self.m_mut(slot) {
-            m.board.parallel.online = on;
-        }
+        self.0.set_printer(slot, on)
     }
 
     pub fn has_printer(&self, slot: usize) -> bool {
-        self.printers.get(slot).copied().unwrap_or(false)
+        self.0.has_printer(slot)
     }
 
     /// A finished print job from the slot's printer (empty if none): the
     /// bytes sent, once the printer has been idle for 3 emulated seconds.
     pub fn take_printout(&mut self, slot: usize) -> Vec<u8> {
-        let idle = (icon_core::session::PRINT_IDLE * CPU_HZ as f64) as u64;
-        self.m_mut(slot).and_then(|m| m.board.parallel.take_job(m.board.cycles, idle)).unwrap_or_default()
+        self.0.take_printout(slot)
     }
 
     /// The job the slot's printer is printing now, so far.
     pub fn printer_job(&self, slot: usize) -> Vec<u8> {
-        self.m(slot).map(|m| m.board.parallel.job.clone()).unwrap_or_default()
+        self.0.printer_job(slot)
     }
 
     /// The printer received a byte in the last half second.
     pub fn printer_busy(&self, slot: usize) -> bool {
-        self.m(slot).is_some_and(|m| m.board.parallel.active(m.board.cycles, CPU_HZ as u64 / 2))
+        self.0.printer_busy(slot)
     }
 
     /// True if the ICON wrote its NVRAM since the last call (then clears the
     /// flag). What it wrote is kept as the slot's own NVRAM, as the real chip
     /// keeps it (see `presets::keep_written`).
     pub fn take_nvram_dirty(&mut self, slot: usize) -> bool {
-        let builtin = presets::for_slot(slot, self.ram_kb);
-        let Some(m) = self.m_mut(slot) else { return false };
-        if !std::mem::take(&mut m.board.nvram.dirty) {
-            return false;
-        }
-        let chip = m.board.nvram.words;
-        if let Some(own) = self.nvram.get_mut(slot) {
-            presets::keep_written(own, chip, builtin);
-        }
-        true
+        self.0.take_nvram_dirty(slot)
     }
 
     pub fn is_on(&self, slot: usize) -> bool {
-        self.lan.nodes.get(slot).is_some_and(|n| n.is_some())
+        self.0.is_on(slot)
     }
 
     /// Run every powered machine for one 60 Hz frame.
     pub fn run_frame(&mut self) {
-        self.lan.run((CPU_HZ / 60) as u64);
-    }
-
-    fn boot_nvram(&self, slot: usize) -> [u16; 16] {
-        self.nvram.get(slot).copied().flatten().unwrap_or_else(|| presets::for_slot(slot, self.ram_kb))
-    }
-    fn m(&self, slot: usize) -> Option<&Machine> {
-        self.lan.nodes.get(slot)?.as_ref()
-    }
-    fn m_mut(&mut self, slot: usize) -> Option<&mut Machine> {
-        self.lan.nodes.get_mut(slot)?.as_mut()
+        self.0.run_frame()
     }
 
     /// The display as 640x240 RGBA (empty when off).
     pub fn screen(&self, slot: usize) -> Vec<u8> {
-        self.m(slot).map(|m| m.board.render_rgba()).unwrap_or_default()
+        self.0.screen(slot)
     }
 
     /// Queue a raw ICON key code (key number; bit 7 set = release).
     pub fn key(&mut self, slot: usize, code: u8) {
-        if let Some(m) = self.m_mut(slot) {
-            m.board.key(code);
-        }
+        self.0.key(slot, code)
     }
 
     /// Type ASCII text on a machine's keyboard (`\r` = Enter).
     pub fn type_text(&mut self, slot: usize, text: &str) {
-        if let Some(m) = self.m_mut(slot) {
-            for k in icon_core::devices::keyboard::type_text(text) {
-                m.board.key(k);
-            }
-        }
+        self.0.type_text(slot, text)
     }
 
     /// Key events still waiting to be sent to a machine's keyboard.
     pub fn keys_pending(&self, slot: usize) -> usize {
-        self.m(slot).map(|m| m.board.kbd_queue.len()).unwrap_or(0)
+        self.0.keys_pending(slot)
     }
 
     /// Trackball motion in mouse counts (+x right, +y down). The ICON2's
     /// ICON emulator halves host counts; the X chip is select 01, Y is 00.
     pub fn trackball(&mut self, slot: usize, dx: i32, dy: i32) {
-        if let Some(m) = self.m_mut(slot) {
-            m.board.counters[1].motion(dx / 2);
-            m.board.counters[0].motion(dy / 2);
-        }
+        self.0.trackball(slot, dx, dy)
     }
 
     /// Speaker audio from all machines, mixed, since the last call.
     pub fn audio(&mut self, rate: u32) -> Vec<f32> {
-        let mut mix: Vec<f32> = Vec::new();
-        for m in self.lan.nodes.iter_mut().flatten() {
-            let a = m.board.take_audio(rate);
-            if mix.len() < a.len() {
-                mix.resize(a.len(), 0.0);
-            }
-            for (o, x) in mix.iter_mut().zip(a) {
-                *o += x;
-            }
-        }
-        mix
+        self.0.audio(rate)
     }
 
     /// Front-panel lights: bit 0 trouble LED, bit 1 hard disk, bit 2 floppy,
     /// bit 3 receiver armed (network ready).
     pub fn lights(&self, slot: usize) -> u8 {
-        let Some(m) = self.m(slot) else { return 0 };
-        let a = &m.board.wd.activity;
-        (m.board.fa88 & 1)
-            | ((a[0] > 0) as u8) << 1
-            | ((a[3] > 0) as u8) << 2
-            | ((m.board.arcnet.status & 0x80 == 0) as u8) << 3
+        self.0.lights(slot)
     }
 
     pub fn status(&self, slot: usize) -> String {
-        let Some(m) = self.m(slot) else { return "off".into() };
-        let r = m.cpu.regs();
-        format!("node {} · {:04X}:{:04X}", m.board.arcnet.node_id, r.cs, r.ip)
+        self.0.status(slot)
     }
 
     pub fn packets(&self) -> f64 {
-        self.lan.packets as f64
+        self.0.packets()
     }
 
     /// Insert a floppy image into the fileserver's drive.
     pub fn insert_floppy(&mut self, data: &[u8]) -> Result<(), JsError> {
-        let disk = Disk::floppy_from_image(data.to_vec())
-            .ok_or_else(|| JsError::new("unrecognised floppy image size"))?;
-        if let Some(m) = self.m_mut(FILESERVER) {
-            m.board.insert_floppy(Some(disk));
-        }
-        Ok(())
+        self.0.insert_floppy(data).map_err(|e| JsError::new(&e))
     }
 
     pub fn eject_floppy(&mut self) {
-        if let Some(m) = self.m_mut(FILESERVER) {
-            m.board.insert_floppy(None);
-        }
+        self.0.eject_floppy()
     }
 
     /// Current floppy contents, including what QNX wrote (empty if none).
     pub fn floppy_image(&self) -> Vec<u8> {
-        self.m(FILESERVER)
-            .and_then(|m| m.board.wd.drives[3].as_ref())
-            .map(|d| d.data.clone())
-            .unwrap_or_default()
+        self.0.floppy_image()
     }
 
     /// Attach the fileserver's hard disk. Geometry comes from a geometry
     /// record in block 1 when present, otherwise 4 heads x 17 sectors.
     pub fn attach_hard_disk(&mut self, data: &[u8]) {
-        if let Some(m) = self.m_mut(FILESERVER) {
-            m.board.attach_hard_disk(Some(Disk::hard_auto(data.to_vec())));
-        }
+        self.0.attach_hard_disk(data)
     }
 
     /// Current hard disk contents (empty if none).
     pub fn hard_disk_image(&self) -> Vec<u8> {
-        self.m(FILESERVER)
-            .and_then(|m| m.board.wd.drives[0].as_ref())
-            .map(|d| d.data.clone())
-            .unwrap_or_default()
+        self.0.hard_disk_image()
     }
 
     /// True if the hard disk changed since the last call (then clears the flag).
     pub fn take_hard_disk_dirty(&mut self) -> bool {
-        match self.m_mut(FILESERVER).and_then(|m| m.board.wd.drives[0].as_mut()) {
-            Some(d) if d.dirty => {
-                d.dirty = false;
-                true
-            }
-            _ => false,
-        }
+        self.0.take_hard_disk_dirty()
     }
 }

@@ -36,6 +36,8 @@ P="$PRODUCT"
 assets() {
     local a
     for a in x64 x86 arm64; do echo "${P}-cli-windows-${a}-${V}.zip"; done
+    echo "${P}-gui-macos-universal-${V}.dmg"
+    echo "${P}-gui-macos-universal-${V}.zip"
     echo "${P}-cli-macos-universal-${V}.tar.gz"
     for a in x64 arm64; do echo "${P}-cli-linux-${a}-${V}.tar.gz"; done
 }
@@ -67,18 +69,20 @@ cat <<NOTES
 
 ## Downloads
 
-| Platform | Command line |
-|---|---|
-| Windows x64 | $(dl zip "${P}-cli-windows-x64-${V}.zip") |
-| Windows x86 (32-bit) | $(dl zip "${P}-cli-windows-x86-${V}.zip") |
-| Windows arm64 | $(dl zip "${P}-cli-windows-arm64-${V}.zip") |
-| macOS, Apple silicon and Intel | $(dl tar.gz "${P}-cli-macos-universal-${V}.tar.gz") |
-| Linux x64 | $(dl tar.gz "${P}-cli-linux-x64-${V}.tar.gz") |
-| Linux arm64 | $(dl tar.gz "${P}-cli-linux-arm64-${V}.tar.gz") |
+| Platform | Desktop app | Command line |
+|---|---|---|
+| macOS, Apple silicon and Intel | $(dl dmg "${P}-gui-macos-universal-${V}.dmg") · $(dl zip "${P}-gui-macos-universal-${V}.zip") | $(dl tar.gz "${P}-cli-macos-universal-${V}.tar.gz") |
+| Windows x64 | coming | $(dl zip "${P}-cli-windows-x64-${V}.zip") |
+| Windows x86 (32-bit) | coming | $(dl zip "${P}-cli-windows-x86-${V}.zip") |
+| Windows arm64 | coming | $(dl zip "${P}-cli-windows-arm64-${V}.zip") |
+| Linux x64 | coming | $(dl tar.gz "${P}-cli-linux-x64-${V}.tar.gz") |
+| Linux arm64 | coming | $(dl tar.gz "${P}-cli-linux-arm64-${V}.tar.gz") |
 
-Each archive holds \`icon-cli\`, the emulator (headless: \`icon-cli serve\` runs an ICON network), and \`icon-ci\`, the client for its control socket. \`README.md\` inside explains both. To use the emulator in your browser instead, open [the web version](https://danifunker.github.io/icon-emu/).
+**ICON Emulator.app** runs a LEXICON fileserver and ICON workstations in one window: open a hard disk image (it is written back as the ICON changes it), insert diskettes, and click a screen to use the mouse as the trackball.
 
-The archives include the ICON's **Rel 2.11** boot ROM, generously donated by [vintagecomputer.ca](https://vintagecomputer.ca/the-burroughs-icon-computer/); the programs use it unless you give \`--rom\`. It is copyright CEMCORP/Burroughs/Unisys and is shared for preservation and emulation; the MIT and BSD licenses in the archive do not cover it. With this ROM, workstations need system software 4.10.05 on the fileserver.
+Each command-line archive holds \`icon-cli\`, the emulator (headless: \`icon-cli serve\` runs an ICON network), and \`icon-ci\`, the client for its control socket. \`README.md\` inside explains both. To use the emulator in your browser instead, open [the web version](https://danifunker.github.io/icon-emu/).
+
+The app and the archives include the ICON's **Rel 2.11** boot ROM, generously donated by [vintagecomputer.ca](https://vintagecomputer.ca/the-burroughs-icon-computer/); the programs use it unless you give \`--rom\`. It is copyright CEMCORP/Burroughs/Unisys and is shared for preservation and emulation; the MIT and BSD licenses in the archive do not cover it. With this ROM, workstations need system software 4.10.05 on the fileserver.
 
 No system software or disk images are included.
 NOTES

@@ -7,15 +7,20 @@ files. Output goes to `dist/` unless you pass `--out`.
 
 | Script | Makes |
 |---|---|
-| `package-macos.sh` | `ICON-emu-cli-macos-universal-V.tar.gz`: universal `icon-cli` and `icon-ci`; signs and notarizes when credentials are set |
+| `package-macos.sh` | `ICON-emu-gui-macos-universal-V.dmg` and `.zip` (the desktop app, "ICON Emulator.app") and `ICON-emu-cli-macos-universal-V.tar.gz` (`icon-cli`, `icon-ci`), all universal; signs and notarizes when credentials are set |
+| `macos-app.sh` | just the app bundle around an `icon-appkit` binary: Info.plist, the icon, the ROM in `Contents/Resources` |
 | `package-linux.sh` | `ICON-emu-cli-linux-{x64,arm64}-V.tar.gz` |
 | `package-windows.sh` | `ICON-emu-cli-windows-{x64,x86,arm64}-V.zip` (run from Git Bash) |
-| `smoke-test.sh ARCHIVE` | unpacks an archive and checks that it runs here: the server finds the bundled ROM, `icon-ci` reaches it, the ROM runs its diagnostics |
+| `smoke-test.sh ARCHIVE` | unpacks an archive and checks that it runs here: the server finds the bundled ROM, `icon-ci` reaches it, the ROM runs its diagnostics. For the macOS app, runs it with its `ICON_APPKIT_SCRIPT` test hook and checks the ROM draws its screen |
 | `version.sh` | the version string: `nightly.YYYY.MM.DD`, `X.Y.Z`, or `dev.<commit>` |
 | `release-notes.sh` | the release body with the downloads table, and the list of expected files |
 | `publish-github.sh` | replaces a GitHub release with the files in a directory (IRIS's, unchanged) |
 
-Every archive holds the two programs, the **Rel 2.11 boot ROM**
+The app's icon is `crates/icon-appkit/assets/AppIcon.icns`, made from the
+web page's icon by `crates/icon-appkit/assets/make-icon.sh` (committed, so
+packaging needs no ImageMagick).
+
+Every command-line archive holds the two programs, the **Rel 2.11 boot ROM**
 (`icon1_rom_rel2.11_combined.bin`), `LICENSE`, `THIRD_PARTY.md`, and
 `docs/HEADLESS.md` as `README.md`. The ROM is never in git: `lib.sh` downloads
 it from the `rom-rel2.11` release into `target/rom/` and checks its SHA-1.

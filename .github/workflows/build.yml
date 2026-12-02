@@ -196,7 +196,9 @@ jobs:
           [ -f "$KEYCHAIN" ] && security delete-keychain "$KEYCHAIN" || true
           rm -f "$RUNNER_TEMP/notary.p8"
       - name: Smoke test
-        run: scripts/dist/smoke-test.sh "dist/ICON-emu-cli-macos-universal-${{ needs.version.outputs.version }}.tar.gz"
+        run: |
+          scripts/dist/smoke-test.sh "dist/ICON-emu-cli-macos-universal-${{ needs.version.outputs.version }}.tar.gz"
+          scripts/dist/smoke-test.sh "dist/ICON-emu-gui-macos-universal-${{ needs.version.outputs.version }}.zip"
       - uses: actions/upload-artifact@v7
         with:
           name: dist-macos-universal

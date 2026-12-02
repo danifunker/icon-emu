@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Build and package the ICON emulator's command-line programs for macOS as
-# universal (arm64 + x86_64) binaries: icon-cli and icon-ci, with the bundled
-# Rel 2.11 boot ROM, in ICON-emu-cli-macos-universal-<version>.tar.gz.
+# Build and package the ICON emulator for macOS as universal (arm64 + x86_64)
+# binaries, each with the bundled Rel 2.11 boot ROM:
+#   ICON-emu-gui-macos-universal-<version>.dmg and .zip   "ICON Emulator.app"
+#   ICON-emu-cli-macos-universal-<version>.tar.gz         icon-cli and icon-ci
 #
 #   scripts/dist/package-macos.sh [options]
 #
@@ -27,7 +28,7 @@ case "${1:-}" in
     *) die "unknown option: $1" ;;
 esac
 [ "$(uname -s)" = Darwin ] || die "package-macos.sh runs on macOS only"
-need lipo codesign ditto
+need lipo codesign ditto hdiutil
 
 IDENTITY="${MACOS_SIGN_IDENTITY:--}"
 TARGETS=(aarch64-apple-darwin x86_64-apple-darwin)
@@ -112,7 +113,36 @@ trap 'rm -rf "$WORK"' EXIT
 for t in "${TARGETS[@]}"; do
     # The same floor for both slices, so the Intel one is not marked for an older system.
     MACOSX_DEPLOYMENT_TARGET=11.0 build_cli "$t"
+    MACOSX_DEPLOYMENT_TARGET=11.0 build_app "$t" icon-appkit
 done
+
+# ── The app ──────────────────────────────────────────────────────────────────
+lipo -create -output "$WORK/icon-appkit" \
+    "$(release_dir aarch64-apple-darwin)/icon-appkit" "$(release_dir x86_64-apple-darwin)/icon-appkit"
+lipo -info "$WORK/icon-appkit"
+"$DIST_ROOT/scripts/dist/macos-app.sh" --binary "$WORK/icon-appkit" --version "$VERSION" --out "$WORK" --sign "$IDENTITY"
+APP="$WORK/$APP_NAME.app"
+if [ "${#NOTARY[@]}" -gt 0 ]; then
+    ditto -c -k --keepParent "$APP" "$WORK/app-notarize.zip"
+    notarize "$WORK/app-notarize.zip"
+    xcrun stapler staple "$APP"
+    rm -f "$WORK/app-notarize.zip"
+fi
+GUI_ZIP="$OUT_DIR/${PRODUCT}-gui-macos-universal-${VERSION}.zip"
+GUI_DMG="$OUT_DIR/${PRODUCT}-gui-macos-universal-${VERSION}.dmg"
+rm -f "$GUI_ZIP" "$GUI_DMG"
+ditto -c -k --keepParent "$APP" "$GUI_ZIP"
+mkdir -p "$WORK/dmg"
+cp -R "$APP" "$WORK/dmg/"
+ln -s /Applications "$WORK/dmg/Applications"
+# Sized by hand: hdiutil's own estimate has come out too small on CI runners (IRIS).
+DMG_KB=$(du -sk "$WORK/dmg" | cut -f1)
+hdiutil create -volname "$APP_NAME" -srcfolder "$WORK/dmg" -fs HFS+ -size "$(( DMG_KB + DMG_KB / 5 + 20480 ))k" -ov -format UDZO "$GUI_DMG"
+[ "$IDENTITY" = "-" ] || codesign --force --timestamp --sign "$IDENTITY" "$GUI_DMG"
+notarize "$GUI_DMG"
+[ "${#NOTARY[@]}" -gt 0 ] && xcrun stapler staple "$GUI_DMG"
+
+# ── The command-line programs ────────────────────────────────────────────────
 mkdir -p "$WORK/cli"
 for b in "${CLI_BINS[@]}"; do
     lipo -create -output "$WORK/cli/$b" \
