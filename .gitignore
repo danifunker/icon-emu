@@ -1,6 +1,7 @@
 target/
 *.png
 !/web/icons/*.png
+!/crates/icon-appkit/assets/AppIcon.png
 /roms/
 /disks/*
 !/disks/hd64-factory.bin
