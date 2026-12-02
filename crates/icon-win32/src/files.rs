@@ -474,6 +474,30 @@ fn notify(ui: &Rc<Ui>, lp: LPARAM) -> Option<LRESULT> {
     }
 }
 
+/// The test hook's `drop:PATH`: the Files window's list gets the
+/// WM_DROPFILES that dropping `path` from Explorer sends.
+pub fn simulate_drop(path: &str) -> bool {
+    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT};
+    let Some(top) = win::window_by_id(ids::FILES_WINDOW) else { return false };
+    let Some(list) = win::find(top, ids::FILES_TABLE) else { return false };
+    // DROPFILES: pFiles, pt, fNC, fWide; then the names, wide, double-null.
+    let names: Vec<u16> = path.encode_utf16().chain([0, 0]).collect();
+    let header = 20usize;
+    unsafe {
+        let Ok(h) = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, header + names.len() * 2) else { return false };
+        let p = GlobalLock(h) as *mut u8;
+        if p.is_null() {
+            return false;
+        }
+        *(p as *mut u32) = header as u32;
+        *(p.add(16) as *mut u32) = 1;
+        std::ptr::copy_nonoverlapping(names.as_ptr() as *const u8, p.add(header), names.len() * 2);
+        let _ = GlobalUnlock(h);
+        let _ = PostMessageW(Some(list), WM_DROPFILES, WPARAM(h.0 as usize), LPARAM(0));
+    }
+    true
+}
+
 /// Files dropped on the list from Explorer: imported into the open folder.
 unsafe extern "system" fn drop_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
     if msg == WM_DROPFILES {

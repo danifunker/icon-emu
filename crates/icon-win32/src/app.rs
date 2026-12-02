@@ -455,7 +455,8 @@ fn draw() {
 /// the macOS app's `ICON_APPKIT_SCRIPT`: `wait:SECONDS`, a widget id (as if
 /// its button were clicked), `dump:FILE.ppm` (the selected machine's
 /// screen), `shot:FILE.png` (the main window), `open:NAME` and `select:NAME`
-/// (in the Files window), `type:TEXT` (a literal `\r` is Enter),
+/// (in the Files window), `drop:PATH` (a host file dropped on the Files
+/// window's list), `type:TEXT` (a literal `\r` is Enter),
 /// `lines:TEXT` (as the Type Text window; a literal `\n` ends a line), `quit`.
 fn script_step() {
     let step = SCRIPT.with(|s| {
@@ -509,6 +510,11 @@ fn script_step() {
     } else if let Some(name) = step.strip_prefix("open:") {
         let name = name.to_string();
         post(move || send(AppAction::FilesOpen(name)));
+    } else if let Some(path) = step.strip_prefix("drop:") {
+        // A host file dropped on the Files window's list.
+        if !crate::files::simulate_drop(path) {
+            eprintln!("script: drop: the Files window is not open");
+        }
     } else if let Some(name) = step.strip_prefix("select:") {
         let name = name.to_string();
         post(move || send(AppAction::FilesSelect(Some(name))));
