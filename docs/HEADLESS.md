@@ -4,13 +4,19 @@ Headless mode runs an emulated ICON network with no window: a LEXICON fileserver
 
 Emulated time only advances while a command runs, so a script gives the same result every time. That makes it useful for automated tests, and for tools such as RustyBackup that need a real ICON system to check the disks they write.
 
-## Build
+## Get it
+
+Download the archive for your computer from the [releases](https://github.com/danifunker/icon-emu/releases): Windows (x64, x86, arm64), macOS (Apple silicon and Intel, one universal archive) or Linux (x64, arm64). It holds `icon-cli`, `icon-ci` and the **Rel 2.11** boot ROM, donated by [vintagecomputer.ca](https://vintagecomputer.ca/the-burroughs-icon-computer/). With this ROM, workstations need system software 4.10.05 on the fileserver (see [the rebuild guide](REBUILD.md)). No system software or disk images are included.
+
+Or build from source:
 
 ```
 make cli          # target/release/icon-cli and target/release/icon-ci
 ```
 
-The boot ROM is not included. Give it with `--rom FILE`: the 32 KB image, which is the two 16 KB EPROMs interleaved (5053-1 holds the even bytes, 5053-2 the odd).
+**The boot ROM.** Give one with `--rom FILE` (or `ICON_ROM=FILE`): the 32 KB image, which is the two 16 KB EPROMs interleaved (5053-1 holds the even bytes, 5053-2 the odd). Without either, the programs use `icon1_rom_rel2.11_combined.bin` from their own folder, as the release archives ship it.
+
+**Windows.** The control socket is an AF_UNIX socket, which Windows has from Windows 10 version 1803; the default is `icon.sock` in your temp folder.
 
 ## Start the server
 

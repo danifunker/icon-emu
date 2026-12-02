@@ -58,7 +58,9 @@
 
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
+#[path = "../host.rs"]
+mod host;
+use host::UnixStream;
 
 fn request(sock: &mut UnixStream, reader: &mut BufReader<UnixStream>, cmd: &str, args: Value) -> Result<Value, String> {
     writeln!(sock, "{}", json!({"cmd": cmd, "args": args})).map_err(|e| e.to_string())?;
@@ -237,10 +239,13 @@ fn exec(sock: &mut UnixStream, reader: &mut BufReader<UnixStream>, words: &[Stri
 
 fn main() {
     let mut argv: Vec<String> = std::env::args().skip(1).collect();
-    let mut socket = std::env::var("ICON_CI_SOCKET").unwrap_or_else(|_| "/tmp/icon.sock".into());
+    let mut socket = std::env::var("ICON_CI_SOCKET").unwrap_or_else(|_| host::default_socket());
     if argv.first().map(String::as_str) == Some("--socket") && argv.len() > 1 {
         socket = argv[1].clone();
         argv.drain(..2);
+    }
+    if matches!(argv.first().map(String::as_str), Some("--version" | "-V")) {
+        return println!("icon-ci {}", host::VERSION);
     }
     if argv.is_empty() || argv[0] == "--help" || argv[0] == "-h" {
         println!("{}", include_str!("icon_ci.rs").lines().skip_while(|l| !l.starts_with("//!")).take_while(|l| l.starts_with("//!")).map(|l| l.trim_start_matches("//!").trim_start_matches(' ')).collect::<Vec<_>>().join("\n"));
