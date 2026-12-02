@@ -25,6 +25,10 @@ use crate::win::{self, wide, Kind, Tone, Val, F};
 
 /// Carry out one effect; the action that answers it, if any.
 pub fn run(effect: Effect) -> Option<AppAction> {
+    // A test script answers a question itself (`answer:`).
+    if let Some(a) = app::scripted_answer(&effect) {
+        return Some(AppAction::Answer(a));
+    }
     match effect {
         Effect::PickFile(spec) => {
             let paths = modal(|owner| pick(owner, &spec));

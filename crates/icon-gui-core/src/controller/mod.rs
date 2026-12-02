@@ -11,6 +11,7 @@ pub mod ids;
 pub mod keys;
 pub mod nvram;
 pub mod properties;
+pub mod script;
 pub mod printer;
 
 use std::path::PathBuf;

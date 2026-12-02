@@ -113,6 +113,142 @@ pub enum Key {
     NumLock,
 }
 
+/// `Key::ALL`, `Key::name` and `Key::from_name` from one list, so a key added
+/// to the enum and not here fails to compile (the match is exhaustive).
+macro_rules! names {
+    ($($k:ident),* $(,)?) => {
+        impl Key {
+            /// Every key.
+            pub const ALL: &'static [Key] = &[$(Key::$k),*];
+
+            /// The key's name, as `KeyboardEvent.code` spells it.
+            pub fn name(self) -> &'static str {
+                match self {
+                    $(Key::$k => stringify!($k)),*
+                }
+            }
+        }
+    };
+}
+
+// Every key, and its name (the browser's `KeyboardEvent.code`).
+names! {
+    Escape,
+    Digit1,
+    Digit2,
+    Digit3,
+    Digit4,
+    Digit5,
+    Digit6,
+    Digit7,
+    Digit8,
+    Digit9,
+    Digit0,
+    Minus,
+    Equal,
+    Backquote,
+    Backspace,
+    Tab,
+    KeyQ,
+    KeyW,
+    KeyE,
+    KeyR,
+    KeyT,
+    KeyY,
+    KeyU,
+    KeyI,
+    KeyO,
+    KeyP,
+    BracketLeft,
+    BracketRight,
+    ControlLeft,
+    ControlRight,
+    KeyA,
+    KeyS,
+    KeyD,
+    KeyF,
+    KeyG,
+    KeyH,
+    KeyJ,
+    KeyK,
+    KeyL,
+    Semicolon,
+    Quote,
+    Enter,
+    ShiftLeft,
+    KeyZ,
+    KeyX,
+    KeyC,
+    KeyV,
+    KeyB,
+    KeyN,
+    KeyM,
+    Comma,
+    Period,
+    Slash,
+    ShiftRight,
+    Insert,
+    Pause,
+    Space,
+    AltLeft,
+    AltRight,
+    Delete,
+    Backslash,
+    IntlBackslash,
+    F1,
+    F2,
+    F3,
+    F4,
+    F5,
+    F6,
+    F7,
+    F8,
+    F9,
+    F10,
+    F11,
+    F12,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    NumpadDivide,
+    NumpadMultiply,
+    NumpadAdd,
+    NumpadSubtract,
+    NumpadEnter,
+    NumpadDecimal,
+    NumpadComma,
+    Numpad0,
+    Numpad1,
+    Numpad2,
+    Numpad3,
+    Numpad4,
+    Numpad5,
+    Numpad6,
+    Numpad7,
+    Numpad8,
+    Numpad9,
+    ArrowUp,
+    ArrowDown,
+    ArrowLeft,
+    ArrowRight,
+    CapsLock,
+    ScrollLock,
+    NumLock,
+}
+
+impl Key {
+    /// The key called `name` (see [`Key::name`]).
+    pub fn from_name(name: &str) -> Option<Key> {
+        Key::ALL.iter().copied().find(|k| k.name() == name)
+    }
+
+    /// Shift, Control or Alt, either side: the keys [`ModifierGate`] holds back.
+    pub fn is_modifier(self) -> bool {
+        matches!(self, Key::ShiftLeft | Key::ShiftRight | Key::ControlLeft | Key::ControlRight | Key::AltLeft | Key::AltRight)
+    }
+}
+
 /// What pressing a host key does on the ICON.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mapping {
@@ -274,3 +410,194 @@ pub const STRIP: &[StripKey] = &[
     StripKey { id: "key.esc", label: "ESC", code: 0x01, host: "Esc", help: "Esc", lock: false },
     StripKey { id: "key.cursor-lock", label: "CUR LOCK", code: CURSOR_LOCK, host: "ScrLk", help: "CURSOR LOCK: makes the keypad and arrow keys move the cursor", lock: true },
 ];
+
+/// Host modifier keys on their way to the ICON, the same in every shell.
+///
+/// Outside exclusive mode a modifier is held back until the key or button it
+/// goes with (it is sent first), or sent as a tap when it is let go alone. So
+/// the Ctrl of a menu shortcut never reaches the ICON (the ICON takes a lone
+/// ALT as the start of a sequence), and nothing is left held when a shortcut
+/// takes the key. In exclusive mode every key is the ICON's at once. In full
+/// screen Ctrl and Alt together go through at once, so the controller sees
+/// the way out.
+///
+/// The shell reports host key presses and releases (auto-repeats dropped)
+/// and sends the actions it gets back, in order.
+#[derive(Debug, Default, Clone)]
+pub struct ModifierGate {
+    /// Modifiers physically down, as reported.
+    down: Vec<Key>,
+    /// Down and told to the controller.
+    told: Vec<Key>,
+    /// Down and not told yet.
+    pending: Vec<Key>,
+    /// A shortcut took the keys: modifiers stay away from the ICON until
+    /// every one is released.
+    swallow: bool,
+}
+
+impl ModifierGate {
+    /// A host key went down. `captured`: exclusive mode (every key is the
+    /// ICON's). `full_screen`: Ctrl+Alt must reach the controller.
+    pub fn down(&mut self, key: Key, captured: bool, full_screen: bool) -> Vec<super::app::AppAction> {
+        use super::app::AppAction::KeyDown;
+        if !key.is_modifier() {
+            let mut out = self.flush();
+            out.push(KeyDown(key));
+            return out;
+        }
+        if self.down.contains(&key) {
+            return Vec::new();
+        }
+        self.down.push(key);
+        if self.swallow {
+            return Vec::new();
+        }
+        if captured {
+            self.told.push(key);
+            return vec![KeyDown(key)];
+        }
+        self.pending.push(key);
+        let ctrl = self.pending.iter().any(|k| matches!(k, Key::ControlLeft | Key::ControlRight));
+        let alt = self.pending.iter().any(|k| matches!(k, Key::AltLeft | Key::AltRight));
+        if full_screen && ctrl && alt {
+            return self.flush();
+        }
+        Vec::new()
+    }
+
+    /// A host key went up.
+    pub fn up(&mut self, key: Key) -> Vec<super::app::AppAction> {
+        use super::app::AppAction::{KeyDown, KeyUp};
+        if !key.is_modifier() {
+            return vec![KeyUp(key)];
+        }
+        self.down.retain(|k| *k != key);
+        if self.swallow {
+            if self.down.is_empty() {
+                self.swallow = false;
+            }
+            return Vec::new();
+        }
+        if let Some(i) = self.pending.iter().position(|k| *k == key) {
+            // Pressed and let go alone: a tap.
+            self.pending.remove(i);
+            return vec![KeyDown(key), KeyUp(key)];
+        }
+        if let Some(i) = self.told.iter().position(|k| *k == key) {
+            self.told.remove(i);
+            return vec![KeyUp(key)];
+        }
+        Vec::new()
+    }
+
+    /// A mouse button is going to the ICON: the modifiers held for it first.
+    pub fn button(&mut self) -> Vec<super::app::AppAction> {
+        self.flush()
+    }
+
+    /// Exclusive mode began: what is held back goes now.
+    pub fn captured(&mut self) -> Vec<super::app::AppAction> {
+        self.flush()
+    }
+
+    /// A menu shortcut (or anything else outside the ICON) took a key: let go
+    /// of every key on the ICON, and keep the modifiers still down from it
+    /// until they are all released (the Ctrl of Ctrl+V must not reach it
+    /// while the paste types).
+    pub fn shortcut_taken(&mut self) -> Vec<super::app::AppAction> {
+        self.told.clear();
+        self.pending.clear();
+        self.swallow = !self.down.is_empty();
+        vec![super::app::AppAction::FocusLost]
+    }
+
+    /// The screen lost the keyboard: forget everything; the controller lets
+    /// go of every key.
+    pub fn focus_lost(&mut self) -> Vec<super::app::AppAction> {
+        *self = Self::default();
+        vec![super::app::AppAction::FocusLost]
+    }
+
+    fn flush(&mut self) -> Vec<super::app::AppAction> {
+        let out = self.pending.iter().map(|k| super::app::AppAction::KeyDown(*k)).collect();
+        self.told.append(&mut self.pending);
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::app::AppAction::{FocusLost, KeyDown, KeyUp};
+    use super::*;
+
+    #[test]
+    fn every_key_has_a_name_that_reads_back() {
+        for k in Key::ALL {
+            assert_eq!(Key::from_name(k.name()), Some(*k));
+        }
+        assert_eq!(Key::from_name("KeyA"), Some(Key::KeyA));
+        assert_eq!(Key::from_name("Nope"), None);
+    }
+
+    #[test]
+    fn a_modifier_waits_for_its_key() {
+        let mut g = ModifierGate::default();
+        assert!(g.down(Key::ShiftLeft, false, false).is_empty());
+        assert_eq!(g.down(Key::KeyA, false, false), vec![KeyDown(Key::ShiftLeft), KeyDown(Key::KeyA)]);
+        assert_eq!(g.up(Key::KeyA), vec![KeyUp(Key::KeyA)]);
+        assert_eq!(g.up(Key::ShiftLeft), vec![KeyUp(Key::ShiftLeft)]);
+    }
+
+    #[test]
+    fn a_modifier_let_go_alone_is_a_tap() {
+        let mut g = ModifierGate::default();
+        assert!(g.down(Key::AltLeft, false, false).is_empty());
+        assert_eq!(g.up(Key::AltLeft), vec![KeyDown(Key::AltLeft), KeyUp(Key::AltLeft)]);
+    }
+
+    #[test]
+    fn captured_every_key_goes_at_once() {
+        let mut g = ModifierGate::default();
+        assert_eq!(g.down(Key::ControlLeft, true, false), vec![KeyDown(Key::ControlLeft)]);
+        assert_eq!(g.up(Key::ControlLeft), vec![KeyUp(Key::ControlLeft)]);
+    }
+
+    #[test]
+    fn a_shortcut_keeps_its_modifiers_from_the_icon() {
+        let mut g = ModifierGate::default();
+        g.down(Key::ControlLeft, false, false);
+        // Ctrl+V was a menu shortcut: the V never arrives here.
+        assert_eq!(g.shortcut_taken(), vec![FocusLost]);
+        // Still held, Ctrl stays away; a key typed meanwhile goes alone.
+        assert_eq!(g.down(Key::KeyB, false, false), vec![KeyDown(Key::KeyB)]);
+        assert!(g.up(Key::ControlLeft).is_empty());
+        // Released: the next Ctrl is the ICON's again.
+        g.down(Key::ControlLeft, false, false);
+        assert_eq!(g.up(Key::ControlLeft), vec![KeyDown(Key::ControlLeft), KeyUp(Key::ControlLeft)]);
+    }
+
+    #[test]
+    fn in_full_screen_ctrl_and_alt_reach_the_controller_together() {
+        let mut g = ModifierGate::default();
+        assert!(g.down(Key::ControlLeft, false, true).is_empty());
+        assert_eq!(g.down(Key::AltLeft, false, true), vec![KeyDown(Key::ControlLeft), KeyDown(Key::AltLeft)]);
+    }
+
+    #[test]
+    fn a_repeated_modifier_press_is_one_press() {
+        let mut g = ModifierGate::default();
+        assert_eq!(g.down(Key::ShiftLeft, true, false), vec![KeyDown(Key::ShiftLeft)]);
+        assert!(g.down(Key::ShiftLeft, true, false).is_empty());
+        assert_eq!(g.up(Key::ShiftLeft), vec![KeyUp(Key::ShiftLeft)]);
+        assert!(g.up(Key::ShiftLeft).is_empty());
+    }
+
+    #[test]
+    fn losing_focus_forgets_everything() {
+        let mut g = ModifierGate::default();
+        g.down(Key::ShiftLeft, false, false);
+        assert_eq!(g.focus_lost(), vec![FocusLost]);
+        assert!(g.up(Key::ShiftLeft).is_empty());
+    }
+}

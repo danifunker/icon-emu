@@ -42,6 +42,49 @@ impl AppController {
         e
     }
 
+    /// Whether the control with widget id `id` can be used now (and why
+    /// not), and whether it shows as checked: menus, toolbar drop-downs and
+    /// buttons ask this. ICON keys (`key.*`) and Paste need a machine that
+    /// is on; ids with no action are always enabled.
+    pub fn state(&self, id: &str) -> (Enabled, bool) {
+        let on = || Enabled::when(self.is_on(self.selected()), || "Power it on first".into());
+        if id.starts_with("key.") || id == cmd::PASTE {
+            return (on(), self.checked(id));
+        }
+        match self.action_for(id) {
+            Some(a) => (self.enabled(&a), self.checked(id)),
+            None => (Enabled::Yes, self.checked(id)),
+        }
+    }
+
+    /// A toolbar item's drop-down (Keys, Diskette) as a menu: its
+    /// `ToolItem::menu` with each entry's state.
+    pub fn toolbar_menu(&self, id: &str) -> Option<Menu> {
+        let tb = self.toolbar();
+        let item = tb.leading.iter().chain(&tb.trailing).find(|i| i.id == id)?;
+        if item.menu.is_empty() {
+            return None;
+        }
+        let mut m = Menu::default();
+        let mut section = Vec::new();
+        for (label, id) in &item.menu {
+            if label.is_empty() {
+                m.sections.push(std::mem::take(&mut section));
+                continue;
+            }
+            let (enabled, checked) = self.state(id);
+            section.push(MenuEntry { id: id.clone(), label: label.clone(), enabled, checked });
+        }
+        m.sections.push(section);
+        Some(m)
+    }
+
+    /// The main window's title: "ICON workstation 1 — Running · Lab 3".
+    pub fn window_title(&self) -> String {
+        let s = self.selected();
+        format!("{} — {} · {}", self.machine_label(s), if self.is_on(s) { "Running" } else { "Off" }, self.network_name())
+    }
+
     /// A machine's right-click menu in the library.
     pub fn machine_menu(&self, slot: usize) -> Menu {
         if slot >= self.slots() {

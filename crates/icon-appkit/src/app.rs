@@ -15,7 +15,8 @@ use objc2_foundation::{NSNotification, NSRunLoop, NSRunLoopCommonModes, NSTimer}
 
 use icon_gui_core::controller::app::{AppAction, AppController};
 use icon_gui_core::controller::keys::STRIP;
-use icon_gui_core::controller::{Controller, Effect};
+use icon_gui_core::controller::script::{self, Step};
+use icon_gui_core::controller::{Answer, Controller, Effect};
 
 use crate::ui::Target;
 use crate::window::MainWindow;
@@ -44,8 +45,8 @@ thread_local! {
     static DELEGATE: RefCell<Option<Retained<Delegate>>> = const { RefCell::new(None) };
     static TARGET: RefCell<Option<Retained<Target>>> = const { RefCell::new(None) };
     static TIMER: RefCell<Option<Retained<NSTimer>>> = const { RefCell::new(None) };
-    /// Test hook: steps from `ICON_APPKIT_SCRIPT` and when the next is due.
-    static SCRIPT: RefCell<(std::collections::VecDeque<String>, Option<std::time::Instant>)> = RefCell::default();
+    /// Test hook: the steps of `ICON_APPKIT_SCRIPT` (`controller::script`).
+    static SCRIPT: RefCell<script::Runner> = RefCell::default();
 }
 
 fn mtm() -> MainThreadMarker {
@@ -131,51 +132,69 @@ fn start(mtm: MainThreadMarker) {
     set_icon(mtm);
     #[allow(deprecated)]
     NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
-    if let Ok(script) = std::env::var("ICON_APPKIT_SCRIPT") {
-        SCRIPT.with(|s| s.borrow_mut().0 = script.split(';').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect());
-    }
+    SCRIPT.with(|s| *s.borrow_mut() = script::Runner::from_env("ICON_APPKIT_SCRIPT"));
     run_effects(fx);
 }
 
-/// Test hook, one step per frame (`ICON_APPKIT_SCRIPT`, steps separated by
-/// `;`): `wait:SECONDS`, a widget id (as if its button were clicked),
-/// `dump:FILE.ppm` (the selected machine's screen), `open:NAME` and
-/// `select:NAME` (in the Files window), `type:TEXT` (a literal `\r` is Enter),
-/// `lines:TEXT` (as the Type Text window; a literal `\n` ends a line), `quit`.
+/// The scripted answer to a question, if the script queued one (`answer:`).
+pub fn scripted_answer(effect: &Effect) -> Option<Answer> {
+    SCRIPT.with(|s| s.borrow_mut().reply(effect))
+}
+
+/// Test hook, one step per frame from `ICON_APPKIT_SCRIPT`, in the
+/// mini-language every shell shares (`icon_gui_core::controller::script`).
 fn script_step() {
-    let step = SCRIPT.with(|s| {
-        let mut s = s.borrow_mut();
-        if s.1.is_some_and(|t| std::time::Instant::now() < t) {
-            return None;
+    let Some(step) = SCRIPT.with(|s| s.borrow_mut().due()) else { return };
+    match step {
+        // The runner deals with these itself.
+        Step::Wait(_) | Step::Answer(_) => {}
+        Step::Bad(why) => eprintln!("script: {why}"),
+        Step::Dump(path) => {
+            with(|s| {
+                let rgba = s.app.screen(s.app.selected());
+                let ppm = script::ppm(&rgba, icon_gui_core::controller::app::SCREEN_W, icon_gui_core::controller::app::SCREEN_H);
+                if let Err(e) = std::fs::write(&path, ppm) {
+                    eprintln!("script: {}: {e}", path.display());
+                }
+                eprintln!("script: {}", s.app.status_line());
+            });
         }
-        s.1 = None;
-        s.0.pop_front()
-    });
-    let Some(step) = step else { return };
-    eprintln!("script: {step}");
-    if let Some(secs) = step.strip_prefix("wait:") {
-        let d = std::time::Duration::from_secs_f64(secs.parse().unwrap_or(1.0));
-        SCRIPT.with(|s| s.borrow_mut().1 = Some(std::time::Instant::now() + d));
-    } else if let Some(path) = step.strip_prefix("dump:") {
-        with(|s| {
-            let rgba = s.app.screen(s.app.selected());
-            let mut ppm = format!("P6\n{} {}\n255\n", icon_gui_core::controller::app::SCREEN_W, icon_gui_core::controller::app::SCREEN_H).into_bytes();
-            rgba.chunks(4).for_each(|p| ppm.extend_from_slice(&p[..3]));
-            let _ = std::fs::write(path, ppm);
-            eprintln!("script: {}", s.app.status_line());
-        });
-    } else if let Some(text) = step.strip_prefix("lines:") {
-        send(AppAction::TypeLines(text.replace("\\n", "\n")));
-    } else if let Some(text) = step.strip_prefix("type:") {
-        send(AppAction::TypeText(text.replace("\\r", "\r")));
-    } else if let Some(name) = step.strip_prefix("open:") {
-        send(AppAction::FilesOpen(name.to_string()));
-    } else if let Some(name) = step.strip_prefix("select:") {
-        send(AppAction::FilesSelect(Some(name.to_string())));
-    } else if step == "quit" {
-        NSApplication::sharedApplication(mtm()).terminate(None);
-    } else {
-        command(&step);
+        // Not drawn into a file here yet.
+        Step::Shot { path, .. } => eprintln!("script: shot: not supported by the Mac app ({})", path.display()),
+        Step::Size(..) => eprintln!("script: size: not supported by the Mac app"),
+        Step::Lines(text) => send(AppAction::TypeLines(text)),
+        Step::Type(text) => send(AppAction::TypeText(text)),
+        Step::Open(name) => send(AppAction::FilesOpen(name)),
+        Step::Select(name) => send(AppAction::FilesSelect(Some(name))),
+        // What dropping the file on the Files window's list does.
+        Step::Drop(path) => send(AppAction::FilesImportPaths(vec![path])),
+        Step::Set { id, value: v } => value(&id, v),
+        Step::Menu(id) => {
+            let m = with(|s| match id.as_str() {
+                "screen" => Some(s.app.screen_menu()),
+                "files" => Some(s.app.files_menu()),
+                _ => match (id.strip_prefix("machine.").and_then(|n| n.parse().ok()), id.strip_prefix("network.")) {
+                    (Some(n), _) => Some(s.app.machine_menu(n)),
+                    (_, Some(n)) => Some(s.app.network_menu(n)),
+                    _ => None,
+                },
+            })
+            .flatten();
+            match m {
+                Some(m) => eprintln!("script: menu {id}: {m:?}"),
+                None => eprintln!("script: menu: no menu for {id}"),
+            }
+        }
+        Step::Keys(keys) => {
+            for k in &keys {
+                send(AppAction::KeyDown(*k));
+            }
+            for k in keys.iter().rev() {
+                send(AppAction::KeyUp(*k));
+            }
+        }
+        Step::Quit => NSApplication::sharedApplication(mtm()).terminate(None),
+        Step::Widget(id) => command(&id),
     }
 }
 

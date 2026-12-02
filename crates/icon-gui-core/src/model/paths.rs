@@ -23,12 +23,63 @@ pub fn data_dir() -> PathBuf {
 pub const BUNDLED_ROM: &str = "icon1_rom_rel2.11_combined.bin";
 
 /// The boot ROM shipped with this build, if there is one: beside the
-/// program, in a macOS app's `Contents/Resources`, or in `share/icon-emu`
-/// beside a Linux `bin` (the same places `icon-cli` looks).
+/// program (a plain archive), in a macOS app's `Contents/Resources`, in
+/// `share/icon-emu` beside a Linux `bin` (`/usr/share/icon-emu` for the deb,
+/// rpm and Arch packages), or inside a running AppImage (`$APPDIR`).
 pub fn bundled_rom() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
-    let dir = exe.parent().map(Path::to_path_buf)?;
-    [dir.join(BUNDLED_ROM), dir.join("../Resources").join(BUNDLED_ROM), dir.join("../share/icon-emu").join(BUNDLED_ROM)]
-        .into_iter()
-        .find(|p| p.is_file())
+    let exe = std::env::current_exe().ok().and_then(|e| e.canonicalize().ok());
+    let appdir = std::env::var_os("APPDIR").map(PathBuf::from);
+    rom_in(exe.as_deref(), appdir.as_deref())
+}
+
+/// Where [`bundled_rom`] looks, for a program at `exe` (and an AppImage
+/// mounted at `appdir`).
+fn rom_places(exe: Option<&Path>, appdir: Option<&Path>) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(dir) = exe.and_then(Path::parent) {
+        out.push(dir.join(BUNDLED_ROM));
+        out.push(dir.join("../Resources").join(BUNDLED_ROM));
+        out.push(dir.join("../share/icon-emu").join(BUNDLED_ROM));
+    }
+    // quick-sharun runs the program from the AppImage's own `shared/bin`,
+    // and its files sit under `$APPDIR/share`.
+    if let Some(app) = appdir {
+        out.push(app.join("share/icon-emu").join(BUNDLED_ROM));
+        out.push(app.join("usr/share/icon-emu").join(BUNDLED_ROM));
+    }
+    out
+}
+
+fn rom_in(exe: Option<&Path>, appdir: Option<&Path>) -> Option<PathBuf> {
+    rom_places(exe, appdir).into_iter().find(|p| p.is_file())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_rom_is_found_beside_the_program_in_share_or_in_the_appimage() {
+        let t = std::env::temp_dir().join(format!("icon-rom-{}", std::process::id()));
+        let put = |p: &Path| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b"rom").unwrap();
+        };
+        // A tarball: beside the program.
+        let tar = t.join("tar");
+        put(&tar.join(BUNDLED_ROM));
+        assert_eq!(rom_in(Some(&tar.join("icon-gtk")), None), Some(tar.join(BUNDLED_ROM)));
+        // A package: /usr/bin and /usr/share/icon-emu.
+        let usr = t.join("usr");
+        put(&usr.join("share/icon-emu").join(BUNDLED_ROM));
+        // (`bin/..` resolves only where `bin` exists.)
+        std::fs::create_dir_all(usr.join("bin")).unwrap();
+        assert_eq!(rom_in(Some(&usr.join("bin/icon-gtk")), None), Some(usr.join("bin/../share/icon-emu").join(BUNDLED_ROM)));
+        // An AppImage: the program elsewhere, the ROM under $APPDIR/share.
+        let app = t.join("AppDir");
+        put(&app.join("share/icon-emu").join(BUNDLED_ROM));
+        assert_eq!(rom_in(Some(&app.join("shared/bin/icon-gtk")), Some(&app)), Some(app.join("share/icon-emu").join(BUNDLED_ROM)));
+        assert_eq!(rom_in(Some(&t.join("nowhere/icon-gtk")), None), None);
+        let _ = std::fs::remove_dir_all(&t);
+    }
 }

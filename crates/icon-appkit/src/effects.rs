@@ -13,6 +13,10 @@ use crate::ui::ns;
 
 /// Carry out one effect; the action that answers it, if any.
 pub fn run(mtm: MainThreadMarker, effect: Effect) -> Option<AppAction> {
+    // A test script answers a question itself (`answer:`).
+    if let Some(a) = crate::app::scripted_answer(&effect) {
+        return Some(AppAction::Answer(a));
+    }
     match effect {
         Effect::PickFile(spec) => {
             let paths = if spec.save {
