@@ -362,7 +362,7 @@ impl FullScreen {
         });
         window.connect_is_active_notify(|w| {
             if !w.is_active() {
-                app::later(app::lost_app);
+                app::window_inactive();
             }
         });
         window.fullscreen();
