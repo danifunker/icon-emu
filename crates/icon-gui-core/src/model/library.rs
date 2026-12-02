@@ -31,6 +31,10 @@ impl Default for Prefs {
     }
 }
 
+/// The layout of `gui.json` this version writes. Raise it when the meaning
+/// of an existing key changes; a file from a newer version keeps its number.
+pub const PREFS_FORMAT: u64 = 1;
+
 /// One network in the library.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetworkEntry {
@@ -65,11 +69,27 @@ impl Library {
         std::fs::read(self.prefs_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     }
 
+    /// Write the preferences. Keys this version does not know (a newer
+    /// one's) are kept as they are in the file, and its `format` never goes
+    /// down, as in the network files (`icon_core::config`).
     pub fn save_prefs(&self, p: &Prefs) -> Result<(), String> {
         std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
         let path = self.prefs_file();
+        let mut out = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .and_then(|v| match v {
+                serde_json::Value::Object(m) => Some(m),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let had = out.get("format").and_then(serde_json::Value::as_u64).unwrap_or(0);
+        if let serde_json::Value::Object(known) = serde_json::to_value(p).expect("prefs serialize") {
+            out.extend(known);
+        }
+        out.insert("format".into(), had.max(PREFS_FORMAT).into());
         let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(p).expect("prefs serialize")).map_err(|e| e.to_string())?;
+        std::fs::write(&tmp, serde_json::to_vec_pretty(&out).expect("prefs serialize")).map_err(|e| e.to_string())?;
         std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
     }
 
@@ -229,5 +249,36 @@ impl Settings {
 
     pub fn prefs(&self, network: &str, collapsed: Vec<String>) -> Prefs {
         Prefs { network: Some(network.to_string()), sound: self.sound, print_look: self.print_look, collapsed, capture_explained: self.capture_explained }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gui_json_keeps_what_a_newer_version_wrote() {
+        let dir = std::env::temp_dir().join(format!("icon-prefs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("gui.json"), br#"{"format": 7, "window": {"w": 900}, "sound": false, "collapsed": ["lab"]}"#).unwrap();
+        let lib = Library::new(&dir);
+        let mut p = lib.prefs();
+        assert!(!p.sound);
+        assert_eq!(p.collapsed, vec!["lab".to_string()]);
+        p.collapsed.clear();
+        p.sound = true;
+        lib.save_prefs(&p).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("gui.json")).unwrap()).unwrap();
+        assert_eq!(v["format"], 7);
+        assert_eq!(v["window"]["w"], 900);
+        assert_eq!(v["sound"], true);
+        assert_eq!(v["collapsed"], serde_json::json!([]));
+        // A fresh file gets this version's format.
+        std::fs::remove_file(dir.join("gui.json")).unwrap();
+        lib.save_prefs(&Prefs::default()).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("gui.json")).unwrap()).unwrap();
+        assert_eq!(v["format"], PREFS_FORMAT);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -25,7 +25,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use icon_gui_core::controller::app::{AppAction, AppController, SCREEN_H, SCREEN_W};
 use icon_gui_core::controller::ids::{self, cmd};
 use icon_gui_core::controller::keys::STRIP;
-use icon_gui_core::controller::{ControlValue, Controller, Effect};
+use icon_gui_core::controller::script::{self, Step};
+use icon_gui_core::controller::{Answer, ControlValue, Controller, Effect};
 
 use crate::win::{self, Val};
 
@@ -55,8 +56,8 @@ thread_local! {
     static MAIN: Cell<Option<HWND>> = const { Cell::new(None) };
     /// When the next frame is due.
     static NEXT_FRAME: Cell<Option<Instant>> = const { Cell::new(None) };
-    /// Test hook: steps from `ICON_WIN32_SCRIPT` and when the next is due.
-    static SCRIPT: RefCell<(VecDeque<String>, Option<Instant>)> = RefCell::default();
+    /// Test hook: the steps of `ICON_WIN32_SCRIPT` (`controller::script`).
+    static SCRIPT: RefCell<script::Runner> = RefCell::default();
     static EXIT_CODE: Cell<i32> = const { Cell::new(0) };
 }
 
@@ -451,85 +452,97 @@ fn draw() {
 
 // ---- The test hook -------------------------------------------------------------
 
-/// One step per frame (`ICON_WIN32_SCRIPT`, steps separated by `;`), as
-/// the macOS app's `ICON_APPKIT_SCRIPT`: `wait:SECONDS`, a widget id (as if
-/// its button were clicked), `dump:FILE.ppm` (the selected machine's
-/// screen), `shot:FILE.png` (the main window), `open:NAME` and `select:NAME`
-/// (in the Files window), `drop:PATH` (a host file dropped on the Files
-/// window's list), `type:TEXT` (a literal `\r` is Enter),
-/// `lines:TEXT` (as the Type Text window; a literal `\n` ends a line), `quit`.
+/// The scripted answer to a question, if the script queued one (`answer:`).
+pub fn scripted_answer(effect: &Effect) -> Option<Answer> {
+    SCRIPT.with(|s| s.borrow_mut().reply(effect))
+}
+
+/// One step per frame from `ICON_WIN32_SCRIPT`, in the mini-language every
+/// shell shares (`icon_gui_core::controller::script`).
 fn script_step() {
-    let step = SCRIPT.with(|s| {
-        let mut s = s.borrow_mut();
-        if s.1.is_some_and(|t| Instant::now() < t) {
-            return None;
+    let Some(step) = SCRIPT.with(|s| s.borrow_mut().due()) else { return };
+    match step {
+        // The runner deals with these itself.
+        Step::Wait(_) | Step::Answer(_) => {}
+        Step::Bad(why) => eprintln!("script: {why}"),
+        Step::Dump(path) => {
+            with(|s| {
+                let rgba = s.app.screen(s.app.selected());
+                if let Err(e) = std::fs::write(&path, script::ppm(&rgba, SCREEN_W, SCREEN_H)) {
+                    eprintln!("script: {}: {e}", path.display());
+                }
+                eprintln!("script: {}", s.app.status_line());
+            });
         }
-        s.1 = None;
-        s.0.pop_front()
-    });
-    let Some(step) = step else { return };
-    eprintln!("script: {step}");
-    if let Some(secs) = step.strip_prefix("wait:") {
-        let d = Duration::from_secs_f64(secs.parse().unwrap_or(1.0));
-        SCRIPT.with(|s| s.borrow_mut().1 = Some(Instant::now() + d));
-    } else if let Some(path) = step.strip_prefix("dump:") {
-        with(|s| {
-            let rgba = s.app.screen(s.app.selected());
-            let mut ppm = format!("P6\n{SCREEN_W} {SCREEN_H}\n255\n").into_bytes();
-            rgba.chunks(4).for_each(|p| ppm.extend_from_slice(&p[..3]));
-            if let Err(e) = std::fs::write(path, ppm) {
-                eprintln!("script: {path}: {e}");
+        Step::Shot { window, path } => {
+            // After the views caught up with the last step.
+            post(move || {
+                let target = match &window {
+                    Some(id) => win::window_by_id(id),
+                    None => main_hwnd(),
+                };
+                match target {
+                    Some(h) => {
+                        if let Err(e) = crate::shot::save(h, &path) {
+                            eprintln!("script: {}: {e}", path.display());
+                        }
+                    }
+                    None => eprintln!("script: shot: no window {}", window.as_deref().unwrap_or("main")),
+                }
+            });
+        }
+        Step::Lines(text) => post(move || send(AppAction::TypeLines(text))),
+        Step::Type(text) => post(move || send(AppAction::TypeText(text))),
+        Step::Open(name) => post(move || send(AppAction::FilesOpen(name))),
+        Step::Select(name) => post(move || send(AppAction::FilesSelect(Some(name)))),
+        Step::Drop(path) => {
+            // A host file dropped on the Files window's list.
+            if !crate::files::simulate_drop(&path.to_string_lossy()) {
+                eprintln!("script: drop: the Files window is not open");
             }
-            eprintln!("script: {}", s.app.status_line());
-        });
-    } else if let Some(path) = step.strip_prefix("shot:") {
-        // `shot:FILE.png` the main window, `shot:WINDOW-ID@FILE.png` another
-        // (files.window, printer.window, nvram.window, props.window...).
-        let (window, path) = match path.split_once('@') {
-            Some((id, p)) if !id.contains(['\\', '/', ':']) => (Some(id.to_string()), p.to_string()),
-            _ => (None, path.to_string()),
-        };
-        // After the views caught up with the last step.
-        post(move || {
-            let target = match &window {
-                Some(id) => win::window_by_id(id),
-                None => main_hwnd(),
+        }
+        Step::Set { id, value: v } => post(move || value(&id, v)),
+        Step::Menu(id) => post(move || {
+            let which = match id.as_str() {
+                "screen" => Some(ContextMenu::Screen),
+                "files" => Some(ContextMenu::Files),
+                _ => match (id.strip_prefix("machine."), id.strip_prefix("network.")) {
+                    (Some(n), _) => n.parse().ok().map(ContextMenu::Machine),
+                    (_, Some(n)) => Some(ContextMenu::Network(n.to_string())),
+                    _ => None,
+                },
             };
-            if let Some(h) = target {
-                if let Err(e) = crate::shot::save(h, std::path::Path::new(&path)) {
-                    eprintln!("script: {path}: {e}");
+            match which.and_then(context_menu) {
+                Some(m) => eprintln!("script: menu {id}: {m:?}"),
+                None => eprintln!("script: menu: no menu for {id}"),
+            }
+        }),
+        Step::Keys(keys) => post(move || {
+            for k in &keys {
+                send_input(AppAction::KeyDown(*k));
+            }
+            for k in keys.iter().rev() {
+                send_input(AppAction::KeyUp(*k));
+            }
+        }),
+        Step::Size(w, h) => {
+            if let Some(hwnd) = main_hwnd() {
+                unsafe {
+                    let _ = SetWindowPos(hwnd, None, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER);
                 }
             }
-        });
-    } else if let Some(text) = step.strip_prefix("lines:") {
-        let text = text.replace("\\n", "\n");
-        post(move || send(AppAction::TypeLines(text)));
-    } else if let Some(text) = step.strip_prefix("type:") {
-        let text = text.replace("\\r", "\r");
-        post(move || send(AppAction::TypeText(text)));
-    } else if let Some(name) = step.strip_prefix("open:") {
-        let name = name.to_string();
-        post(move || send(AppAction::FilesOpen(name)));
-    } else if let Some(path) = step.strip_prefix("drop:") {
-        // A host file dropped on the Files window's list.
-        if !crate::files::simulate_drop(path) {
-            eprintln!("script: drop: the Files window is not open");
         }
-    } else if let Some(name) = step.strip_prefix("select:") {
-        let name = name.to_string();
-        post(move || send(AppAction::FilesSelect(Some(name))));
-    } else if step == "quit" {
-        post(request_quit);
-    } else {
-        // A widget id: what its control does. One the controller has no
-        // action for (a window's own: the NVRAM tabs, a prompt's OK) is
-        // clicked where it is.
-        post(move || {
-            let known = step.starts_with("key.") || with(|s| s.app.action_for(&step).is_some()).unwrap_or(false);
-            if known || !win::click_by_id(&step) {
-                command(&step);
-            }
-        });
+        Step::Quit => post(request_quit),
+        Step::Widget(step) => {
+            // What its control does. One the controller has no action for (a
+            // window's own: the NVRAM tabs, a prompt's OK) is clicked where it is.
+            post(move || {
+                let known = step.starts_with("key.") || with(|s| s.app.action_for(&step).is_some()).unwrap_or(false);
+                if known || !win::click_by_id(&step) {
+                    command(&step);
+                }
+            });
+        }
     }
 }
 
@@ -577,9 +590,7 @@ pub fn run() -> i32 {
     SHELL.with(|s| {
         *s.borrow_mut() = Some(Shell { app, main, may_quit: false, files: None, editor: None, printer: None, props: None, nvram: None, newnet: None, typing: None, full: None, frames: 0 })
     });
-    if let Ok(script) = std::env::var("ICON_WIN32_SCRIPT") {
-        SCRIPT.with(|s| s.borrow_mut().0 = script.split(';').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect());
-    }
+    SCRIPT.with(|s| *s.borrow_mut() = script::Runner::from_env("ICON_WIN32_SCRIPT"));
     with(|s| {
         s.main.show();
         s.main.refresh(&s.app);
