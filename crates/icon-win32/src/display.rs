@@ -32,8 +32,14 @@ thread_local! {
     static HOOK: Cell<Option<HHOOK>> = const { Cell::new(None) };
     /// The modifier keys the controller was told are down.
     static MODS: Cell<[bool; 6]> = const { Cell::new([false; 6]) };
-    /// After a menu shortcut: modifiers stay up for the ICON until they are
-    /// all released (Ctrl of Ctrl+V must not reach it while the paste types).
+    /// Modifiers down that the controller has not been told of yet: they
+    /// go to the ICON with the next key or button, or as a tap when let go
+    /// alone, and never when a menu shortcut takes the key (the Alt of
+    /// Alt+Enter: the ICON takes a lone ALT as the start of a sequence).
+    static PENDING: Cell<[bool; 6]> = const { Cell::new([false; 6]) };
+    /// After a menu shortcut, or when a screen gets the keyboard with
+    /// modifiers already down: they stay away from the ICON until all are
+    /// released (Ctrl of Ctrl+V must not reach it while the paste types).
     static SWALLOW: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -296,8 +302,18 @@ pub fn input(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             }
             Some(LRESULT(1))
         }
+        WM_SETFOCUS => {
+            // Modifiers already down when the keyboard arrives (Ctrl+Alt that
+            // just left full screen) are not the ICON's.
+            let any = crate::keys::MODIFIERS.iter().any(|(_, vk)| unsafe { GetKeyState(*vk as i32) } < 0);
+            if any {
+                SWALLOW.with(|s| s.set(true));
+            }
+            None
+        }
         WM_KILLFOCUS => {
             MODS.with(|m| m.set([false; 6]));
+            PENDING.with(|p| p.set([false; 6]));
             app::post(|| app::send_input(AppAction::FocusLost));
             None
         }
@@ -339,17 +355,63 @@ pub fn sync_modifiers(app: &mut AppController) -> Vec<Effect> {
         return fx;
     }
     let mut told = MODS.with(|m| m.get());
+    let mut pending = PENDING.with(|p| p.get());
     let real: Vec<bool> = crate::keys::MODIFIERS.iter().map(|(_, vk)| unsafe { GetKeyState(*vk as i32) } < 0).collect();
     if SWALLOW.with(|s| s.get()) {
         if real.iter().any(|d| *d) {
             return fx;
         }
         SWALLOW.with(|s| s.set(false));
+        PENDING.with(|p| p.set([false; 6]));
+        pending = [false; 6];
     }
+    // Captured, every key is the ICON's at once (no shortcuts to wait for).
+    let defer = app.captured().is_none();
     for (i, (k, _)) in crate::keys::MODIFIERS.iter().enumerate() {
-        if real[i] != told[i] {
-            told[i] = real[i];
-            fx.extend(app.apply(if real[i] { AppAction::KeyDown(*k) } else { AppAction::KeyUp(*k) }));
+        if real[i] && !told[i] && !pending[i] {
+            if defer {
+                pending[i] = true;
+            } else {
+                told[i] = true;
+                fx.extend(tell(app, AppAction::KeyDown(*k)));
+            }
+        } else if !real[i] && pending[i] {
+            // Pressed and let go alone: a tap.
+            pending[i] = false;
+            fx.extend(tell(app, AppAction::KeyDown(*k)));
+            fx.extend(tell(app, AppAction::KeyUp(*k)));
+        } else if !real[i] && told[i] {
+            told[i] = false;
+            fx.extend(tell(app, AppAction::KeyUp(*k)));
+        }
+    }
+    MODS.with(|m| m.set(told));
+    PENDING.with(|p| p.set(pending));
+    // Ctrl and Alt together leave full screen: the controller must see them.
+    let ctrl = pending[2] || pending[3];
+    let alt = pending[4] || pending[5];
+    if app.full_screen() && ctrl && alt {
+        fx.extend(flush_pending(app));
+    }
+    fx
+}
+
+fn tell(app: &mut AppController, a: AppAction) -> Vec<Effect> {
+    if std::env::var_os("ICON_WIN32_KEYLOG").is_some() {
+        eprintln!("input: {a:?} (modifier state)");
+    }
+    app.apply(a)
+}
+
+/// A key or button is going to the ICON: the modifiers held for it first.
+pub fn flush_pending(app: &mut AppController) -> Vec<Effect> {
+    let pending = PENDING.with(|p| p.replace([false; 6]));
+    let mut told = MODS.with(|m| m.get());
+    let mut fx = Vec::new();
+    for (i, (k, _)) in crate::keys::MODIFIERS.iter().enumerate() {
+        if pending[i] && !told[i] {
+            told[i] = true;
+            fx.extend(tell(app, AppAction::KeyDown(*k)));
         }
     }
     MODS.with(|m| m.set(told));
@@ -360,6 +422,7 @@ pub fn sync_modifiers(app: &mut AppController) -> Vec<Effect> {
 /// ICON, and keep the modifiers from it until they are all released.
 pub fn shortcut_taken(app: &mut AppController) -> Vec<Effect> {
     MODS.with(|m| m.set([false; 6]));
+    PENDING.with(|p| p.set([false; 6]));
     SWALLOW.with(|s| s.set(true));
     app.apply(AppAction::FocusLost)
 }
@@ -538,8 +601,9 @@ impl FullScreen {
             )
             .unwrap_or_default();
             let p = Box::into_raw(Box::new(handlers));
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, p as isize);
+            win::set_long(hwnd, GWLP_USERDATA, p as isize);
             win::set_automation_id(hwnd, icon_gui_core::controller::ids::DISPLAY);
+            win::register_window("fullscreen.window", hwnd);
             win::style_frame(hwnd);
             add_screen(hwnd);
             let _ = ShowWindow(hwnd, SW_SHOW);
@@ -571,6 +635,7 @@ impl FullScreen {
 /// The app is no longer in front: let go of every key (and of the mouse).
 pub fn lost_app() {
     MODS.with(|m| m.set([false; 6]));
+    PENDING.with(|p| p.set([false; 6]));
     app::send_input(AppAction::FocusLost);
     if app::captured() {
         app::send(AppAction::Release);

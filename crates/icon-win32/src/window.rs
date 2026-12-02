@@ -373,6 +373,9 @@ impl MainWindow {
                 Tint::Faint
             };
             glyphs::set(*h, Drawn { glyph: Some(glyphs::glyph(l.icon)), text: String::new(), tint, menu: false, on: false, size: 14, bg: Bg::Window });
+            // Its name for accessibility: what it is ("Hard disk", "ICONET").
+            let name = l.tooltip.split([':', '—']).next().unwrap_or("").trim();
+            win::set_text(*h, name);
             // Greyed while the device is not there or the machine is off;
             // the tooltip says what it is either way.
             let e = if l.enabled { Enabled::Yes } else { Enabled::No(l.tooltip.clone()) };

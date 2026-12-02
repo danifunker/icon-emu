@@ -250,8 +250,8 @@ fn ask(owner: HWND, spec: &TextSpec) -> Option<String> {
         let want = by + s(28) + s(16);
         let _ = SetWindowPos(dlg, None, 0, 0, wr.right - wr.left, wr.bottom - wr.top + (want - ch), SWP_NOMOVE | SWP_NOZORDER);
         // A prompt is not resizable.
-        let st = GetWindowLongPtrW(dlg, GWL_STYLE);
-        SetWindowLongPtrW(dlg, GWL_STYLE, st & !((WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MINIMIZEBOX).0 as isize));
+        let st = win::get_long(dlg, GWL_STYLE);
+        win::set_long(dlg, GWL_STYLE, st & !((WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MINIMIZEBOX).0 as isize));
     }
     win::focus(edit);
     win::send(edit, 0x00B1 /* EM_SETSEL */, 0, -1);

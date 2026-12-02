@@ -22,6 +22,8 @@ icon-gui-core = { path = "../icon-gui-core" }
 [target.'cfg(windows)'.dependencies]
 # The window shots the test hook saves (`shot:FILE.png`).
 png = "0.18"
+# The UI Automation provider (`#[implement]` names this crate).
+windows-core = "0.62"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
