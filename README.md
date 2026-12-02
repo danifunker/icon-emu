@@ -6,6 +6,8 @@ It emulates the ICON's 80186 main board well enough to run the original boot ROM
 
 **Try it in your browser: <https://danifunker.github.io/icon-emu/>**
 
+**Or as a desktop app**, "ICON Emulator", for macOS, Windows and Linux (an AppImage, and .deb, .rpm and Arch packages; x64, arm64 and riscv64): see [the nightly release](https://github.com/danifunker/icon-emu/releases/tag/nightly). It runs a whole network in one window, with the boot ROM included.
+
 **The boot ROM:** the page's **Download ROM** button loads the ICON's **Rel 2.11** boot ROM, generously donated by [vintagecomputer.ca](https://vintagecomputer.ca/the-burroughs-icon-computer/). It is kept in the [rom-rel2.11 release](https://github.com/danifunker/icon-emu/releases/tag/rom-rel2.11), not in the source. You can also load your own.
 
 **No system software is included.** You need the ICON system diskettes, as disk images. The York University Computer Museum's set is the one these instructions follow.
