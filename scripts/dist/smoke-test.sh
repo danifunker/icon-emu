@@ -21,7 +21,7 @@ if [[ "$ARCHIVE" == *-gui-macos-*.zip ]]; then
     codesign --verify --deep "$APP"
     mkdir -p "$WORK/home"
     DUMP="$WORK/screen.ppm"
-    HOME="$WORK/home" ICON_APPKIT_SCRIPT="power.0;wait:5;dump:$DUMP;quit" \
+    HOME="$WORK/home" ICON_APPKIT_SCRIPT="power.0;wait:15;dump:$DUMP;quit" \
         "$APP/Contents/MacOS/icon-appkit" &
     APP_PID=$!
     for _ in $(seq 1 120); do kill -0 "$APP_PID" 2>/dev/null || break; sleep 0.5; done
