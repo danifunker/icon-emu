@@ -7,3 +7,6 @@ description = "Emulator core for the Unisys/CEMCORP ICON and LEXICON (80186)"
 
 [dependencies]
 qnx2fs = "0.3.3"
+# The network configuration file (config.rs).
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
