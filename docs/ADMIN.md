@@ -153,7 +153,7 @@ nvram +h                       list every setting
 - **Be careful with `loaders`, `ram`, `node` and the CRTC words.** A wrong value can stop the machine from booting. On a real ICON you then need a chip programmer to put the NVRAM right. In the emulator, use the web page's NVRAM panel or `icon-ci nvram SLOT set`.
 - **In the emulator, changes are kept like on the real chip.** A machine on the built-in settings gets its own NVRAM the first time the ICON writes a value that differs from them (its NVRAM button turns amber). The web page keeps it in the browser; `icon-cli serve` keeps it until the server stops (`icon-ci nvram SLOT save FILE` saves it).
 
-**Installing it.** Put `nvram` on a diskette (the Files panel, or `put fd nvram /nvram`), then on the fileserver:
+**Installing it.** Unzip `icon/nvram/nvram.zip`. Put `nvram` on a diskette (the Files panel, or `put fd nvram /nvram`), then on the fileserver:
 
 ```
 chattr 1:/cmds a=+c
@@ -162,7 +162,7 @@ chattr 1:/cmds/nvram a=+e
 chattr 1:/cmds a=-c
 ```
 
-Files copied in from your computer aren't executable until `chattr … a=+e`. System 4.10.01 doesn't let even `root` create files in `/cmds` until `a=+c` is set, which the last line turns off again. Building `nvram` needs the C compiler; see [icon/nvram](../icon/nvram/README.md).
+Files copied in from your computer aren't executable until `chattr … a=+e`. System 4.10.01 doesn't let even `root` create files in `/cmds` until `a=+c` is set, which the last line turns off again. To build it yourself you need the C compiler; see [icon/nvram](../icon/nvram/README.md).
 
 ## Printing
 
