@@ -129,6 +129,18 @@ House has its own QNX shell window, so this keeps students out of the prompt *af
 - **ICON_LOOK** is the later graphical login and desktop (about 1991). 4.10.01's `sys.init` supports it, but the package is **not** in the YorkU set.
 - **Full-screen programs** you can launch from either: `edit`, `logo` (and the French version), the languages, and `qdos` (MS-DOS).
 
+### Using House
+
+House acts when you **release** ACTION, not when you press it. A quick tap does nothing, which looks as if ACTION is broken.
+
+- **Open a notebook or go through a door:** point at it and **hold ACTION**. A menu appears: `do nothing` / `edit NAME` for a notebook, `do nothing` / `enter NAME` for a door. Roll the trackball down to the second line and release.
+- **Make a new notebook:** point just to the **right** of the blank notebook icon, where a name would be, and start typing. A *new notebook name* box appears with what you type; press Enter. The blank door next to it makes a new room the same way. ACTION on the blank icons does nothing.
+- **In the editor:** the pencil icon (top right) works the same way: hold ACTION on it, roll to an option such as *edit new notebook* or *exit editor*, and release. To get help on an option, keep ACTION held and tap HELP.
+
+How it works: House puts its terminal in editor mode, where ACTION sends `80h` (left) and `8Dh` (right), and `A0h`/`ADh` on release. A press on an item opens the pop-up (`ui:42B8`), and the item opens only if the release lands on its second line. Keys other than ACTION, typed with the pointer on an item's name area, go to the new-item routine (`ui:58AE`).
+
+On a fileserver, House's editor (`/util/edit`) stops with SHARED LIBRARY NOT MOUNTED unless the fileserver kernel is patched; see [icon/fileserver](../icon/fileserver/README.md).
+
 ## Network
 
 - The fileserver is always **node 1**. Workstations boot from it over ICONET as nodes 16, 17, …
