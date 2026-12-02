@@ -18,3 +18,7 @@ path = "src/main.rs"
 [[bin]]
 name = "icon-ci"
 path = "src/bin/icon_ci.rs"
+
+# AF_UNIX control socket on Windows (std has it on Unix only).
+[target.'cfg(windows)'.dependencies]
+uds_windows = "1.1"

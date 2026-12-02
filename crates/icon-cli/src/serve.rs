@@ -12,9 +12,7 @@ use icon_core::nvconfig;
 use icon_core::session::{Rig, FILESERVER};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
-
-pub const DEFAULT_SOCKET: &str = "/tmp/icon.sock";
+use crate::host::{UnixListener, UnixStream};
 
 struct Server {
     rig: Rig,
@@ -25,8 +23,8 @@ struct Server {
 }
 
 pub fn main(argv: Vec<String>) {
-    let mut socket = std::env::var("ICON_CI_SOCKET").unwrap_or_else(|_| DEFAULT_SOCKET.into());
-    let mut rom = format!("{}/repos/icon_icon2_research/firmware/ICON1/icon1_rom_combined.bin", std::env::var("HOME").unwrap_or_default());
+    let mut socket = std::env::var("ICON_CI_SOCKET").unwrap_or_else(|_| crate::host::default_socket());
+    let mut rom = crate::host::default_rom();
     let (mut hd, mut floppy, mut workstations, mut ram_kb) = (None, None, 1usize, 512u32);
     let mut nvram: Vec<(usize, String)> = Vec::new();
     // --rom is used by every machine unless --fs-rom / --ws-rom override it.
@@ -49,7 +47,7 @@ pub fn main(argv: Vec<String>) {
                 nvram.push((slot.parse().expect("--nvram SLOT=FILE: slot number"), path.to_string()));
             }
             "-h" | "--help" => {
-                println!("icon-cli serve [--socket {DEFAULT_SOCKET}] [--rom F] [--fs-rom F] [--ws-rom F] [--hd IMG] [--floppy IMG] [--workstations N] [--ram-kb 512|1024] [--nvram SLOT=FILE ...]");
+                println!("icon-cli serve [--socket {}] [--rom F] [--fs-rom F] [--ws-rom F] [--hd IMG] [--floppy IMG] [--workstations N] [--ram-kb 512|1024] [--nvram SLOT=FILE ...]", crate::host::default_socket());
                 return;
             }
             _ => panic!("unknown serve argument {k}"),

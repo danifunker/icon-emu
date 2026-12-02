@@ -12,3 +12,4 @@ testdata/
 .DS_Store
 ._*
 /icon/nvram/nvram
+/dist/

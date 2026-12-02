@@ -3,6 +3,7 @@
 //! a guessed frame buffer.
 
 mod disk;
+mod host;
 mod nvram;
 mod printout;
 mod serve;
@@ -50,10 +51,7 @@ fn parse_num(s: &str) -> u32 {
 
 fn parse_args() -> Args {
     let mut a = Args {
-        rom: format!(
-            "{}/repos/icon_icon2_research/firmware/ICON1/icon1_rom_combined.bin",
-            std::env::var("HOME").unwrap_or_default()
-        ),
+        rom: host::default_rom(),
         preset: "ws".into(),
         nvram: None,
         seconds: 5.0,
@@ -194,7 +192,7 @@ fn lpc_render(argv: &[String]) {
 
 fn session_main(argv: Vec<String>) {
     use icon_core::session::Session;
-    let mut rom = format!("{}/repos/icon_icon2_research/firmware/ICON1/icon1_rom_combined.bin", std::env::var("HOME").unwrap_or_default());
+    let mut rom = host::default_rom();
     let (mut hd, mut fd) = (None, None);
     let (mut user, mut pass) = ("root".to_string(), "superuser".to_string());
     let mut steps: Vec<(String, String)> = Vec::new();
@@ -248,6 +246,9 @@ fn session_main(argv: Vec<String>) {
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    if matches!(argv.first().map(String::as_str), Some("--version" | "-V")) {
+        return println!("icon-cli {}", host::VERSION);
+    }
     if argv.first().map(String::as_str) == Some("lpc-render") {
         return lpc_render(&argv[1..]);
     }

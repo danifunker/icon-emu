@@ -1,0 +1,73 @@
+# Distribution builds
+
+Every file a release publishes is made by a script in this directory, as in
+IRIS. The GitHub workflows install toolchains and call these scripts with
+explicit options, so a local run with the same options produces the same
+files. Output goes to `dist/` unless you pass `--out`.
+
+| Script | Makes |
+|---|---|
+| `package-macos.sh` | `ICON-emu-cli-macos-universal-V.tar.gz`: universal `icon-cli` and `icon-ci`; signs and notarizes when credentials are set |
+| `package-linux.sh` | `ICON-emu-cli-linux-{x64,arm64}-V.tar.gz` |
+| `package-windows.sh` | `ICON-emu-cli-windows-{x64,x86,arm64}-V.zip` (run from Git Bash) |
+| `smoke-test.sh ARCHIVE` | unpacks an archive and checks that it runs here: the server finds the bundled ROM, `icon-ci` reaches it, the ROM runs its diagnostics |
+| `version.sh` | the version string: `nightly.YYYY.MM.DD`, `X.Y.Z`, or `dev.<commit>` |
+| `release-notes.sh` | the release body with the downloads table, and the list of expected files |
+| `publish-github.sh` | replaces a GitHub release with the files in a directory (IRIS's, unchanged) |
+
+Every archive holds the two programs, the **Rel 2.11 boot ROM**
+(`icon1_rom_rel2.11_combined.bin`), `LICENSE`, `THIRD_PARTY.md`, and
+`docs/HEADLESS.md` as `README.md`. The ROM is never in git: `lib.sh` downloads
+it from the `rom-rel2.11` release into `target/rom/` and checks its SHA-1.
+`ICON_DIST_ROM=FILE` uses a local copy instead. The programs look for it
+beside themselves (see `crates/icon-cli/src/host.rs`); `--rom` and `ICON_ROM`
+still override it.
+
+The packaging scripts take the same options:
+
+```
+--version V          default dev.<commit>
+--target TRIPLE      default the host (package-macos.sh always builds both slices)
+--out DIR            default dist/
+--skip-build         package what is already in target/
+```
+
+Examples:
+
+```
+scripts/dist/package-macos.sh
+scripts/dist/smoke-test.sh dist/ICON-emu-cli-macos-universal-dev.*.tar.gz
+scripts/dist/package-linux.sh --version 1.2.3
+```
+
+## Workflows
+
+- `build.yml` builds every archive on its own platform, smoke-tests it there,
+  and checks that every file the downloads table links to exists. Run it by
+  hand to test a branch.
+- `nightly.yml` runs daily at 05:00 UTC, builds `main` as
+  `nightly.YYYY.MM.DD`, and replaces the single `nightly` pre-release. It skips
+  the day when `main` has not moved.
+- `release.yml` runs when a `vX.Y.Z` tag is pushed and publishes release
+  `X.Y.Z`.
+
+Windows x86 is built and tested on the x64 runner, Windows arm64 on
+`windows-11-arm`, Linux arm64 on `ubuntu-24.04-arm`. The Linux archives need
+the glibc of Ubuntu 24.04 or later.
+
+## macOS signing and notarization
+
+`build.yml` signs and notarizes the macOS programs when these repository
+secrets exist (the same names IRIS uses), and falls back to ad-hoc signing
+with a warning when they do not:
+
+| Secret | What it is |
+|---|---|
+| `MACOS_CERTIFICATE` | base64 of a .p12 holding the **Developer ID Application** certificate and its private key |
+| `MACOS_CERTIFICATE_PWD` | the .p12 password |
+| `APP_STORE_CONNECT_KEY_ID`, `APP_STORE_CONNECT_ISSUER_ID`, `APP_STORE_CONNECT_PRIVATE_KEY` | App Store Connect API key (base64 of the .p8), used for notarization |
+| `MACOS_NOTARIZE_APPLE_ID`, `MACOS_NOTARIZE_PASSWORD`, `MACOS_TEAM_ID` | alternative to the API key: Apple ID, app-specific password, team ID |
+
+Locally, `package-macos.sh` reads `MACOS_SIGN_IDENTITY` and either
+`NOTARY_KEY_ID`/`NOTARY_ISSUER_ID`/`NOTARY_KEY_PATH` or
+`NOTARY_APPLE_ID`/`NOTARY_PASSWORD`/`NOTARY_TEAM_ID`.
