@@ -142,6 +142,11 @@ pub const REPEAT_TICK: u8 = 0x7f;
 /// Bit 7 set on a key number means released.
 pub const RELEASE: u8 = 0x80;
 
+/// SHIFT, CTRL and ALT: held, they never auto-repeat.
+pub fn is_modifier(code: u8) -> bool {
+    matches!(code, ICON_SHIFT | 0x3b | ICON_CTRL | ICON_ALT)
+}
+
 /// The ICON key (or behaviour) a host key stands for; `None` for keys the
 /// ICON has no use for (PageUp, NumLock).
 pub fn mapping(key: Key) -> Option<Mapping> {

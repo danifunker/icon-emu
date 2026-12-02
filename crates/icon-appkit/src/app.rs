@@ -28,6 +28,15 @@ struct Shell {
     /// Held while a machine runs: without it App Nap slows the frame timer
     /// to a crawl once the app is in the background (as in IRIS).
     busy: Option<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
+    /// The Files window and the editor, shown while the controller has them.
+    files: Option<crate::files_window::FilesWindow>,
+    editor: Option<crate::files_window::EditorWindow>,
+    printer: Option<crate::printer_window::PrinterWindow>,
+    props: Option<crate::props_window::PropertiesWindow>,
+    nvram: Option<crate::panels::NvramWindow>,
+    newnet: Option<crate::panels::NewNetworkWindow>,
+    typing: Option<crate::panels::TypingWindow>,
+    full: Option<crate::panels::FullScreen>,
 }
 
 thread_local! {
@@ -113,7 +122,7 @@ fn start(mtm: MainThreadMarker) {
     crate::menu::install(mtm, &target);
     let (app, fx) = AppController::new();
     let win = MainWindow::new(mtm, target.clone(), &app);
-    SHELL.with(|s| *s.borrow_mut() = Some(Shell { app, win, may_quit: false, busy: None }));
+    SHELL.with(|s| *s.borrow_mut() = Some(Shell { app, win, may_quit: false, busy: None, files: None, editor: None, printer: None, props: None, nvram: None, newnet: None, typing: None, full: None }));
     // 60 frames a second, in every run-loop mode, so the machines keep
     // running while a menu is open or a panel is up.
     let timer = unsafe { NSTimer::timerWithTimeInterval_target_selector_userInfo_repeats(1.0 / 60.0, &target, sel!(frame:), None, true) };
@@ -130,7 +139,9 @@ fn start(mtm: MainThreadMarker) {
 
 /// Test hook, one step per frame (`ICON_APPKIT_SCRIPT`, steps separated by
 /// `;`): `wait:SECONDS`, a widget id (as if its button were clicked),
-/// `dump:FILE.ppm` (the selected machine's screen), `quit`.
+/// `dump:FILE.ppm` (the selected machine's screen), `open:NAME` and
+/// `select:NAME` (in the Files window), `type:TEXT` (a literal `\r` is Enter),
+/// `lines:TEXT` (as the Type Text window; a literal `\n` ends a line), `quit`.
 fn script_step() {
     let step = SCRIPT.with(|s| {
         let mut s = s.borrow_mut();
@@ -153,6 +164,14 @@ fn script_step() {
             let _ = std::fs::write(path, ppm);
             eprintln!("script: {}", s.app.status_line());
         });
+    } else if let Some(text) = step.strip_prefix("lines:") {
+        send(AppAction::TypeLines(text.replace("\\n", "\n")));
+    } else if let Some(text) = step.strip_prefix("type:") {
+        send(AppAction::TypeText(text.replace("\\r", "\r")));
+    } else if let Some(name) = step.strip_prefix("open:") {
+        send(AppAction::FilesOpen(name.to_string()));
+    } else if let Some(name) = step.strip_prefix("select:") {
+        send(AppAction::FilesSelect(Some(name.to_string())));
     } else if step == "quit" {
         NSApplication::sharedApplication(mtm()).terminate(None);
     } else {
@@ -178,12 +197,164 @@ fn run_effects(fx: Vec<Effect>) {
     }
 }
 
+/// Open, refresh or close the Files window and the editor to match the controller.
+fn sync_windows(s: &mut Shell) {
+    let mtm = mtm();
+    match (s.app.files().is_some(), s.files.is_some()) {
+        (true, false) => {
+            let target = TARGET.with(|t| t.borrow().clone()).expect("target");
+            let mut w = crate::files_window::FilesWindow::new(mtm, &target);
+            w.refresh(&s.app);
+            s.files = Some(w);
+        }
+        (true, true) => s.files.as_mut().unwrap().refresh(&s.app),
+        (false, true) => s.files.take().unwrap().window.close(),
+        (false, false) => {}
+    }
+    if s.editor.as_ref().is_some_and(|e| !e.shows(&s.app)) {
+        s.editor.take().unwrap().window.close();
+    }
+    match (s.app.editor().is_some(), s.editor.is_some()) {
+        (true, false) => {
+            let target = TARGET.with(|t| t.borrow().clone()).expect("target");
+            s.editor = crate::files_window::EditorWindow::new(mtm, &s.app, &target);
+        }
+        (true, true) => s.editor.as_mut().unwrap().refresh(&s.app),
+        _ => {}
+    }
+    match (s.app.printer().is_some(), s.printer.is_some()) {
+        (true, false) => {
+            let target = TARGET.with(|t| t.borrow().clone()).expect("target");
+            let mut w = crate::printer_window::PrinterWindow::new(mtm, &target);
+            w.refresh(&s.app);
+            s.printer = Some(w);
+        }
+        (true, true) => s.printer.as_mut().unwrap().refresh(&s.app),
+        (false, true) => s.printer.take().unwrap().window.close(),
+        (false, false) => {}
+    }
+    let target = || TARGET.with(|t| t.borrow().clone()).expect("target");
+    // Closed, or another machine's: a new window.
+    let props_slot = s.app.properties().map(|p| p.slot);
+    if s.props.as_ref().is_some_and(|w| props_slot.is_none_or(|slot| !w.shows(slot))) {
+        s.props.take().unwrap().window.close();
+    }
+    if props_slot.is_some() {
+        s.props.get_or_insert_with(|| crate::props_window::PropertiesWindow::new(mtm, &target())).refresh(&s.app);
+    }
+    let nvram_slot = s.app.nvram().map(|v| v.slot);
+    if s.nvram.as_ref().is_some_and(|w| nvram_slot.is_none_or(|slot| !w.shows(slot))) {
+        s.nvram.take().unwrap().window.close();
+    }
+    if nvram_slot.is_some() {
+        s.nvram.get_or_insert_with(|| crate::panels::NvramWindow::new(mtm, &target())).refresh(&s.app);
+    }
+    match (s.app.new_network().is_some(), s.newnet.is_some()) {
+        (true, false) => s.newnet = Some(crate::panels::NewNetworkWindow::new(mtm, &target())),
+        (false, true) => s.newnet.take().unwrap().window.close(),
+        _ => {}
+    }
+    if let Some(w) = &mut s.newnet {
+        w.refresh(&s.app);
+    }
+    match (s.app.typing().is_some(), s.typing.is_some()) {
+        (true, false) => s.typing = Some(crate::panels::TypingWindow::new(mtm, &target())),
+        (false, true) => s.typing.take().unwrap().window.close(),
+        _ => {}
+    }
+    if let Some(t) = &mut s.typing {
+        t.refresh(&s.app);
+    }
+    match (s.app.full_screen(), s.full.is_some()) {
+        (true, false) => s.full = Some(crate::panels::FullScreen::new(mtm)),
+        (false, true) => {
+            s.full.take().unwrap().close();
+            s.win.window.makeKeyAndOrderFront(None);
+            s.win.focus_display();
+        }
+        _ => {}
+    }
+}
+
+/// A value-carrying control changed (see `ui::Target::value`).
+pub fn value(id: &str, v: icon_gui_core::controller::ControlValue) {
+    if let Some(a) = with(|s| s.app.value_action(id, v)).flatten() {
+        send(a);
+    }
+}
+
+/// The Type Text window's Type button: type its text.
+pub fn type_go() {
+    if let Some(text) = with(|s| s.typing.as_ref().map(|t| t.text())).flatten() {
+        send(AppAction::TypeLines(text));
+    }
+}
+
+/// The editor's Underline button: mark the selection as underlined.
+pub fn editor_underline() {
+    with(|s| {
+        if let Some(e) = &s.editor {
+            e.underline();
+        }
+    });
+}
+
+/// The editor's close button: the controller asks about unsaved changes.
+pub fn editor_request_close() {
+    if let Some(dirty) = with(|s| s.editor.as_ref().map(|e| e.dirty())).flatten() {
+        send(AppAction::EditorRequestClose { dirty });
+    }
+}
+
+/// A right-click menu's model, built now (the shell borrowed only briefly).
+pub fn context_menu(which: ContextMenu) -> Option<icon_gui_core::controller::properties::Menu> {
+    with(|s| match which {
+        ContextMenu::Machine(slot) => s.app.machine_menu(slot),
+        ContextMenu::Screen => s.app.screen_menu(),
+        ContextMenu::Files => s.app.files_menu(),
+        ContextMenu::Network(id) => s.app.network_menu(&id),
+    })
+}
+
+/// The open network's id.
+pub fn open_network() -> Option<String> {
+    with(|s| s.app.network_id().to_string())
+}
+
+pub fn target() -> Retained<Target> {
+    TARGET.with(|t| t.borrow().clone()).expect("target")
+}
+
+/// Which right-click menu.
+pub enum ContextMenu {
+    Machine(usize),
+    Screen,
+    Files,
+    Network(String),
+}
+
+/// Edit > Paste on the screen: type the clipboard into the ICON.
+pub fn paste_clipboard() {
+    let pb = objc2_app_kit::NSPasteboard::generalPasteboard();
+    if let Some(text) = pb.stringForType(unsafe { objc2_app_kit::NSPasteboardTypeString }) {
+        send(AppAction::Paste(text.to_string()));
+    }
+}
+
+/// The editor's Save: send its text.
+pub fn editor_save() {
+    if let Some(text) = with(|s| s.editor.as_ref().map(|e| e.text())).flatten() {
+        send(AppAction::EditorSave(text));
+    }
+}
+
 /// Apply an action, refresh, then carry out its effects.
 pub fn send(action: AppAction) {
     let select = matches!(action, AppAction::Select(_) | AppAction::Power(_));
     let fx = with(|s| {
         let fx = s.app.apply(action);
         s.win.refresh(&s.app);
+        sync_windows(s);
         if select {
             s.win.focus_display();
         }
@@ -194,6 +365,9 @@ pub fn send(action: AppAction) {
 
 /// A button or menu item, by its widget id.
 pub fn command(id: &str) {
+    if id == icon_gui_core::controller::ids::cmd::PASTE {
+        return paste_clipboard();
+    }
     if let Some(a) = with(|s| s.app.action_for(id)).flatten() {
         send(a);
     }
@@ -252,6 +426,20 @@ pub fn tick() {
         keep_awake(s);
         let fx = s.app.tick();
         s.win.draw(&s.app);
+        if let Some(f) = &s.full {
+            f.display.show(&s.app.screen(s.app.selected()));
+            f.hint.show(s.app.capture_hint());
+        }
+        if let Some(p) = &mut s.printer {
+            p.refresh(&s.app);
+        }
+        if let Some(t) = &mut s.typing {
+            t.refresh(&s.app);
+        }
+        // Full screen ends from the controller too (Ctrl+Option, power off).
+        if s.full.is_some() != s.app.full_screen() {
+            sync_windows(s);
+        }
         fx
     });
     run_effects(fx.unwrap_or_default());

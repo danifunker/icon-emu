@@ -1,0 +1,294 @@
+//! Right-click menus, the Properties window and each machine's last screen,
+//! on [`AppController`] (see `controller::properties`).
+
+use std::path::PathBuf;
+
+use icon_core::network::FILESERVER;
+
+use super::{AppAction, AppController, SCREEN_H, SCREEN_W};
+use crate::controller::chrome::Icon;
+use crate::controller::ids::{self, cmd};
+use crate::controller::keys::STRIP;
+use crate::controller::properties::{Field, FieldKind, Menu, MenuEntry, PropertiesView, Section};
+use crate::controller::Enabled;
+
+/// The Properties window's state.
+#[derive(Debug, Clone, Default)]
+pub(super) struct PropsState {
+    pub(super) slot: usize,
+    pub(super) section: usize,
+}
+
+/// An id that does `id` on machine `slot` (selecting it first).
+pub fn on_machine(slot: usize, id: &str) -> String {
+    format!("on.{slot}/{id}")
+}
+
+impl AppController {
+    fn entry(&self, id: impl Into<String>, label: impl Into<String>) -> MenuEntry {
+        let id = id.into();
+        let (enabled, checked) = match self.action_for(&id) {
+            Some(a) => (self.enabled(&a), self.checked(&id)),
+            None => (Enabled::Yes, false),
+        };
+        MenuEntry { id, label: label.into(), enabled, checked }
+    }
+
+    fn entry_if(&self, id: impl Into<String>, label: impl Into<String>, ok: bool, why: &str) -> MenuEntry {
+        let mut e = self.entry(id, label);
+        if !ok {
+            e.enabled = Enabled::No(why.into());
+        }
+        e
+    }
+
+    /// A machine's right-click menu in the library.
+    pub fn machine_menu(&self, slot: usize) -> Menu {
+        if slot >= self.slots() {
+            return Menu::default();
+        }
+        let on = self.is_on(slot);
+        let mut m = Menu::default();
+        m.sections.push(vec![
+            self.entry(ids::power(slot), if on { "Power Off" } else { "Power On" }),
+            self.entry_if(on_machine(slot, cmd::CAPTURE), "Capture Keyboard and Mouse", on, "Power it on first"),
+            self.entry_if(on_machine(slot, cmd::FULL_SCREEN), "Full Screen", on, "Power it on first"),
+        ]);
+        if slot == FILESERVER {
+            m.sections.push(vec![
+                self.entry(cmd::FILES, "Files on the Disks…"),
+                self.entry(cmd::PRINTER, "Printer and Printouts…"),
+                self.entry(cmd::INSERT_FLOPPY, "Insert Diskette…"),
+                self.entry(cmd::EJECT_FLOPPY, "Eject Diskette"),
+            ]);
+        }
+        m.sections.push(vec![self.entry(ids::nvram(slot), "NVRAM Settings…"), self.entry(ids::properties(slot), "Properties…")]);
+        if slot > 1 && slot + 1 == self.slots() {
+            m.sections.push(vec![self.entry(cmd::REMOVE_WORKSTATION, "Remove This Workstation")]);
+        }
+        m
+    }
+
+    /// The screen's right-click menu (while the mouse is not captured).
+    pub fn screen_menu(&self) -> Menu {
+        let s = self.selected();
+        let mut m = Menu::default();
+        m.sections.push(vec![self.entry_if(cmd::PASTE, "Paste", self.is_on(s), "Power it on first"), self.entry(cmd::TYPE_TEXT, "Type Text…")]);
+        m.sections.push(vec![self.entry(cmd::CAPTURE, "Capture Keyboard and Mouse"), self.entry(cmd::FULL_SCREEN, "Full Screen")]);
+        m.sections.push(vec![self.entry(ids::nvram(s), "NVRAM Settings…"), self.entry(ids::properties(s), "Properties…")]);
+        m.submenus.push(("ICON Keys".into(), STRIP.iter().map(|k| self.entry_if(k.id, format!("{}  ({})", k.label, k.host), self.is_on(s), "Power it on first")).collect()));
+        m
+    }
+
+    /// The Files window's right-click menu on its file list.
+    pub fn files_menu(&self) -> Menu {
+        let mut m = Menu::default();
+        if self.files().and_then(|f| f.selected_row()).is_some() {
+            m.sections.push(vec![
+                self.entry(cmd::FILES_OPEN, "Open"),
+                self.entry(cmd::FILES_EDIT, "Open in Editor"),
+                self.entry(cmd::FILES_EXPORT, "Export…"),
+                self.entry(cmd::FILES_COPY, "Copy To…"),
+                self.entry(cmd::FILES_DELETE, "Delete…"),
+            ]);
+        }
+        m.sections.push(vec![
+            self.entry(cmd::FILES_IMPORT, "Import Files…"),
+            self.entry(cmd::FILES_NEW_FOLDER, "New Folder…"),
+            self.entry(cmd::FILES_REFRESH, "Refresh"),
+        ]);
+        m
+    }
+
+    // ---- Properties -------------------------------------------------------------
+
+    /// The Properties window's contents, while it is open.
+    pub fn properties(&self) -> Option<PropertiesView> {
+        let st = self.props.as_ref()?;
+        let slot = st.slot;
+        let fs = slot == FILESERVER;
+        let mut sections = Vec::new();
+
+        // General.
+        let general = vec![
+            Field::new("prop.machine", "Machine", FieldKind::Note { text: self.machine_label(slot), warn: false }),
+            Field::new(
+                "prop.nvram",
+                "Node",
+                FieldKind::Path { value: format!("node {} · {}", self.node(slot), self.nvram_summary(slot).unwrap_or_default()), buttons: vec![("NVRAM Settings…".into(), ids::nvram(slot))] },
+            )
+            .help("The node number, boot order, monitor and the rest live in the machine's NVRAM chip."),
+            Field::new(
+                ids::PROP_RAM,
+                "Memory",
+                FieldKind::Choice { options: vec!["512 KB".into(), "1 MB (CEMCORP upgrade card)".into()], selected: (self.ram_kb() == 1024) as usize },
+            )
+            .help("For every machine, from its next power-on. 1 MB needs the Rel 2.11 boot ROM.")
+            .enabled(self.enabled(&AppAction::SetRamKb(1024))),
+            Field::new(cmd::SOUND, "Sound", FieldKind::Toggle(self.sound())).help("The speakers and the speech chip, for the whole app."),
+        ];
+        sections.push(Section {
+            id: "general",
+            title: "General",
+            summary: format!("node {} · {}", self.node(slot), if self.ram_kb() == 1024 { "1 MB" } else { "512 KB" }),
+            icon: if fs { Icon::Fileserver } else { Icon::Workstation },
+            fields: general,
+        });
+
+        // Boot ROM.
+        let own = if fs { (cmd::CHOOSE_ROM_FS, "Choose for the Fileserver…") } else { (cmd::CHOOSE_ROM_WS, "Choose for the Workstations…") };
+        sections.push(Section {
+            id: "rom",
+            title: "Boot ROM",
+            summary: self.rom_label(),
+            icon: Icon::Rom,
+            fields: vec![Field::new(
+                "prop.rom",
+                "Boot ROM",
+                FieldKind::Path {
+                    value: self.rom_label(),
+                    buttons: vec![
+                        ("Choose for Every Machine…".into(), cmd::CHOOSE_ROM.into()),
+                        (own.1.into(), own.0.into()),
+                        ("Same for Every Machine".into(), cmd::SAME_ROM.into()),
+                        ("Built-in".into(), cmd::BUNDLED_ROM.into()),
+                    ],
+                },
+            )
+            .help("The 32 KB image, the two 16 KB EPROMs interleaved. Machines pick a new ROM up at their next power-on.")],
+        });
+
+        if fs {
+            sections.push(Section {
+                id: "storage",
+                title: "Storage",
+                summary: self.hard_disk().unwrap_or_else(|| "no hard disk".into()),
+                icon: Icon::HardDisk,
+                fields: vec![
+                    Field::new(
+                        "prop.hard-disk",
+                        "Hard disk",
+                        FieldKind::Path {
+                            value: self.hard_disk().unwrap_or_else(|| "none".into()),
+                            buttons: vec![
+                                ("Open…".into(), cmd::OPEN_HARD_DISK.into()),
+                                ("New 10 MB…".into(), cmd::NEW_HARD_DISK_10.into()),
+                                ("New 64 MB…".into(), cmd::NEW_HARD_DISK_64.into()),
+                                ("Save a Copy…".into(), cmd::SAVE_HARD_DISK_AS.into()),
+                                ("Detach".into(), cmd::DETACH_HARD_DISK.into()),
+                            ],
+                        },
+                    )
+                    .help("An image file; what the ICON writes is written back to it. Changed only while the fileserver is off."),
+                    Field::new(
+                        "prop.diskette",
+                        "Diskette",
+                        FieldKind::Path {
+                            value: self.floppy().unwrap_or_else(|| "none".into()),
+                            buttons: vec![
+                                ("Insert…".into(), cmd::INSERT_FLOPPY.into()),
+                                ("New Blank…".into(), cmd::NEW_FLOPPY.into()),
+                                ("Eject".into(), cmd::EJECT_FLOPPY.into()),
+                                ("Save a Copy…".into(), cmd::SAVE_FLOPPY_AS.into()),
+                            ],
+                        },
+                    ),
+                    Field::new(
+                        "prop.files",
+                        "",
+                        FieldKind::Buttons(if self.settings.solo {
+                            vec![("Files on the Disks…".into(), cmd::FILES.into()), ("Prepare the Disk for Solo Use".into(), cmd::PREPARE_SOLO.into())]
+                        } else {
+                            vec![("Files on the Disks…".into(), cmd::FILES.into())]
+                        }),
+                    )
+                    .help(if self.settings.solo {
+                        "Solo use (4.10.05): patches the fileserver kernel so House's editor and other large programs run, and starts the workstation tasks, speech and ICON keyboard mode. The originals are kept."
+                    } else {
+                        ""
+                    }),
+                ],
+            });
+            let look = self.settings.print_look;
+            let count = self.printer.printouts.len();
+            sections.push(Section {
+                id: "printer",
+                title: "Printer",
+                summary: format!("{} · {count} printout{}", if self.settings.printer_online { "on-line" } else { "off-line" }, if count == 1 { "" } else { "s" }),
+                icon: Icon::Printer,
+                fields: vec![
+                    Field::new(cmd::PRINT_ONLINE, "On-line", FieldKind::Toggle(self.settings.printer_online))
+                        .help("Panasonic KX-P1091 (Epson FX-80) on the parallel port. Off-line, the ICON waits, as for a real printer."),
+                    Field::new(
+                        "prop.look",
+                        "New printouts",
+                        FieldKind::Toggles(vec![
+                            ("Clean (Courier)".into(), cmd::PRINT_CLEAN.into(), look.clean),
+                            ("Green-bar paper".into(), cmd::PRINT_GREEN_BAR.into(), look.green_bar),
+                            ("Worn ribbon".into(), cmd::PRINT_WORN.into(), look.worn_ribbon),
+                            ("Sprocket strips".into(), cmd::PRINT_TRACTOR.into(), look.tractor),
+                        ]),
+                    ),
+                    Field::new("prop.printouts", "", FieldKind::Buttons(vec![("Printer and Printouts…".into(), cmd::PRINTER.into())])),
+                ],
+            });
+        }
+
+        let selected = st.section.min(sections.len() - 1);
+        Some(PropertiesView { slot, title: format!("{} — Properties", self.machine_label(slot)), sections, selected })
+    }
+
+    /// Open Properties for `slot` at the section named `section`.
+    pub(super) fn open_properties(&mut self, slot: usize, section: &str) {
+        if slot >= self.slots() {
+            return;
+        }
+        self.props = Some(PropsState { slot, section: 0 });
+        let at = self.properties().and_then(|v| v.sections.iter().position(|s| s.id == section)).unwrap_or(0);
+        if let Some(p) = &mut self.props {
+            p.section = at;
+        }
+    }
+
+    // ---- The last screen ----------------------------------------------------------
+
+    fn screens_dir(&self) -> PathBuf {
+        self.data_dir().join("screens").join(&self.network_id)
+    }
+
+    /// Keep what a machine's screen showed as it powers off.
+    pub(super) fn keep_last_screen(&mut self, slot: usize) {
+        let px = self.net.screen(slot);
+        if px.len() != SCREEN_W * SCREEN_H * 4 {
+            return;
+        }
+        let dir = self.screens_dir();
+        let _ = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join(format!("slot-{slot}.rgba")), &px));
+        let when = chrono::Local::now().format("%b %-d, %H:%M").to_string();
+        if self.last_screens.len() <= slot {
+            self.last_screens.resize(slot + 1, None);
+        }
+        self.last_screens[slot] = Some((px, when));
+    }
+
+    pub(super) fn load_last_screens(&mut self) {
+        let dir = self.screens_dir();
+        self.last_screens = (0..self.slots())
+            .map(|slot| {
+                let p = dir.join(format!("slot-{slot}.rgba"));
+                let px = std::fs::read(&p).ok().filter(|b| b.len() == SCREEN_W * SCREEN_H * 4)?;
+                let when = std::fs::metadata(&p)
+                    .and_then(|m| m.modified())
+                    .map(|t| chrono::DateTime::<chrono::Local>::from(t).format("%b %-d, %H:%M").to_string())
+                    .unwrap_or_default();
+                Some((px, when))
+            })
+            .collect();
+    }
+
+    /// What a machine's screen showed when it was last powered off (640x240
+    /// RGBA), and when.
+    pub fn last_screen(&self, slot: usize) -> Option<(&[u8], &str)> {
+        self.last_screens.get(slot)?.as_ref().map(|(px, w)| (px.as_slice(), w.as_str()))
+    }
+}

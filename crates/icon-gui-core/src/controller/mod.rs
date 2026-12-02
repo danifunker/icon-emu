@@ -5,8 +5,13 @@
 //! asked, carrying the spec's `purpose`.
 
 pub mod app;
+pub mod chrome;
+pub mod files;
 pub mod ids;
 pub mod keys;
+pub mod nvram;
+pub mod properties;
+pub mod printer;
 
 use std::path::PathBuf;
 
@@ -21,6 +26,17 @@ pub trait Controller {
     /// Called by the shell on its frame timer (60 times a second): runs the
     /// machines for one frame and does the periodic work.
     fn tick(&mut self) -> Vec<Effect>;
+}
+
+/// What a value-carrying control (a checkbox, a pop-up, a text field)
+/// reports; `AppController::value_action` turns it into an action by the
+/// control's widget id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ControlValue {
+    Bool(bool),
+    /// A pop-up's choice, by position.
+    Index(usize),
+    Text(String),
 }
 
 /// Whether a control can be used now, and if not, why. The reason is the
@@ -67,6 +83,8 @@ pub enum Effect {
     /// An open or save file dialog (`spec.save`).
     PickFile(PickSpec),
     Confirm(ConfirmSpec),
+    /// A one-line text prompt.
+    AskText(TextSpec),
     /// A transient message (the status line).
     Toast(String),
     /// A message the user must dismiss.
@@ -83,12 +101,14 @@ pub enum Answer {
     /// A file dialog closed; empty when cancelled.
     Picked { purpose: &'static str, paths: Vec<PathBuf> },
     Confirmed { purpose: &'static str, yes: bool },
+    /// A text prompt closed; `None` when cancelled.
+    Text { purpose: &'static str, text: Option<String> },
 }
 
 impl Answer {
     pub fn purpose(&self) -> &'static str {
         match self {
-            Answer::Picked { purpose, .. } | Answer::Confirmed { purpose, .. } => purpose,
+            Answer::Picked { purpose, .. } | Answer::Confirmed { purpose, .. } | Answer::Text { purpose, .. } => purpose,
         }
     }
 }
@@ -101,13 +121,15 @@ pub struct PickSpec {
     /// `(name, extensions)` pairs; empty means any file.
     pub filters: Vec<(String, Vec<String>)>,
     pub save: bool,
+    /// Allow choosing several files.
+    pub multiple: bool,
     /// The name a save dialog suggests; empty for none.
     pub file_name: String,
 }
 
 impl PickSpec {
     pub fn open(purpose: &'static str, title: impl Into<String>) -> Self {
-        Self { purpose, title: title.into(), filters: Vec::new(), save: false, file_name: String::new() }
+        Self { purpose, title: title.into(), filters: Vec::new(), save: false, file_name: String::new(), multiple: false }
     }
 
     pub fn save(purpose: &'static str, title: impl Into<String>, file_name: impl Into<String>) -> Self {
@@ -130,4 +152,16 @@ pub struct ConfirmSpec {
     pub yes: String,
     /// Yes destroys something (the shell may colour the button).
     pub destructive: bool,
+}
+
+/// A one-line text prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextSpec {
+    pub purpose: &'static str,
+    pub title: String,
+    pub message: String,
+    /// The text the field starts with.
+    pub initial: String,
+    /// The label of the button that accepts.
+    pub ok: String,
 }

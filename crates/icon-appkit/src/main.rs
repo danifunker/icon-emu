@@ -12,9 +12,23 @@ mod display;
 #[cfg(target_os = "macos")]
 mod effects;
 #[cfg(target_os = "macos")]
+mod files_window;
+#[cfg(target_os = "macos")]
+mod form;
+#[cfg(target_os = "macos")]
+mod glyphs;
+#[cfg(target_os = "macos")]
 mod keys;
 #[cfg(target_os = "macos")]
 mod menu;
+#[cfg(target_os = "macos")]
+mod panels;
+#[cfg(target_os = "macos")]
+mod printer_window;
+#[cfg(target_os = "macos")]
+mod props_window;
+#[cfg(target_os = "macos")]
+mod toolbar;
 #[cfg(target_os = "macos")]
 mod ui;
 #[cfg(target_os = "macos")]

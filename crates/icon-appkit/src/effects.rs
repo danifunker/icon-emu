@@ -32,7 +32,7 @@ pub fn run(mtm: MainThreadMarker, effect: Effect) -> Option<AppAction> {
                 panel.setMessage(Some(&ns(&spec.title)));
                 panel.setCanChooseFiles(true);
                 panel.setCanChooseDirectories(false);
-                panel.setAllowsMultipleSelection(false);
+                panel.setAllowsMultipleSelection(spec.multiple);
                 if !spec.filters.is_empty() {
                     // Disk images have no fixed extension: allow any file, but
                     // say which kinds are expected.
@@ -56,6 +56,23 @@ pub fn run(mtm: MainThreadMarker, effect: Effect) -> Option<AppAction> {
             alert.addButtonWithTitle(&ns("Cancel"));
             let yes = alert.runModal() == NSAlertFirstButtonReturn;
             Some(AppAction::Answer(Answer::Confirmed { purpose: spec.purpose, yes }))
+        }
+        Effect::AskText(spec) => {
+            let alert = NSAlert::new(mtm);
+            alert.setMessageText(&ns(&spec.title));
+            alert.setInformativeText(&ns(&spec.message));
+            alert.addButtonWithTitle(&ns(&spec.ok));
+            alert.addButtonWithTitle(&ns("Cancel"));
+            let field = objc2_app_kit::NSTextField::initWithFrame(
+                mtm.alloc(),
+                objc2_foundation::NSRect::new(objc2_foundation::NSPoint::new(0.0, 0.0), objc2_foundation::NSSize::new(260.0, 24.0)),
+            );
+            field.setStringValue(&ns(&spec.initial));
+            alert.setAccessoryView(Some(&field));
+            alert.window().setInitialFirstResponder(Some(&field));
+            let ok = alert.runModal() == NSAlertFirstButtonReturn;
+            let text = ok.then(|| field.stringValue().to_string());
+            Some(AppAction::Answer(Answer::Text { purpose: spec.purpose, text }))
         }
         Effect::Toast(text) => {
             crate::app::toast(&text);

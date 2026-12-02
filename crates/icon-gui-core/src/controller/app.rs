@@ -13,11 +13,28 @@ use std::time::{Duration, Instant};
 
 use icon_core::network::{self, Network, FILESERVER, ICON, LEXICON};
 
+#[path = "app_files.rs"]
+mod app_files;
+#[path = "app_printer.rs"]
+mod app_printer;
+#[path = "app_machine.rs"]
+mod app_machine;
+#[path = "app_chrome.rs"]
+mod app_chrome;
+#[path = "app_props.rs"]
+mod app_props;
+#[path = "app_networks.rs"]
+mod app_networks;
+pub use app_networks::{LibraryItem, NetworkRow, NewNetworkView};
+pub use app_props::on_machine;
+
 use super::keys::{self, Key, Mapping};
-use super::{Answer, Controller, Effect, Enabled, PickSpec, Severity};
+use super::{Answer, ConfirmSpec, ControlValue, Controller, Effect, Enabled, PickSpec, Severity};
 use crate::model::disks::{self, DiskFile};
 use crate::model::paths;
+use crate::model::library::Library;
 use crate::model::settings::{self, Settings, MAX_WORKSTATIONS};
+use icon_core::config::NetworkConfig;
 
 /// Every user intent the main window can send.
 #[derive(Debug, Clone, PartialEq)]
@@ -37,7 +54,12 @@ pub enum AppAction {
     NewFloppy,
     SaveFloppyCopy,
     EjectFloppy,
+    /// One boot ROM for every machine.
     ChooseRom,
+    /// A boot ROM for the fileserver only, or the workstations only.
+    ChooseRomFor { fileserver: bool },
+    /// Drop the per-kind ROMs: every machine uses the same one again.
+    UseSameRom,
     UseBundledRom,
     SetRamKb(u32),
     SetSound(bool),
@@ -55,9 +77,116 @@ pub enum AppAction {
     MouseButton { right: bool, down: bool },
     /// The window lost the keyboard: release every held key.
     FocusLost,
+    /// Type text on the selected machine's keyboard (`\r` is Enter): paste.
+    TypeText(String),
     Answer(Answer),
     /// Quit: write the disks back first.
     RequestQuit,
+    // ---- The Files window (controller::files) ----
+    OpenFiles,
+    CloseFiles,
+    FilesRefresh,
+    /// Look at another volume (an index into `FilesView::sources`).
+    FilesSource(usize),
+    FilesSelect(Option<String>),
+    /// Open a folder, or a file (text in the editor, anything else exported).
+    FilesOpen(String),
+    FilesUp,
+    /// Open the selected text file in the editor.
+    FilesEdit,
+    /// Copy the selected file out (text files as UTF-8).
+    FilesExport,
+    /// Copy host files into the open folder (text gets the ICON's line ends).
+    FilesImport,
+    FilesNewFolder,
+    /// Delete the selected file, or folder with everything in it.
+    FilesDelete,
+    /// Save the editor's text over its file.
+    EditorSave(String),
+    EditorClose,
+    /// Close the editor; with unsaved changes (`dirty`) it asks first.
+    EditorRequestClose { dirty: bool },
+    /// Save with these line ends / accents (indices into `files::NEWLINES` / `ACCENTS`).
+    EditorSetNewline(usize),
+    EditorSetAccents(usize),
+    /// Open other disk images in the Files window (changed in place).
+    FilesOpenImage,
+    /// Close the image the open volume is on.
+    FilesCloseImage,
+    /// Open this folder (from the tree).
+    FilesGo(String),
+    /// Expand or collapse a folder in the tree.
+    FilesToggleFolder(String),
+    /// Fix Watcom Pascal's palette bug in `/util`'s programs.
+    FilesFixWatcom,
+    /// Start copying the selected file or folder somewhere.
+    FilesCopyStart,
+    /// Where the copy goes: a volume (index into `FilesView::sources`), a folder.
+    CopyDest(usize),
+    CopyDir(String),
+    CopyReplace(bool),
+    CopyGo,
+    CopyCancel,
+    // ---- The Printer window (controller::printer) ----
+    OpenPrinter,
+    ClosePrinter,
+    PrintoutSelect(u32),
+    /// Show this page (from 0) of the selected printout.
+    PrintoutPage(usize),
+    PrintoutSavePdf,
+    PrintoutDelete,
+    /// Throw away every printout (asks first).
+    PrintoutClear,
+    SetPrinterOnline(bool),
+    /// The look new printouts get.
+    SetPrintLook(crate::model::settings::PrintLook),
+    /// Give the selected printout the current look.
+    PrintoutRestyle,
+    // ---- The NVRAM window (controller::nvram) ----
+    OpenNvram(usize),
+    CloseNvram,
+    /// Change a field (`nvconfig::set`: a field name, `wN` or `wN.B`).
+    NvramSet { name: String, value: String },
+    /// Add or remove a boot loader ("floppy", "network", "hd", "rom").
+    NvramToggleLoader(String),
+    NvramLoad,
+    NvramSave,
+    /// Back to the slot's built-in settings.
+    NvramReset,
+    // ---- Typing text in ----
+    OpenTyping,
+    CloseTyping,
+    /// Type each non-empty line followed by Enter, one at a time.
+    TypeLines(String),
+    /// Type text as it is (Edit > Paste), a line at a time.
+    Paste(String),
+    StopTyping,
+    /// The selected machine's screen fills the display (or not).
+    SetFullScreen(bool),
+    // ---- Properties and right-click menus (controller::properties) ----
+    OpenProperties(usize),
+    CloseProperties,
+    /// Show this page of the Properties window.
+    PropertiesSection(usize),
+    /// Select a machine, then do what the widget id stands for (a library row's menu).
+    ForMachine(usize, String),
+    // ---- Networks (model::library) ----
+    /// Fold a network's machines away in the sidebar, or show them.
+    ToggleNetwork(String),
+    /// Open a network and select one of its machines (a machine row of a network that is not open).
+    OpenNetworkMachine(String, usize),
+    /// Open this network (every machine must be off).
+    OpenNetwork(String),
+    OpenNewNetwork,
+    CloseNewNetwork,
+    /// The wizard's answers.
+    NewNetworkSet { name: String, solo: bool, workstations: usize, disk: usize, ram_kb: u32 },
+    NewNetworkPickDisk,
+    CreateNetwork,
+    RenameNetwork(String),
+    DeleteNetwork(String),
+    /// Set the hard disk up to start like a solo ICON (`icon_core::solo`).
+    PrepareSolo,
 }
 
 /// Front-panel lights, as `Network::lights` packs them.
@@ -77,6 +206,9 @@ const PICK_FD_INSERT: &str = "fd-insert";
 const PICK_FD_NEW: &str = "fd-new";
 const PICK_FD_COPY: &str = "fd-copy";
 const PICK_ROM: &str = "rom";
+const CONFIRM_CAPTURE: &str = "capture-intro";
+const PICK_ROM_FS: &str = "rom-fileserver";
+const PICK_ROM_WS: &str = "rom-workstations";
 
 /// How often changed disks are written back while machines run.
 const SYNC_EVERY: Duration = Duration::from_secs(5);
@@ -92,13 +224,24 @@ const KNOWN_ROMS: &[(&str, &str)] = &[
 pub struct AppController {
     net: Network,
     settings: Settings,
+    /// A file in the data folder (its parent is the folder).
     settings_path: PathBuf,
+    /// The open network: its file's name, and the file as read (so what this
+    /// version does not know is written back).
+    network_id: String,
+    config: icon_core::config::NetworkConfig,
+    /// The New Network wizard, while it is open.
+    new_network: Option<app_networks::NewNetwork>,
+    /// A network a question is about (rename, delete).
+    pending_network: Option<String>,
+    /// Networks folded shut in the sidebar.
+    collapsed: std::collections::BTreeSet<String>,
     selected: usize,
     /// The fileserver's hard disk; attached at its power-on.
     hard_disk: Option<DiskFile>,
     floppy: Option<DiskFile>,
-    /// The boot ROM in use and what to call it.
-    rom: Option<(Vec<u8>, String)>,
+    /// The boot ROM in use and what to call it: [fileserver, workstations].
+    roms: [Option<(Vec<u8>, String)>; 2],
     /// Host keys down, with the slot and mapping they went to.
     host_held: HashMap<Key, (usize, Mapping)>,
     /// ICON keys down (from host keys, the strip or the mouse), per slot.
@@ -111,6 +254,20 @@ pub struct AppController {
     last_sync: Instant,
     /// A disk write failed; said once until one succeeds again.
     sync_error_shown: bool,
+    files: Option<app_files::FilesState>,
+    editor: Option<app_files::EditorState>,
+    /// Disk images opened in the Files window.
+    images: Vec<DiskFile>,
+    printer: app_printer::PrinterState,
+    nvram_window: Option<app_machine::NvramState>,
+    typing: app_machine::TypingState,
+    full_screen: bool,
+    props: Option<app_props::PropsState>,
+    /// Each machine's screen when it last powered off, and when.
+    last_screens: Vec<Option<(Vec<u8>, String)>>,
+    /// Each node sent or received a packet in the last frame (its network light).
+    net_busy: Vec<bool>,
+    net_seen: Vec<u64>,
     #[cfg(feature = "audio")]
     audio: Option<crate::model::audio::Output>,
 }
@@ -173,17 +330,60 @@ fn image_filters(spec: PickSpec) -> PickSpec {
 }
 
 impl AppController {
-    /// The controller with the saved settings (`Settings::file()`).
+    /// The controller on the app's data folder (`paths::data_dir`).
     pub fn new() -> (Self, Vec<Effect>) {
-        Self::with_settings_file(Settings::file())
+        Self::open(paths::data_dir(), None)
     }
 
-    /// The controller with settings kept in `path` (tests use a temporary file).
+    /// The controller with its data folder beside `path` (tests use a
+    /// temporary folder; `path` is any file in it).
     pub fn with_settings_file(path: PathBuf) -> (Self, Vec<Effect>) {
-        let settings = Settings::load_from(&path);
+        Self::open(path.parent().map(PathBuf::from).unwrap_or_default(), None)
+    }
+
+    /// Open the data folder's network `want`, else the one open last, else
+    /// the first; on the first run, the older `settings.json` becomes the
+    /// first network (`Library::migrate`), or a new one is made.
+    pub(super) fn open(dir: PathBuf, want: Option<String>) -> (Self, Vec<Effect>) {
+        let lib = Library::new(&dir);
+        let mut notes = Vec::new();
+        if let Some((id, mut prefs, n)) = lib.migrate() {
+            prefs.network = Some(id);
+            let _ = lib.save_prefs(&prefs);
+            notes.extend(n);
+        }
+        let prefs = lib.prefs();
+        let list = lib.list();
+        let id = want
+            .into_iter()
+            .chain(prefs.network.clone())
+            .find(|id| list.iter().any(|n| &n.id == id))
+            .or_else(|| list.first().map(|n| n.id.clone()))
+            .unwrap_or_else(|| {
+                let id = lib.new_id("Default network");
+                let mut c = NetworkConfig::default();
+                c.network.name = Some("Default network".into());
+                let _ = lib.save(&id, &c);
+                id
+            });
+        let config = match lib.load(&id) {
+            Ok(l) => {
+                notes.extend(l.notes);
+                l.config
+            }
+            Err(e) => {
+                notes.push(format!("The network file could not be read ({e}); starting with a new one."));
+                NetworkConfig::default()
+            }
+        };
+        let settings = Settings::from_config(&config, &prefs);
+        let path = dir.join("settings.json");
         let mut net = Network::new();
         while net.slots() < settings.workstations + 1 {
             net.add_node(ICON).expect("ICON nodes are emulated");
+        }
+        if settings.solo {
+            net.truncate(1);
         }
         net.set_ram_kb(settings.ram_kb);
         for (slot, hex) in &settings.nvram {
@@ -191,15 +391,21 @@ impl AppController {
                 let _ = net.set_nvram(*slot, &b);
             }
         }
+        net.set_printer(FILESERVER, settings.printer_online);
         let slots = net.slots();
         let mut app = Self {
             net,
             settings,
             settings_path: path,
+            network_id: id,
+            config,
+            new_network: None,
+            pending_network: None,
+            collapsed: prefs.collapsed.iter().cloned().collect(),
             selected: FILESERVER,
             hard_disk: None,
             floppy: None,
-            rom: None,
+            roms: [None, None],
             host_held: HashMap::new(),
             held: HashMap::new(),
             locks: vec![HashSet::new(); slots],
@@ -208,11 +414,25 @@ impl AppController {
             last_repeat: Instant::now(),
             last_sync: Instant::now(),
             sync_error_shown: false,
+            files: None,
+            editor: None,
+            images: Vec::new(),
+            printer: Default::default(),
+            nvram_window: None,
+            typing: Default::default(),
+            full_screen: false,
+            props: None,
+            last_screens: Vec::new(),
+            net_busy: Vec::new(),
+            net_seen: Vec::new(),
             #[cfg(feature = "audio")]
             audio: None,
         };
-        let mut fx = Vec::new();
+        let mut fx: Vec<Effect> = notes.into_iter().map(Effect::Toast).collect();
+        app.save_settings();
         app.load_rom(&mut fx);
+        app.load_printouts();
+        app.load_last_screens();
         if let Some(p) = app.settings.hard_disk.clone() {
             match DiskFile::read(&p) {
                 Ok(d) => app.hard_disk = Some(d),
@@ -241,20 +461,17 @@ impl AppController {
     /// "LEXICON fileserver" or "ICON workstation N".
     pub fn machine_label(&self, slot: usize) -> String {
         match self.net.kind(slot).as_str() {
+            LEXICON if self.settings.solo => "Solo ICON".into(),
             LEXICON => "LEXICON fileserver".into(),
             ICON => format!("ICON workstation {slot}"),
             k => format!("{k} {slot}"),
         }
     }
 
-    /// The machine's ICONET node number: 1 for the fileserver, 15 + slot
-    /// for a workstation (the built-in NVRAM presets).
+    /// The machine's ICONET node number, from its NVRAM (the built-in
+    /// settings give the fileserver 1 and workstation N node 15 + N).
     pub fn node(&self, slot: usize) -> usize {
-        if slot == FILESERVER {
-            1
-        } else {
-            15 + slot
-        }
+        self.nvram_node(slot).unwrap_or(if slot == FILESERVER { 1 } else { 15 + slot })
     }
 
     pub fn is_on(&self, slot: usize) -> bool {
@@ -300,7 +517,17 @@ impl AppController {
 
     /// The boot ROM in use, e.g. "Rel 2.11 (bundled)".
     pub fn rom_label(&self) -> String {
-        self.rom.as_ref().map(|(_, n)| n.clone()).unwrap_or_else(|| "no boot ROM".into())
+        let name = |i: usize| self.roms[i].as_ref().map(|(_, n)| n.clone()).unwrap_or_else(|| "none".into());
+        match (&self.roms[0], &self.roms[1]) {
+            (None, None) => "no boot ROM".into(),
+            (Some((a, _)), Some((b, _))) if a == b => name(0),
+            _ => format!("fileserver {} · workstations {}", name(0), name(1)),
+        }
+    }
+
+    /// Both ROMs are Rel 2.11 (the 1 MB card needs it).
+    fn roms_are_rel211(&self) -> bool {
+        self.roms.iter().all(|r| r.as_ref().is_some_and(|(_, n)| n.starts_with("Rel 2.11")))
     }
 
     pub fn ram_kb(&self) -> u32 {
@@ -317,6 +544,30 @@ impl AppController {
 
     pub fn lock_on(&self, slot: usize, code: u8) -> bool {
         self.locks.get(slot).is_some_and(|l| l.contains(&code))
+    }
+
+    /// The reminder shown over the screen while the keyboard and mouse are
+    /// captured, or in full screen: (headline, how to get out). Always shown
+    /// then, so the way out is never a guess.
+    pub fn capture_hint(&self) -> Option<(String, String)> {
+        if self.captured.is_some() {
+            Some(("Exclusive mode".into(), format!("{} exits", Self::release_keys())))
+        } else if self.full_screen {
+            Some(("Full screen".into(), format!("{} exits", Self::release_keys())))
+        } else {
+            None
+        }
+    }
+
+    /// The exit keys, for the status bar, where they always show.
+    pub fn exit_keys(&self) -> String {
+        if self.captured.is_some() {
+            format!("Exclusive mode · {} exits", Self::release_keys())
+        } else if self.full_screen {
+            format!("Full screen · {} exits", Self::release_keys())
+        } else {
+            format!("Click the screen for exclusive mode · {} exits", Self::release_keys())
+        }
     }
 
     /// What the release hint says: Ctrl+Option on a Mac, Ctrl+Alt elsewhere.
@@ -336,7 +587,13 @@ impl AppController {
             AppAction::Power(slot) => Enabled::when(*slot < self.slots(), || "No such machine".into()),
             AppAction::Capture => Enabled::when(self.is_on(self.selected) && self.captured.is_none(), || "Power the machine on first".into()),
             AppAction::Release => Enabled::when(self.captured.is_some(), || "Nothing is captured".into()),
-            AppAction::AddWorkstation => Enabled::when(self.slots() <= MAX_WORKSTATIONS, || format!("At most {MAX_WORKSTATIONS} workstations")),
+            AppAction::AddWorkstation => {
+                if self.settings.solo {
+                    Enabled::No("A solo ICON is on its own: make a network for workstations".into())
+                } else {
+                    Enabled::when(self.slots() <= MAX_WORKSTATIONS, || format!("At most {MAX_WORKSTATIONS} workstations"))
+                }
+            }
             AppAction::RemoveWorkstation => {
                 let last = self.slots() - 1;
                 if last <= 1 {
@@ -356,11 +613,128 @@ impl AppController {
             AppAction::SaveHardDiskCopy => Enabled::when(self.hard_disk.is_some(), || "No hard disk".into()),
             AppAction::SaveFloppyCopy | AppAction::EjectFloppy => Enabled::when(self.floppy.is_some(), || "No diskette".into()),
             AppAction::UseBundledRom => Enabled::when(paths::bundled_rom().is_some(), || "This build has no boot ROM of its own".into()),
+            AppAction::UseSameRom => {
+                Enabled::when(self.settings.fs_rom.is_some() || self.settings.ws_rom.is_some(), || "Every machine already uses the same ROM".into())
+            }
             AppAction::SetRamKb(_) => Enabled::when((1..self.slots()).chain([FILESERVER]).all(|s| !self.is_on(s)), || "Power every machine off first".into()),
+            AppAction::FilesUp => Enabled::when(self.files().is_some_and(|f| f.path != "/"), || "This is the top folder".into()),
+            AppAction::FilesExport => match self.files().and_then(|f| f.selected_row()) {
+                Some(r) if !r.is_dir => Enabled::Yes,
+                _ => Enabled::No("Select a file".into()),
+            },
+            AppAction::FilesEdit => match self.files().and_then(|f| f.selected_row()) {
+                Some(r) if r.text => Enabled::Yes,
+                _ => Enabled::No("Select a text file".into()),
+            },
+            AppAction::FilesImport | AppAction::FilesNewFolder => self.files_writable(),
+            AppAction::FilesDelete => match self.files().and_then(|f| f.selected_row()) {
+                None => Enabled::No("Select a file or folder".into()),
+                Some(r) if r.system => Enabled::No("QNX's free-space map: deleting it would break the disk".into()),
+                Some(_) => self.files_writable(),
+            },
+            AppAction::FilesCopyStart => Enabled::when(self.files().and_then(|f| f.selected_row()).is_some(), || "Select a file or folder".into()),
+            AppAction::FilesCloseImage => Enabled::when(self.files().is_some_and(|f| f.image), || "This is not an opened image".into()),
+            AppAction::FilesFixWatcom => {
+                if self.files().is_some_and(|f| f.watcom.is_some()) {
+                    self.files_writable()
+                } else {
+                    Enabled::No("Nothing to fix here".into())
+                }
+            }
+            AppAction::CopyGo => match self.files().and_then(|f| f.copy.as_ref()) {
+                None => Enabled::No("Nothing is being copied".into()),
+                Some(c) => match &c.blocked {
+                    Some(why) => Enabled::No(why.clone()),
+                    None => Enabled::Yes,
+                },
+            },
+            AppAction::EditorSave(_) => match self.editor() {
+                Some(d) => match &d.read_only {
+                    Some(why) => Enabled::No(why.clone()),
+                    None => Enabled::Yes,
+                },
+                None => Enabled::No("No file is open".into()),
+            },
+            AppAction::OpenNvram(slot) => Enabled::when(*slot < self.slots(), || "No such machine".into()),
+            AppAction::NvramSet { .. } | AppAction::NvramToggleLoader(_) | AppAction::NvramLoad | AppAction::NvramSave => {
+                Enabled::when(self.nvram_window.is_some(), || "The NVRAM window is closed".into())
+            }
+            AppAction::NvramReset => match self.nvram_window.as_ref() {
+                Some(st) => Enabled::when(self.net.has_own_nvram(st.slot), || "This machine already has the built-in settings".into()),
+                None => Enabled::No("The NVRAM window is closed".into()),
+            },
+            AppAction::TypeLines(_) | AppAction::Paste(_) => {
+                Enabled::when(self.is_on(self.key_slot()), || "Power the machine on (and select it) first".into())
+            }
+            AppAction::StopTyping => Enabled::when(self.typing.job.is_some(), || "Nothing is being typed".into()),
+            AppAction::SetFullScreen(on) => Enabled::when(!*on || self.is_on(self.selected), || "Power the machine on first".into()),
+            AppAction::CloseNvram | AppAction::OpenTyping | AppAction::CloseTyping => Enabled::Yes,
+            AppAction::OpenProperties(slot) | AppAction::ForMachine(slot, _) => Enabled::when(*slot < self.slots(), || "No such machine".into()),
+            AppAction::CloseProperties | AppAction::PropertiesSection(_) => Enabled::Yes,
+            AppAction::OpenNetwork(id) => {
+                if *id == self.network_id {
+                    Enabled::Yes
+                } else {
+                    Enabled::when((0..self.slots()).all(|s| !self.is_on(s)), || "Power every machine off before opening another network".into())
+                }
+            }
+            AppAction::CreateNetwork => self.new_network().map(|w| w.create).unwrap_or(Enabled::No("The wizard is closed".into())),
+            AppAction::DeleteNetwork(id) => Enabled::when(*id != self.network_id, || "Open another network first".into()),
+            AppAction::PrepareSolo => {
+                if self.hard_disk.is_none() {
+                    Enabled::No("No hard disk".into())
+                } else {
+                    Enabled::when((0..self.slots()).all(|s| !self.is_on(s)), || "Power every machine off first".into())
+                }
+            }
+            AppAction::OpenNetworkMachine(id, _) => {
+                if *id == self.network_id {
+                    Enabled::Yes
+                } else {
+                    Enabled::when((0..self.slots()).all(|s| !self.is_on(s)), || "Power every machine off before opening another network".into())
+                }
+            }
+            AppAction::OpenNewNetwork
+            | AppAction::CloseNewNetwork
+            | AppAction::NewNetworkSet { .. }
+            | AppAction::NewNetworkPickDisk
+            | AppAction::RenameNetwork(_)
+            | AppAction::ToggleNetwork(_) => Enabled::Yes,
+            AppAction::PrintoutSavePdf | AppAction::PrintoutDelete | AppAction::PrintoutRestyle => {
+                Enabled::when(self.printer().and_then(|p| p.selected).is_some(), || "Select a printout".into())
+            }
+            AppAction::PrintoutClear => Enabled::when(self.printer().is_some_and(|p| !p.printouts.is_empty()), || "The tray is empty".into()),
+            AppAction::PrintoutPage(page) => {
+                let pages = self.printer().and_then(|p| p.selected_row().map(|r| r.pages)).unwrap_or(0);
+                Enabled::when(*page < pages, || "No such page".into())
+            }
+            AppAction::OpenPrinter
+            | AppAction::ClosePrinter
+            | AppAction::PrintoutSelect(_)
+            | AppAction::SetPrinterOnline(_)
+            | AppAction::SetPrintLook(_) => Enabled::Yes,
+            AppAction::OpenFiles
+            | AppAction::CloseFiles
+            | AppAction::FilesRefresh
+            | AppAction::FilesSource(_)
+            | AppAction::FilesSelect(_)
+            | AppAction::FilesOpen(_)
+            | AppAction::EditorClose
+            | AppAction::EditorRequestClose { .. }
+            | AppAction::EditorSetNewline(_)
+            | AppAction::EditorSetAccents(_)
+            | AppAction::FilesOpenImage
+            | AppAction::FilesGo(_)
+            | AppAction::FilesToggleFolder(_)
+            | AppAction::CopyDest(_)
+            | AppAction::CopyDir(_)
+            | AppAction::CopyReplace(_)
+            | AppAction::CopyCancel => Enabled::Yes,
             AppAction::Select(_)
             | AppAction::InsertFloppy
             | AppAction::NewFloppy
             | AppAction::ChooseRom
+            | AppAction::ChooseRomFor { .. }
             | AppAction::SetSound(_)
             | AppAction::KeyDown(_)
             | AppAction::KeyUp(_)
@@ -368,6 +742,7 @@ impl AppController {
             | AppAction::MouseMoved { .. }
             | AppAction::MouseButton { .. }
             | AppAction::FocusLost
+            | AppAction::TypeText(_)
             | AppAction::Answer(_)
             | AppAction::RequestQuit => Enabled::Yes,
         }
@@ -384,6 +759,33 @@ impl AppController {
         }
         if let Some(n) = id.strip_prefix("power.") {
             return n.parse().ok().map(AppAction::Power);
+        }
+        if let Some(n) = id.strip_prefix("nvram.").and_then(|r| r.parse::<usize>().ok()) {
+            return Some(AppAction::OpenNvram(n));
+        }
+        if let Some(n) = id.strip_prefix("network.") {
+            return Some(AppAction::OpenNetwork(n.to_string()));
+        }
+        if let Some(n) = id.strip_prefix("network-toggle.") {
+            return Some(AppAction::ToggleNetwork(n.to_string()));
+        }
+        if let Some((net, slot)) = id.strip_prefix("netmachine.").and_then(|r| r.rsplit_once('.')) {
+            return Some(AppAction::OpenNetworkMachine(net.to_string(), slot.parse().ok()?));
+        }
+        if let Some(n) = id.strip_prefix("network-rename.") {
+            return Some(AppAction::RenameNetwork(n.to_string()));
+        }
+        if let Some(n) = id.strip_prefix("network-delete.") {
+            return Some(AppAction::DeleteNetwork(n.to_string()));
+        }
+        if let Some(n) = id.strip_prefix("props.").and_then(|r| r.parse::<usize>().ok()) {
+            return Some(AppAction::OpenProperties(n));
+        }
+        if let Some((n, rest)) = id.strip_prefix("on.").and_then(|r| r.split_once('/')) {
+            return Some(AppAction::ForMachine(n.parse().ok()?, rest.to_string()));
+        }
+        if let Some(k) = id.strip_prefix("nvram.loader.") {
+            return Some(AppAction::NvramToggleLoader(k.to_string()));
         }
         Some(match id {
             cmd::POWER => AppAction::Power(self.selected),
@@ -407,11 +809,162 @@ impl AppController {
             cmd::EJECT_FLOPPY => AppAction::EjectFloppy,
             cmd::CHOOSE_ROM => AppAction::ChooseRom,
             cmd::BUNDLED_ROM => AppAction::UseBundledRom,
+            cmd::CHOOSE_ROM_FS => AppAction::ChooseRomFor { fileserver: true },
+            cmd::CHOOSE_ROM_WS => AppAction::ChooseRomFor { fileserver: false },
+            cmd::SAME_ROM => AppAction::UseSameRom,
             cmd::RAM_512 => AppAction::SetRamKb(512),
             cmd::RAM_1024 => AppAction::SetRamKb(1024),
             cmd::SOUND => AppAction::SetSound(!self.settings.sound),
+            cmd::FILES => AppAction::OpenFiles,
+            cmd::FILES_UP => AppAction::FilesUp,
+            cmd::FILES_REFRESH => AppAction::FilesRefresh,
+            cmd::FILES_EDIT => AppAction::FilesEdit,
+            cmd::FILES_EXPORT => AppAction::FilesExport,
+            cmd::FILES_IMPORT => AppAction::FilesImport,
+            cmd::FILES_NEW_FOLDER => AppAction::FilesNewFolder,
+            cmd::FILES_DELETE => AppAction::FilesDelete,
+            cmd::FILES_OPEN_IMAGE => AppAction::FilesOpenImage,
+            cmd::FILES_CLOSE_IMAGE => AppAction::FilesCloseImage,
+            cmd::FILES_COPY => AppAction::FilesCopyStart,
+            cmd::FILES_FIX_WATCOM => AppAction::FilesFixWatcom,
+            cmd::COPY_GO => AppAction::CopyGo,
+            cmd::COPY_CANCEL => AppAction::CopyCancel,
+            cmd::COPY_REPLACE => AppAction::CopyReplace(!self.files().and_then(|f| f.copy.as_ref()).is_some_and(|c| c.replace)),
+            cmd::PRINTER => AppAction::OpenPrinter,
+            cmd::NVRAM => AppAction::OpenNvram(self.selected),
+            cmd::PROPERTIES => AppAction::OpenProperties(self.selected),
+            cmd::NEW_NETWORK => AppAction::OpenNewNetwork,
+            cmd::PREPARE_SOLO => AppAction::PrepareSolo,
+            super::ids::newnet::PICK => AppAction::NewNetworkPickDisk,
+            super::ids::newnet::CREATE => AppAction::CreateNetwork,
+            super::ids::newnet::CANCEL => AppAction::CloseNewNetwork,
+            cmd::FILES_OPEN => AppAction::FilesOpen(self.files()?.selected.clone()?),
+            cmd::NVRAM_LOAD => AppAction::NvramLoad,
+            cmd::NVRAM_SAVE => AppAction::NvramSave,
+            cmd::NVRAM_RESET => AppAction::NvramReset,
+            cmd::TYPE_TEXT => AppAction::OpenTyping,
+            cmd::TYPE_STOP => AppAction::StopTyping,
+            cmd::FULL_SCREEN => AppAction::SetFullScreen(!self.full_screen),
+            super::ids::light::HARD_DISK => AppAction::OpenFiles,
+            super::ids::light::DISKETTE => {
+                if self.floppy.is_some() {
+                    AppAction::OpenFiles
+                } else {
+                    AppAction::InsertFloppy
+                }
+            }
+            super::ids::light::PRINTER => AppAction::OpenPrinter,
+            super::ids::light::CAPTURE => {
+                if self.captured.is_some() {
+                    AppAction::Release
+                } else {
+                    AppAction::Capture
+                }
+            }
+            cmd::PRINT_SAVE_PDF => AppAction::PrintoutSavePdf,
+            cmd::PRINT_DELETE => AppAction::PrintoutDelete,
+            cmd::PRINT_CLEAR => AppAction::PrintoutClear,
+            cmd::PRINT_RESTYLE => AppAction::PrintoutRestyle,
+            // On the first page there is no previous one: a page that does not exist (disabled).
+            cmd::PRINT_PREV => AppAction::PrintoutPage(self.printer.page.checked_sub(1).unwrap_or(usize::MAX)),
+            cmd::PRINT_NEXT => AppAction::PrintoutPage(self.printer.page + 1),
+            cmd::PRINT_ONLINE => AppAction::SetPrinterOnline(!self.settings.printer_online),
+            cmd::PRINT_CLEAN | cmd::PRINT_GREEN_BAR | cmd::PRINT_WORN | cmd::PRINT_TRACTOR => {
+                let mut look = self.settings.print_look;
+                match id {
+                    cmd::PRINT_CLEAN => look.clean = !look.clean,
+                    cmd::PRINT_GREEN_BAR => look.green_bar = !look.green_bar,
+                    cmd::PRINT_WORN => look.worn_ribbon = !look.worn_ribbon,
+                    _ => look.tractor = !look.tractor,
+                }
+                AppAction::SetPrintLook(look)
+            }
             _ => return None,
         })
+    }
+
+    /// The action a value-carrying control stands for, by its widget id: the
+    /// NVRAM window's fields and words, the editor's format pop-ups, the copy
+    /// destination, the Files window's volume and the printout tray.
+    pub fn value_action(&self, id: &str, value: ControlValue) -> Option<AppAction> {
+        use super::ids;
+        use super::nvram::{NvKind, FIELDS};
+        if let Some(name) = id.strip_prefix("nvram.field.") {
+            let spec = FIELDS.iter().find(|f| f.name == name)?;
+            let value = match (spec.kind, value) {
+                (NvKind::Check, ControlValue::Bool(b)) => if b { "yes" } else { "no" }.to_string(),
+                (NvKind::Select(options), ControlValue::Index(i)) => {
+                    // A value the table does not know is listed first (see `select_options`).
+                    let current = self.nvram()?.rows.into_iter().find(|r| r.name == name)?.value;
+                    let known = options.iter().any(|(k, _)| *k == current);
+                    let i = if known { i } else { i.checked_sub(1)? };
+                    options.get(i)?.0.to_string()
+                }
+                (_, ControlValue::Text(t)) => t.trim().to_string(),
+                _ => return None,
+            };
+            return Some(AppAction::NvramSet { name: name.to_string(), value });
+        }
+        if let (Some(n), ControlValue::Text(t)) = (id.strip_prefix("nvram.word."), &value) {
+            return Some(AppAction::NvramSet { name: format!("w{n}"), value: t.trim().to_string() });
+        }
+        if id.starts_with("newnet.") {
+            return self.newnet_value(id, &value);
+        }
+        if let (Some(k), ControlValue::Bool(b)) = (id.strip_prefix("nvram.loader."), &value) {
+            let on = self.nvram()?.rows.into_iter().find(|r| r.name == "loaders")?.has_loader(k);
+            return (on != *b).then(|| AppAction::NvramToggleLoader(k.to_string()));
+        }
+        if let ControlValue::Bool(b) = value {
+            let mut look = self.settings.print_look;
+            return match id {
+                ids::cmd::SOUND => Some(AppAction::SetSound(b)),
+                ids::cmd::PRINT_ONLINE => Some(AppAction::SetPrinterOnline(b)),
+                ids::cmd::PRINT_CLEAN => {
+                    look.clean = b;
+                    Some(AppAction::SetPrintLook(look))
+                }
+                ids::cmd::PRINT_GREEN_BAR => {
+                    look.green_bar = b;
+                    Some(AppAction::SetPrintLook(look))
+                }
+                ids::cmd::PRINT_WORN => {
+                    look.worn_ribbon = b;
+                    Some(AppAction::SetPrintLook(look))
+                }
+                ids::cmd::PRINT_TRACTOR => {
+                    look.tractor = b;
+                    Some(AppAction::SetPrintLook(look))
+                }
+                ids::cmd::COPY_REPLACE => Some(AppAction::CopyReplace(b)),
+                _ => None,
+            };
+        }
+        match (id, value) {
+            (ids::PROP_RAM, ControlValue::Index(i)) => Some(AppAction::SetRamKb(if i == 1 { 1024 } else { 512 })),
+            (ids::PROPERTIES_SECTIONS, ControlValue::Index(i)) => Some(AppAction::PropertiesSection(i)),
+            (ids::EDITOR_NEWLINE, ControlValue::Index(i)) => Some(AppAction::EditorSetNewline(i)),
+            (ids::EDITOR_ACCENTS, ControlValue::Index(i)) => Some(AppAction::EditorSetAccents(i)),
+            (ids::FILES_SOURCE, ControlValue::Index(i)) => Some(AppAction::FilesSource(i)),
+            (ids::COPY_DEST, ControlValue::Index(i)) => Some(AppAction::CopyDest(i)),
+            (ids::COPY_DIR, ControlValue::Index(i)) => {
+                Some(AppAction::CopyDir(self.files()?.copy.as_ref()?.dirs.get(i)?.clone()))
+            }
+            (ids::PRINTER_LIST, ControlValue::Index(i)) => Some(AppAction::PrintoutSelect(self.printer()?.printouts.get(i)?.id)),
+            _ => None,
+        }
+    }
+
+    /// A select field's pop-up items: a value the table does not know comes
+    /// first, as "unknown (VALUE)", so it stays shown until changed.
+    pub fn select_options(row: &super::nvram::NvRow) -> Vec<(String, bool)> {
+        let super::nvram::NvKind::Select(options) = row.kind else { return Vec::new() };
+        let mut out = Vec::new();
+        if !options.iter().any(|(k, _)| *k == row.value) {
+            out.push((format!("unknown ({})", row.value), true));
+        }
+        out.extend(options.iter().map(|(k, l)| (l.to_string(), *k == row.value)));
+        out
     }
 
     /// Whether a toggle-like control shows as on (a menu checkmark, a
@@ -424,6 +977,12 @@ impl AppController {
         if let Some(n) = id.strip_prefix("power.") {
             return n.parse().is_ok_and(|s| self.is_on(s));
         }
+        if let Some(k) = id.strip_prefix("nvram.loader.") {
+            return self.nvram().and_then(|v| v.rows.into_iter().find(|r| r.name == "loaders")).is_some_and(|r| r.has_loader(k));
+        }
+        if let Some(n) = id.strip_prefix("nvram.").and_then(|r| r.parse::<usize>().ok()) {
+            return self.net.has_own_nvram(n);
+        }
         if let Some(k) = keys::STRIP.iter().find(|k| k.id == id && k.lock) {
             return self.lock_on(self.selected, k.code);
         }
@@ -433,7 +992,26 @@ impl AppController {
             cmd::SOUND => self.settings.sound,
             cmd::CAPTURE => self.captured.is_some(),
             cmd::POWER => self.is_on(self.selected),
+            cmd::PRINT_ONLINE => self.settings.printer_online,
+            cmd::FULL_SCREEN => self.full_screen,
+            cmd::COPY_REPLACE => self.files().and_then(|f| f.copy.as_ref()).is_some_and(|c| c.replace),
+            cmd::PRINT_CLEAN => self.settings.print_look.clean,
+            cmd::PRINT_GREEN_BAR => self.settings.print_look.green_bar,
+            cmd::PRINT_WORN => self.settings.print_look.worn_ribbon,
+            cmd::PRINT_TRACTOR => self.settings.print_look.tractor,
             _ => false,
+        }
+    }
+
+    /// Whether the open volume can be changed now.
+    fn files_writable(&self) -> Enabled {
+        match self.files() {
+            None => Enabled::No("The Files window is closed".into()),
+            Some(f) if f.problem.is_some() => Enabled::No(f.problem.clone().unwrap_or_default()),
+            Some(f) => match &f.read_only {
+                Some(why) => Enabled::No(why.clone()),
+                None => Enabled::Yes,
+            },
         }
     }
 
@@ -446,37 +1024,53 @@ impl AppController {
 
     // ---- Internals ----------------------------------------------------------
 
+    /// The data folder (networks, preferences, printouts, last screens).
+    pub(super) fn data_dir(&self) -> PathBuf {
+        self.settings_path.parent().map(PathBuf::from).unwrap_or_default()
+    }
+
+    /// Write the open network's file (keeping what this version does not
+    /// know) and the app's preferences.
     fn save_settings(&self) {
-        if let Err(e) = self.settings.save_to(&self.settings_path) {
-            eprintln!("settings: {}: {e}", self.settings_path.display());
+        let lib = Library::new(self.data_dir());
+        let mut c = self.config.clone();
+        self.settings.apply_to(&mut c);
+        if let Err(e) = lib.save(&self.network_id, &c) {
+            eprintln!("network {}: {e}", self.network_id);
+        }
+        if let Err(e) = lib.save_prefs(&self.settings.prefs(&self.network_id, self.collapsed.iter().cloned().collect())) {
+            eprintln!("preferences: {e}");
         }
     }
 
-    /// Load the chosen ROM, or the bundled one.
+    /// Load each kind's ROM: its own, else the one for every machine, else
+    /// the bundled one.
     fn load_rom(&mut self, fx: &mut Vec<Effect>) {
-        let (path, bundled) = match self.settings.rom.clone() {
-            Some(p) => (Some(p), false),
-            None => (paths::bundled_rom(), true),
-        };
-        self.rom = None;
-        let Some(path) = path else { return };
-        let data = match std::fs::read(&path) {
-            Ok(d) => d,
-            Err(e) => {
-                fx.push(alert("The boot ROM could not be read", format!("{}: {e}", path.display())));
-                return;
+        let mut said: Vec<PathBuf> = Vec::new();
+        for (i, kind, own) in [(0, LEXICON, self.settings.fs_rom.clone()), (1, ICON, self.settings.ws_rom.clone())] {
+            self.roms[i] = None;
+            let (path, bundled) = match own.or_else(|| self.settings.rom.clone()) {
+                Some(p) => (Some(p), false),
+                None => (paths::bundled_rom(), true),
+            };
+            let Some(path) = path else { continue };
+            let loaded = std::fs::read(&path)
+                .map_err(|e| ("The boot ROM could not be read", format!("{}: {e}", path.display())))
+                .and_then(|d| network::check_rom(&d).map(|_| d).map_err(|e| ("That is not an ICON boot ROM", e)));
+            match loaded {
+                Ok(data) => {
+                    self.net.set_rom(kind, &data).expect("checked");
+                    let what = known_rom(&data).map(str::to_string).unwrap_or_else(|| path.file_name().unwrap_or_default().to_string_lossy().into_owned());
+                    self.roms[i] = Some((data, if bundled { format!("{what} (built in)") } else { what }));
+                }
+                Err((title, msg)) => {
+                    if !said.contains(&path) {
+                        said.push(path);
+                        fx.push(alert(title, msg));
+                    }
+                }
             }
-        };
-        if let Err(e) = network::check_rom(&data) {
-            fx.push(alert("That is not an ICON boot ROM", e));
-            return;
         }
-        for kind in [LEXICON, ICON] {
-            self.net.set_rom(kind, &data).expect("checked");
-        }
-        let what = known_rom(&data).map(str::to_string).unwrap_or_else(|| path.file_name().unwrap_or_default().to_string_lossy().into_owned());
-        let name = if bundled { format!("{what} (built in)") } else { what };
-        self.rom = Some((data, name));
     }
 
     fn send(&mut self, slot: usize, code: u8) {
@@ -513,7 +1107,7 @@ impl AppController {
         if self.captured.take().is_some() {
             self.release_all();
             fx.push(Effect::CaptureMouse(false));
-            fx.push(Effect::Toast("Keyboard and mouse released".into()));
+            fx.push(Effect::Toast("Left exclusive mode".into()));
         }
     }
 
@@ -555,12 +1149,16 @@ impl AppController {
             if slot == FILESERVER {
                 self.sync_disks(fx);
             }
+            self.keep_last_screen(slot);
             self.net.power_off(slot);
             self.locks[slot].clear();
+            if slot == self.selected {
+                self.full_screen = false;
+            }
             self.persist_nvram(slot);
             return;
         }
-        if self.rom.is_none() {
+        if self.roms[if slot == FILESERVER { 0 } else { 1 }].is_none() {
             fx.push(alert(
                 "No boot ROM",
                 "Choose the ICON's boot ROM (Machine > Choose Boot ROM…): the 32 KB image, the two 16 KB EPROMs interleaved.",
@@ -630,6 +1228,9 @@ impl AppController {
     }
 
     fn answer(&mut self, answer: Answer, fx: &mut Vec<Effect>) {
+        if self.files_answer(&answer, fx) || self.printer_answer(&answer, fx) || self.machine_answer(&answer, fx) || self.network_answer(&answer, fx) {
+            return;
+        }
         match answer {
             Answer::Picked { purpose, paths } => {
                 let Some(path) = paths.into_iter().next() else { return };
@@ -677,11 +1278,27 @@ impl AppController {
                             }
                         }
                     }
-                    PICK_ROM => {
-                        let before = self.settings.rom.replace(path);
+                    PICK_ROM | PICK_ROM_FS | PICK_ROM_WS => {
+                        let before = self.settings.clone();
+                        let check = match purpose {
+                            PICK_ROM => {
+                                self.settings.rom = Some(path);
+                                self.settings.fs_rom = None;
+                                self.settings.ws_rom = None;
+                                [0, 1].as_slice()
+                            }
+                            PICK_ROM_FS => {
+                                self.settings.fs_rom = Some(path);
+                                [0].as_slice()
+                            }
+                            _ => {
+                                self.settings.ws_rom = Some(path);
+                                [1].as_slice()
+                            }
+                        };
                         self.load_rom(fx);
-                        if self.rom.is_none() {
-                            self.settings.rom = before;
+                        if check.iter().any(|&i| self.roms[i].is_none()) {
+                            self.settings = before;
                             self.load_rom(&mut Vec::new());
                         } else {
                             self.save_settings();
@@ -691,8 +1308,15 @@ impl AppController {
                     _ => {}
                 }
             }
-            // Nothing asks yet; save panels confirm replacing a file themselves.
-            Answer::Confirmed { .. } => {}
+            Answer::Confirmed { purpose: CONFIRM_CAPTURE, yes } => {
+                if yes {
+                    self.settings.capture_explained = true;
+                    self.save_settings();
+                    fx.extend(self.apply(AppAction::Capture));
+                }
+            }
+            // Save panels confirm replacing a file themselves.
+            Answer::Confirmed { .. } | Answer::Text { .. } => {}
         }
     }
 }
@@ -706,11 +1330,34 @@ impl Controller for AppController {
     type Action = AppAction;
 
     fn apply(&mut self, action: AppAction) -> Vec<Effect> {
-        let mut fx = Vec::new();
+        let mut fx: Vec<Effect> = Vec::new();
         if let Enabled::No(why) = self.enabled(&action) {
             fx.push(Effect::Toast(why));
             return fx;
         }
+        // Disks and power change what the Files window shows.
+        let disks_change = matches!(
+            action,
+            AppAction::Power(_)
+                | AppAction::OpenHardDisk
+                | AppAction::DetachHardDisk
+                | AppAction::EjectFloppy
+                | AppAction::Answer(Answer::Picked { .. })
+        );
+        let fx = self.apply_inner(action, fx);
+        if disks_change && self.files.is_some() {
+            self.refresh_files();
+        }
+        fx
+    }
+
+    fn tick(&mut self) -> Vec<Effect> {
+        self.tick_frame()
+    }
+}
+
+impl AppController {
+    fn apply_inner(&mut self, action: AppAction, mut fx: Vec<Effect>) -> Vec<Effect> {
         match action {
             AppAction::Select(slot) => {
                 if slot < self.slots() && slot != self.selected {
@@ -767,8 +1414,25 @@ impl Controller for AppController {
                 self.set_floppy(None, &mut fx);
             }
             AppAction::ChooseRom => fx.push(Effect::PickFile(PickSpec::open(PICK_ROM, "Choose Boot ROM (32 KB image)").filter("ROM images", &["bin", "rom"]))),
+            AppAction::ChooseRomFor { fileserver } => {
+                let (purpose, title) = if fileserver {
+                    (PICK_ROM_FS, "Choose the Fileserver's Boot ROM (32 KB image)")
+                } else {
+                    (PICK_ROM_WS, "Choose the Workstations' Boot ROM (32 KB image)")
+                };
+                fx.push(Effect::PickFile(PickSpec::open(purpose, title).filter("ROM images", &["bin", "rom"])));
+            }
+            AppAction::UseSameRom => {
+                self.settings.fs_rom = None;
+                self.settings.ws_rom = None;
+                self.load_rom(&mut fx);
+                self.save_settings();
+                fx.push(Effect::Toast(format!("Boot ROM: {} for every machine", self.rom_label())));
+            }
             AppAction::UseBundledRom => {
                 self.settings.rom = None;
+                self.settings.fs_rom = None;
+                self.settings.ws_rom = None;
                 self.load_rom(&mut fx);
                 self.save_settings();
                 fx.push(Effect::Toast(format!("Boot ROM: {} (used at each machine's next power-on)", self.rom_label())));
@@ -777,6 +1441,9 @@ impl Controller for AppController {
                 self.net.set_ram_kb(kb);
                 self.settings.ram_kb = if kb == 1024 { 1024 } else { 512 };
                 self.save_settings();
+                if kb == 1024 && !self.roms_are_rel211() {
+                    fx.push(Effect::Toast("The 1 MB card needs the Rel 2.11 boot ROM: with another ROM a machine stops before Login:".into()));
+                }
             }
             AppAction::SetSound(on) => {
                 self.settings.sound = on;
@@ -794,12 +1461,17 @@ impl Controller for AppController {
                 }
                 let Some(m) = keys::mapping(key) else { return fx };
                 let slot = self.key_slot();
-                // Ctrl+Alt (Control+Option) leaves capture, as on the web page.
-                if self.captured.is_some() {
+                // Ctrl+Alt (Control+Option) leaves capture, then full screen, as on the web page.
+                if self.captured.is_some() || self.full_screen {
                     if let Mapping::Plain(c @ (keys::ICON_CTRL | keys::ICON_ALT)) = m {
                         let other = if c == keys::ICON_CTRL { keys::ICON_ALT } else { keys::ICON_CTRL };
                         if self.held.contains_key(&other) {
-                            self.release_capture(&mut fx);
+                            if self.captured.is_some() {
+                                self.release_capture(&mut fx);
+                            } else {
+                                self.release_all();
+                                self.full_screen = false;
+                            }
                             return fx;
                         }
                     }
@@ -849,13 +1521,20 @@ impl Controller for AppController {
                 }
             }
             AppAction::Capture => {
+                // The first time, say how to get out before going in (as MiSTerKVMs does).
+                if !self.settings.capture_explained {
+                    fx.push(Effect::Confirm(ConfirmSpec {
+                        purpose: CONFIRM_CAPTURE,
+                        title: "Going to exclusive mode".into(),
+                        message: format!("{} exits.", Self::release_keys()),
+                        yes: "Continue".into(),
+                        destructive: false,
+                    }));
+                    return fx;
+                }
                 self.captured = Some(self.selected);
                 self.mouse_acc = (0.0, 0.0);
                 fx.push(Effect::CaptureMouse(true));
-                fx.push(Effect::Toast(format!(
-                    "Keyboard and mouse captured: the mouse is the trackball, its buttons the ACTION keys. Press {} to release.",
-                    Self::release_keys()
-                )));
             }
             AppAction::Release => self.release_capture(&mut fx),
             AppAction::MouseMoved { dx, dy } => {
@@ -881,7 +1560,102 @@ impl Controller for AppController {
                 }
             }
             AppAction::FocusLost => self.release_all(),
+            AppAction::TypeText(text) => {
+                let slot = self.key_slot();
+                if self.net.is_on(slot) {
+                    self.net.type_text(slot, &text);
+                }
+            }
             AppAction::Answer(a) => self.answer(a, &mut fx),
+            AppAction::OpenFiles
+            | AppAction::CloseFiles
+            | AppAction::FilesRefresh
+            | AppAction::FilesSource(_)
+            | AppAction::FilesSelect(_)
+            | AppAction::FilesOpen(_)
+            | AppAction::FilesUp
+            | AppAction::FilesEdit
+            | AppAction::FilesExport
+            | AppAction::FilesImport
+            | AppAction::FilesNewFolder
+            | AppAction::FilesDelete
+            | AppAction::EditorSave(_)
+            | AppAction::EditorClose
+            | AppAction::EditorRequestClose { .. }
+            | AppAction::EditorSetNewline(_)
+            | AppAction::EditorSetAccents(_)
+            | AppAction::FilesOpenImage
+            | AppAction::FilesCloseImage
+            | AppAction::FilesGo(_)
+            | AppAction::FilesToggleFolder(_)
+            | AppAction::FilesFixWatcom
+            | AppAction::FilesCopyStart
+            | AppAction::CopyDest(_)
+            | AppAction::CopyDir(_)
+            | AppAction::CopyReplace(_)
+            | AppAction::CopyGo
+            | AppAction::CopyCancel => self.files_action(action, &mut fx),
+            AppAction::OpenPrinter
+            | AppAction::ClosePrinter
+            | AppAction::PrintoutSelect(_)
+            | AppAction::PrintoutPage(_)
+            | AppAction::PrintoutSavePdf
+            | AppAction::PrintoutDelete
+            | AppAction::PrintoutClear
+            | AppAction::SetPrinterOnline(_)
+            | AppAction::SetPrintLook(_)
+            | AppAction::PrintoutRestyle => self.printer_action(action, &mut fx),
+            AppAction::OpenNvram(_)
+            | AppAction::CloseNvram
+            | AppAction::NvramSet { .. }
+            | AppAction::NvramToggleLoader(_)
+            | AppAction::NvramLoad
+            | AppAction::NvramSave
+            | AppAction::NvramReset
+            | AppAction::OpenTyping
+            | AppAction::CloseTyping
+            | AppAction::TypeLines(_)
+            | AppAction::Paste(_)
+            | AppAction::StopTyping
+            | AppAction::SetFullScreen(_) => self.machine_action(action, &mut fx),
+            AppAction::ToggleNetwork(id) => {
+                if !self.collapsed.remove(&id) {
+                    self.collapsed.insert(id);
+                }
+                self.save_settings();
+            }
+            AppAction::OpenNetworkMachine(id, slot) => {
+                if id != self.network_id {
+                    self.network_action(AppAction::OpenNetwork(id), &mut fx);
+                }
+                if slot < self.slots() {
+                    fx.extend(self.apply(AppAction::Select(slot)));
+                }
+            }
+            AppAction::OpenNetwork(_)
+            | AppAction::OpenNewNetwork
+            | AppAction::CloseNewNetwork
+            | AppAction::NewNetworkSet { .. }
+            | AppAction::NewNetworkPickDisk
+            | AppAction::CreateNetwork
+            | AppAction::RenameNetwork(_)
+            | AppAction::DeleteNetwork(_)
+            | AppAction::PrepareSolo => self.network_action(action, &mut fx),
+            AppAction::OpenProperties(slot) => self.open_properties(slot, "general"),
+            AppAction::CloseProperties => self.props = None,
+            AppAction::PropertiesSection(i) => {
+                if let Some(p) = &mut self.props {
+                    p.section = i;
+                }
+            }
+            AppAction::ForMachine(slot, id) => {
+                if slot != self.selected {
+                    fx.extend(self.apply(AppAction::Select(slot)));
+                }
+                if let Some(a) = self.action_for(&id) {
+                    fx.extend(self.apply(a));
+                }
+            }
             AppAction::RequestQuit => {
                 self.release_capture(&mut fx);
                 self.sync_disks(&mut fx);
@@ -897,7 +1671,7 @@ impl Controller for AppController {
         fx
     }
 
-    fn tick(&mut self) -> Vec<Effect> {
+    fn tick_frame(&mut self) -> Vec<Effect> {
         let mut fx = Vec::new();
         if (0..self.slots()).all(|s| !self.is_on(s)) {
             return fx;
@@ -916,10 +1690,23 @@ impl Controller for AppController {
         let now = Instant::now();
         if now.duration_since(self.last_repeat) >= REPEAT_EVERY {
             self.last_repeat = now;
-            let slots: HashSet<usize> = self.held.values().copied().collect();
+            // A real keyboard repeats the key being held, never a modifier: a
+            // tick while only SHIFT, CTRL or ALT is down would repeat the
+            // last letter typed.
+            let slots: HashSet<usize> = self.held.iter().filter(|(k, _)| !keys::is_modifier(**k)).map(|(_, s)| *s).collect();
             for s in slots {
                 self.send(s, keys::REPEAT_TICK);
             }
+        }
+        self.collect_printout(&mut fx);
+        self.pump_typing();
+        let n = self.slots();
+        self.net_seen.resize(n, 0);
+        self.net_busy.resize(n, false);
+        for slot in 0..n {
+            let a = self.activity(slot);
+            self.net_busy[slot] = a != self.net_seen[slot];
+            self.net_seen[slot] = a;
         }
         for slot in 0..self.slots() {
             if self.net.take_nvram_dirty(slot) {
@@ -937,6 +1724,7 @@ impl Controller for AppController {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::controller::ids;
 
     fn app() -> AppController {
         let dir = std::env::temp_dir().join(format!("icon-gui-core-test-{}-{:?}", std::process::id(), std::thread::current().id()));
@@ -987,11 +1775,513 @@ mod tests {
     }
 
     #[test]
+    fn files_on_a_new_64mb_disk() {
+        let dir = std::env::temp_dir().join(format!("icon-gui-files-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mut a, _) = AppController::with_settings_file(dir.join("settings.json"));
+        let hd = dir.join("hd.img");
+        a.apply(AppAction::Answer(Answer::Picked { purpose: PICK_HD_NEW_64, paths: vec![hd.clone()] }));
+        a.apply(AppAction::OpenFiles);
+        let f = a.files().unwrap();
+        assert!(f.problem.is_none(), "{:?}", f.problem);
+        assert!(f.sources[0].starts_with("Hard disk"), "{:?}", f.sources);
+        assert!(f.read_only.is_none());
+
+        // New folder, then go in.
+        let fx = a.apply(AppAction::FilesNewFolder);
+        assert!(matches!(fx.as_slice(), [Effect::AskText(_)]));
+        a.apply(AppAction::Answer(Answer::Text { purpose: app_files::ASK_FOLDER, text: Some("notes".into()) }));
+        assert!(a.files().unwrap().entries.iter().any(|e| e.name == "notes" && e.is_dir));
+        a.apply(AppAction::FilesOpen("notes".into()));
+        assert_eq!(a.files().unwrap().path, "/notes");
+
+        // Import a host text file: it becomes an ICON text file.
+        let host = dir.join("hello.txt");
+        std::fs::write(&host, "Hello, ICON!\nSecond line\n").unwrap();
+        a.apply(AppAction::Answer(Answer::Picked { purpose: app_files::PICK_IMPORT, paths: vec![host] }));
+        let row = a.files().unwrap().entries.iter().find(|e| e.name == "hello.txt").cloned().expect("imported");
+        assert!(row.text);
+
+        // Edit and save it, then export it as UTF-8.
+        a.apply(AppAction::FilesSelect(Some("hello.txt".into())));
+        a.apply(AppAction::FilesEdit);
+        assert_eq!(a.editor().unwrap().text, "Hello, ICON!\nSecond line\n");
+        let fx = a.apply(AppAction::EditorSave("Changed\n".into()));
+        assert!(matches!(fx.as_slice(), [Effect::Toast(_)]), "{fx:?}");
+        let out = dir.join("out.txt");
+        a.apply(AppAction::Answer(Answer::Picked { purpose: app_files::PICK_EXPORT, paths: vec![out.clone()] }));
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "Changed\n");
+
+        // The change is in the image file itself.
+        let (mut b, _) = AppController::with_settings_file(dir.join("settings.json"));
+        b.apply(AppAction::OpenFiles);
+        b.apply(AppAction::FilesOpen("notes".into()));
+        assert!(b.files().unwrap().entries.iter().any(|e| e.name == "hello.txt"));
+
+        // Delete the folder from the top.
+        a.apply(AppAction::FilesUp);
+        a.apply(AppAction::FilesSelect(Some("notes".into())));
+        let fx = a.apply(AppAction::FilesDelete);
+        assert!(matches!(fx.as_slice(), [Effect::Confirm(_)]));
+        a.apply(AppAction::Answer(Answer::Confirmed { purpose: app_files::CONFIRM_DELETE, yes: true }));
+        assert!(!a.files().unwrap().entries.iter().any(|e| e.name == "notes"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn hard_disk_is_read_only_while_a_machine_runs() {
+        let mut a = app();
+        let rom = ["../../web/rom/icon1_rom_rel2.11_combined.bin"].iter().find_map(|p| std::fs::read(p).ok());
+        let Some(rom) = rom else { return }; // no ROM in this checkout
+        let dir = std::env::temp_dir().join(format!("icon-gui-ro-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        a.net.set_rom(ICON, &rom).unwrap();
+        a.roms = [Some((rom.clone(), "test".into())), Some((rom, "test".into()))];
+        a.apply(AppAction::Answer(Answer::Picked { purpose: PICK_HD_NEW_64, paths: vec![dir.join("hd.img")] }));
+        a.apply(AppAction::OpenFiles);
+        assert!(a.enabled(&AppAction::FilesNewFolder).is_yes());
+        a.apply(AppAction::Power(1));
+        assert!(a.is_on(1));
+        let why = a.enabled(&AppAction::FilesNewFolder).reason().unwrap_or_default().to_string();
+        assert!(why.contains("every machine is off"), "{why}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn printouts_tray() {
+        let dir = std::env::temp_dir().join(format!("icon-gui-print-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("printouts")).unwrap();
+        std::fs::write(dir.join("printouts/1.prn"), b"Hello from the ICON\r\n\x0cPage two\r\n\x0c").unwrap();
+        let (mut a, _) = AppController::with_settings_file(dir.join("settings.json"));
+        assert!(a.printer().is_none());
+        a.apply(AppAction::OpenPrinter);
+        let p = a.printer().unwrap();
+        assert_eq!(p.printouts.len(), 1);
+        assert_eq!(p.selected, Some(1));
+        assert_eq!(p.printouts[0].pages, 2);
+        let (w, h, px) = a.printout_page(1, 0, 400).unwrap();
+        assert_eq!((w as usize) * (h as usize) * 4, px.len());
+        a.apply(AppAction::PrintoutPage(1));
+        assert_eq!(a.printer().unwrap().page, 1);
+        assert!(!a.enabled(&AppAction::PrintoutPage(2)).is_yes());
+
+        let pdf = dir.join("out.pdf");
+        a.apply(AppAction::Answer(Answer::Picked { purpose: app_printer::PICK_PDF, paths: vec![pdf.clone()] }));
+        assert!(std::fs::read(&pdf).unwrap().starts_with(b"%PDF"));
+
+        let mut look = a.printer().unwrap().look;
+        look.clean = true;
+        a.apply(AppAction::SetPrintLook(look));
+        assert!(a.checked(crate::controller::ids::cmd::PRINT_CLEAN));
+        // The printout keeps the look it was printed with until restyled.
+        assert!(!a.printer().unwrap().printouts[0].look.clean);
+        a.apply(AppAction::PrintoutRestyle);
+        assert!(a.printer().unwrap().printouts[0].look.clean);
+        assert!(dir.join("printouts/1.json").exists());
+
+        a.apply(AppAction::PrintoutDelete);
+        assert!(a.printer().unwrap().printouts.is_empty());
+        assert!(!dir.join("printouts/1.prn").exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn nvram_editor() {
+        let mut a = app();
+        assert!(a.nvram().is_none());
+        a.apply(AppAction::OpenNvram(1));
+        let v = a.nvram().unwrap();
+        assert!(!v.own);
+        assert_eq!(v.rows.iter().find(|r| r.name == "node").unwrap().value, "16");
+        assert!(!a.enabled(&AppAction::NvramReset).is_yes());
+
+        a.apply(AppAction::NvramSet { name: "node".into(), value: "21".into() });
+        let v = a.nvram().unwrap();
+        assert!(v.own);
+        assert_eq!(a.node(1), 21);
+        assert_eq!(a.machine_label(1), "ICON workstation 1");
+        assert!(a.settings.nvram.contains_key(&1), "kept in the settings");
+
+        // A loader toggles in and out of the boot order.
+        let had = v.rows.iter().find(|r| r.name == "loaders").unwrap().has_loader("floppy");
+        a.apply(AppAction::NvramToggleLoader("floppy".into()));
+        assert_eq!(a.nvram().unwrap().rows.iter().find(|r| r.name == "loaders").unwrap().has_loader("floppy"), !had);
+
+        // A refused change says why and changes nothing.
+        a.apply(AppAction::NvramSet { name: "node".into(), value: "banana".into() });
+        let v = a.nvram().unwrap();
+        assert!(v.warn && v.note.starts_with("Not changed"), "{}", v.note);
+        assert_eq!(a.node(1), 21);
+
+        a.apply(AppAction::NvramReset);
+        assert!(!a.nvram().unwrap().own);
+        assert_eq!(a.node(1), 16);
+    }
+
+    #[test]
+    fn typing_is_split_into_lines() {
+        let mut a = app();
+        let fx = a.apply(AppAction::TypeLines("ls\n".into()));
+        assert!(matches!(fx.as_slice(), [Effect::Toast(_)]), "needs a running machine: {fx:?}");
+        let Some(rom) = std::fs::read("../../web/rom/icon1_rom_rel2.11_combined.bin").ok() else { return };
+        a.net.set_rom(LEXICON, &rom).unwrap();
+        a.roms = [Some((rom.clone(), "test".into())), Some((rom, "test".into()))];
+        a.apply(AppAction::Power(0));
+        a.apply(AppAction::TypeLines("ls\n\n  \ndate\n".into()));
+        assert_eq!(a.typing.job.as_ref().unwrap().pieces, ["ls\r", "date\r"]);
+        a.apply(AppAction::Paste("one\ntwo".into()));
+        assert_eq!(a.typing.job.as_ref().unwrap().pieces, ["one\r", "two"]);
+        a.apply(AppAction::StopTyping);
+        assert!(a.typing.job.is_none());
+        // Full screen works now the machine is on, and power-off leaves it.
+        a.apply(AppAction::SetFullScreen(true));
+        assert!(a.full_screen());
+        a.apply(AppAction::Power(0));
+        assert!(!a.full_screen());
+    }
+
+    #[test]
+    fn full_screen_needs_a_running_machine() {
+        let mut a = app();
+        a.apply(AppAction::SetFullScreen(true));
+        assert!(!a.full_screen());
+        assert!(a.enabled(&AppAction::SetFullScreen(false)).is_yes());
+    }
+
+    #[test]
+    fn files_images_copy_tree_and_editor_formats() {
+        let dir = std::env::temp_dir().join(format!("icon-gui-more-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mut a, _) = AppController::with_settings_file(dir.join("settings.json"));
+        a.apply(AppAction::Answer(Answer::Picked { purpose: PICK_HD_NEW_64, paths: vec![dir.join("hd.img")] }));
+        a.apply(AppAction::OpenFiles);
+        // The root bitmap can't be deleted.
+        a.apply(AppAction::FilesSelect(Some("bitmap".into())));
+        if a.files().unwrap().selected_row().is_some() {
+            assert!(!a.enabled(&AppAction::FilesDelete).is_yes());
+        }
+
+        // Make a folder with a text file in it.
+        a.apply(AppAction::Answer(Answer::Text { purpose: app_files::ASK_FOLDER, text: Some("docs".into()) }));
+        a.apply(AppAction::FilesOpen("docs".into()));
+        std::fs::write(dir.join("a.txt"), "one\ntwo\n").unwrap();
+        a.apply(AppAction::Answer(Answer::Picked { purpose: app_files::PICK_IMPORT, paths: vec![dir.join("a.txt")] }));
+
+        // The tree shows the open folder under the root.
+        let tree = &a.files().unwrap().tree;
+        assert_eq!(tree[0].path, "/");
+        assert!(tree.iter().any(|t| t.path == "/docs" && t.current && t.depth == 1));
+        a.apply(AppAction::FilesGo("/".into()));
+        assert_eq!(a.files().unwrap().path, "/");
+        a.apply(AppAction::FilesToggleFolder("/".into()));
+
+        // Open a diskette image beside it, and copy the folder onto it.
+        std::fs::write(dir.join("fd.img"), disks::blank_floppy_640k()).unwrap();
+        a.apply(AppAction::Answer(Answer::Picked { purpose: app_files::PICK_IMAGE, paths: vec![dir.join("fd.img")] }));
+        let v = a.files().unwrap();
+        assert!(v.image && v.sources.iter().any(|s| s.starts_with("fd.img")), "{:?}", v.sources);
+        let fd = v.source;
+        a.apply(AppAction::FilesSource(0));
+        a.apply(AppAction::FilesSelect(Some("docs".into())));
+        a.apply(AppAction::FilesCopyStart);
+        a.apply(AppAction::CopyDest(fd));
+        assert!(a.files().unwrap().copy.as_ref().unwrap().dirs.contains(&"/".to_string()));
+        let fx = a.apply(AppAction::CopyGo);
+        assert!(matches!(fx.as_slice(), [Effect::Toast(_)]), "{fx:?}");
+        assert!(a.files().unwrap().copy.is_none());
+        // On the image file itself.
+        let fd_bytes = std::fs::read(dir.join("fd.img")).unwrap();
+        let mut img = fd_bytes.clone();
+        let mut vol = icon_core::files::open(&mut img, 0).unwrap();
+        assert!(vol.list("/docs").unwrap().iter().any(|e| e.name == "a.txt"));
+
+        // The editor saves with the line ends chosen.
+        a.apply(AppAction::FilesSource(fd));
+        a.apply(AppAction::FilesOpen("docs".into()));
+        a.apply(AppAction::FilesSelect(Some("a.txt".into())));
+        a.apply(AppAction::FilesEdit);
+        assert_eq!(a.editor().unwrap().newline, 0);
+        a.apply(AppAction::EditorSetNewline(1));
+        a.apply(AppAction::EditorSave("one\ntwo\n".into()));
+        let mut img = std::fs::read(dir.join("fd.img")).unwrap();
+        assert_eq!(icon_core::files::read_file(&mut img, 0, "/docs/a.txt", false).unwrap(), b"one\ntwo\n");
+        // Unsaved changes are asked about.
+        let fx = a.apply(AppAction::EditorRequestClose { dirty: true });
+        assert!(matches!(fx.as_slice(), [Effect::Confirm(_)]));
+        a.apply(AppAction::Answer(Answer::Confirmed { purpose: app_files::CONFIRM_DISCARD, yes: true }));
+        assert!(a.editor().is_none());
+
+        a.apply(AppAction::FilesCloseImage);
+        assert!(!a.files().unwrap().sources.iter().any(|s| s.starts_with("fd.img")));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn rom_per_machine_kind() {
+        let dir = std::env::temp_dir().join(format!("icon-gui-rom-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mut a, _) = AppController::with_settings_file(dir.join("settings.json"));
+        let rom_a = dir.join("a.bin");
+        let rom_b = dir.join("b.bin");
+        std::fs::write(&rom_a, vec![0xAAu8; 0x8000]).unwrap();
+        std::fs::write(&rom_b, vec![0xBBu8; 0x8000]).unwrap();
+        a.apply(AppAction::Answer(Answer::Picked { purpose: PICK_ROM, paths: vec![rom_a.clone()] }));
+        assert_eq!(a.rom_label(), "a.bin");
+        assert!(!a.enabled(&AppAction::UseSameRom).is_yes());
+        a.apply(AppAction::Answer(Answer::Picked { purpose: PICK_ROM_WS, paths: vec![rom_b] }));
+        assert_eq!(a.rom_label(), "fileserver a.bin · workstations b.bin");
+        assert!(a.enabled(&AppAction::UseSameRom).is_yes());
+        // Not a ROM: refused, and the old one stays.
+        std::fs::write(dir.join("bad.bin"), b"short").unwrap();
+        a.apply(AppAction::Answer(Answer::Picked { purpose: PICK_ROM_FS, paths: vec![dir.join("bad.bin")] }));
+        assert_eq!(a.rom_label(), "fileserver a.bin · workstations b.bin");
+        a.apply(AppAction::UseSameRom);
+        assert_eq!(a.rom_label(), "a.bin");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn window_view_models() {
+        let mut a = app();
+        let tb = a.toolbar();
+        assert_eq!(tb.leading[0].id, crate::controller::ids::cmd::POWER);
+        assert!(tb.leading.iter().any(|t| t.id == crate::controller::ids::toolbar::KEYS && t.menu.len() > 4));
+        let m = a.machines();
+        assert_eq!(m.len(), 2);
+        assert_eq!(m[1].subtitle, "node 16");
+        let s = a.summary();
+        assert_eq!(s.title, "LEXICON fileserver");
+        assert!(s.rows.iter().any(|r| r.label == "Hard disk"));
+        a.apply(AppAction::Select(1));
+        assert!(!a.summary().rows.iter().any(|r| r.label == "Hard disk"));
+        let bar = a.status_bar();
+        assert!(bar.state.starts_with("Off"));
+        assert!(bar.lights.iter().all(|l| !l.enabled), "greyed out while off");
+        // Every light that does something maps to an action.
+        assert_eq!(a.action_for(crate::controller::ids::light::PRINTER), Some(AppAction::OpenPrinter));
+        assert_eq!(a.action_for(crate::controller::ids::light::DISKETTE), Some(AppAction::InsertFloppy));
+    }
+
+    #[test]
+    fn properties_and_menus() {
+        let mut a = app();
+        assert_eq!(a.action_for(crate::controller::ids::cmd::PROPERTIES), Some(AppAction::OpenProperties(0)));
+        let fx = a.apply(AppAction::OpenProperties(0));
+        assert!(fx.is_empty(), "{fx:?}");
+        let p = a.properties().expect("open");
+        let ids: Vec<&str> = p.sections.iter().map(|s| s.id).collect();
+        assert_eq!(ids, ["general", "rom", "storage", "printer"]);
+        a.apply(AppAction::PropertiesSection(2));
+        assert_eq!(a.properties().unwrap().selected, 2);
+        // NVRAM is its own window, beside Properties.
+        a.apply(AppAction::OpenNvram(0));
+        let a2 = a.value_action("nvram.field.node", ControlValue::Text("7".into())).unwrap();
+        a.apply(a2);
+        assert_eq!(a.node(0), 7);
+        assert!(a.properties().is_some());
+        // Workstations have no storage or printer pages.
+        a.apply(AppAction::OpenProperties(1));
+        assert!(!a.properties().unwrap().sections.iter().any(|s| s.id == "storage"));
+        a.apply(AppAction::CloseProperties);
+        assert!(a.properties().is_none());
+        // Menus.
+        let m = a.machine_menu(0);
+        assert_eq!(m.sections[0][0].label, "Power On");
+        assert!(!m.sections[0][1].enabled.is_yes(), "capture needs a running machine");
+        let last = m.sections.last().unwrap();
+        assert_eq!(a.action_for(&last[0].id), Some(AppAction::OpenNvram(0)));
+        assert_eq!(a.action_for(&last[1].id), Some(AppAction::OpenProperties(0)));
+        assert_eq!(a.action_for(&on_machine(1, crate::controller::ids::cmd::CAPTURE)), Some(AppAction::ForMachine(1, "cmd.capture".into())));
+        assert_eq!(a.screen_menu().submenus[0].1.len(), crate::controller::keys::STRIP.len());
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("icon-gui-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn old_settings_json_becomes_the_first_network() {
+        let dir = temp_dir("migrate");
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"rom": null, "ram_kb": 1024, "workstations": 3, "sound": false, "hard_disk": "/disks/hd.img", "floppy": null, "nvram": {"2": "aabb"}, "printer_online": false}"#,
+        )
+        .unwrap();
+        let (a, fx) = AppController::with_settings_file(dir.join("x"));
+        assert!(fx.iter().any(|e| matches!(e, Effect::Toast(t) if t.starts_with("Read the settings of an earlier version"))), "{fx:?}");
+        assert_eq!(a.network_name(), "Default network");
+        assert_eq!(a.slots(), 4);
+        assert_eq!(a.ram_kb(), 1024);
+        assert!(!a.sound(), "an app preference, moved to gui.json");
+        assert_eq!(a.settings.hard_disk.as_deref(), Some(std::path::Path::new("/disks/hd.img")));
+        assert!(dir.join("settings.json").exists(), "the old file is left alone");
+        let text = std::fs::read_to_string(dir.join("networks/default-network.toml")).unwrap();
+        assert!(text.contains("[[workstation]]") && !text.contains("sound"), "{text}");
+    }
+
+    #[test]
+    fn a_newer_network_file_keeps_its_settings_when_the_app_saves_it() {
+        let dir = temp_dir("newer");
+        std::fs::create_dir_all(dir.join("networks")).unwrap();
+        std::fs::write(
+            dir.join("networks/lab.toml"),
+            "format = 9\nfuture_flag = true\n[network]\nname = \"Lab\"\nram_kb = 512\nbridge = \"en0\"\n[fileserver]\nkind = \"lexicon\"\ntape = \"/t.tap\"\n[[workstation]]\nkind = \"icon\"\nglow = 2\n",
+        )
+        .unwrap();
+        let (mut a, fx) = AppController::with_settings_file(dir.join("x"));
+        assert!(fx.iter().any(|e| matches!(e, Effect::Toast(t) if t.contains("newer version"))), "{fx:?}");
+        assert_eq!(a.network_name(), "Lab");
+        a.apply(AppAction::SetRamKb(1024));
+        let back = icon_core::config::NetworkConfig::load(&dir.join("networks/lab.toml")).unwrap().unwrap().config;
+        assert_eq!(back.network.ram_kb, 1024);
+        assert_eq!(back.format, 9);
+        assert_eq!(back.unknown_keys(), ["future_flag", "network.bridge", "fileserver.tape", "workstation[1].glow"]);
+    }
+
+    #[test]
+    fn networks_wizard_switch_rename_delete() {
+        let dir = temp_dir("networks");
+        let (mut a, _) = AppController::with_settings_file(dir.join("x"));
+        assert_eq!(a.networks().len(), 1);
+        let first = a.network_id.clone();
+
+        a.apply(AppAction::OpenNewNetwork);
+        let v = a.new_network().unwrap();
+        assert!(v.fields.iter().any(|f| f.id == ids::newnet::WORKSTATIONS));
+        // Three workstations, no disk, named.
+        let set = a.value_action(ids::newnet::WORKSTATIONS, ControlValue::Index(2)).unwrap();
+        a.apply(set);
+        let set = a.value_action(ids::newnet::DISK, ControlValue::Index(3)).unwrap();
+        a.apply(set);
+        let set = a.value_action(ids::newnet::NAME, ControlValue::Text("Lab 3".into())).unwrap();
+        a.apply(set);
+        assert!(a.enabled(&AppAction::CreateNetwork).is_yes());
+        a.apply(AppAction::CreateNetwork);
+        assert_eq!(a.network_name(), "Lab 3");
+        assert_eq!(a.slots(), 4);
+        assert_eq!(a.networks().len(), 2);
+        assert!(a.new_network().is_none());
+
+        // An existing disk must be chosen before Create.
+        a.apply(AppAction::OpenNewNetwork);
+        let set = a.value_action(ids::newnet::DISK, ControlValue::Index(2)).unwrap();
+        a.apply(set);
+        assert!(!a.enabled(&AppAction::CreateNetwork).is_yes());
+        a.apply(AppAction::CloseNewNetwork);
+
+        // The sidebar: both networks, each with its own machines; one folds away.
+        use super::app_networks::LibraryItem;
+        let lib = a.library();
+        let heads: Vec<&str> = lib.iter().filter_map(|i| if let LibraryItem::Network { row, .. } = i { Some(row.name.as_str()) } else { None }).collect();
+        assert_eq!(heads, ["Default network", "Lab 3"]);
+        assert_eq!(lib.iter().filter(|i| matches!(i, LibraryItem::Machine { .. })).count(), 2 + 4, "each network's fileserver and workstations");
+        let lab = a.network_id.clone();
+        a.apply(AppAction::ToggleNetwork(first.clone()));
+        assert_eq!(a.library().iter().filter(|i| matches!(i, LibraryItem::Machine { .. })).count(), 4);
+        a.apply(AppAction::ToggleNetwork(first.clone()));
+        // A machine of the other network: opens it, selects the machine.
+        a.apply(AppAction::OpenNetworkMachine(first.clone(), 1));
+        assert_eq!(a.network_id, first);
+        assert_eq!(a.selected(), 1);
+        a.apply(AppAction::OpenNetwork(lab.clone()));
+
+        // Back to the first, rename the other, delete it.
+        a.apply(AppAction::OpenNetwork(first.clone()));
+        assert_eq!(a.network_id, first);
+        assert_eq!(a.slots(), 2);
+        a.apply(AppAction::RenameNetwork(lab.clone()));
+        a.apply(AppAction::Answer(Answer::Text { purpose: "network-rename", text: Some("Lab Three".into()) }));
+        assert!(a.networks().iter().any(|n| n.name == "Lab Three"));
+        assert!(!a.enabled(&AppAction::DeleteNetwork(first.clone())).is_yes());
+        a.apply(AppAction::DeleteNetwork(lab));
+        a.apply(AppAction::Answer(Answer::Confirmed { purpose: "network-delete", yes: true }));
+        assert_eq!(a.networks().len(), 1);
+    }
+
+    #[test]
+    fn a_solo_network_is_one_machine_on_its_own() {
+        let dir = temp_dir("solo");
+        let (mut a, _) = AppController::with_settings_file(dir.join("x"));
+        a.apply(AppAction::OpenNewNetwork);
+        let set = a.value_action(ids::newnet::KIND, ControlValue::Index(1)).unwrap();
+        a.apply(set);
+        assert!(!a.new_network().unwrap().fields.iter().any(|f| f.id == ids::newnet::WORKSTATIONS), "no workstations to ask about");
+        let set = a.value_action(ids::newnet::DISK, ControlValue::Index(2)).unwrap();
+        a.apply(set);
+        let disk = std::env::var_os("ICON_TEST_DISK").map(PathBuf::from);
+        let copy = dir.join("solo.img");
+        let fx = if let Some(d) = &disk {
+            std::fs::copy(d, &copy).unwrap();
+            a.apply(AppAction::Answer(Answer::Picked { purpose: "newnet-existing-disk", paths: vec![copy.clone()] }));
+            a.apply(AppAction::CreateNetwork)
+        } else {
+            let set = a.value_action(ids::newnet::DISK, ControlValue::Index(3)).unwrap();
+            a.apply(set);
+            a.apply(AppAction::CreateNetwork)
+        };
+        assert_eq!(a.slots(), 1);
+        assert_eq!(a.machine_label(0), "Solo ICON");
+        assert!(!a.enabled(&AppAction::AddWorkstation).is_yes());
+        let text = std::fs::read_to_string(dir.join(format!("networks/{}.toml", a.network_id))).unwrap();
+        assert!(text.contains("solo = true") && !text.contains("[[workstation]]"), "{text}");
+        if disk.is_some() {
+            // The wizard set the disk up: the kernel patched, the original kept.
+            assert!(fx.iter().any(|e| matches!(e, Effect::Alert { title, .. } if title.contains("solo use"))), "{fx:?}");
+            let mut img = icon_core::devices::wd1002::Disk::hard_auto(std::fs::read(&copy).unwrap()).data;
+            let off = icon_core::files::select(&img, 0).unwrap();
+            assert!(icon_core::solo::is_patched(&icon_core::files::read_file(&mut img, off, "/boot/hd_boot", false).unwrap()));
+            assert!(icon_core::files::read_file(&mut img, off, "/boot/hd_boot.orig", false).is_ok());
+        }
+    }
+
+    #[test]
+    fn the_first_capture_explains_how_to_get_out() {
+        let mut a = app();
+        let Some(rom) = std::fs::read("../../web/rom/icon1_rom_rel2.11_combined.bin").ok() else { return };
+        a.net.set_rom(LEXICON, &rom).unwrap();
+        a.roms = [Some((rom.clone(), "test".into())), Some((rom, "test".into()))];
+        a.apply(AppAction::Power(0));
+        let fx = a.apply(AppAction::Capture);
+        assert!(matches!(fx.as_slice(), [Effect::Confirm(_)]), "{fx:?}");
+        assert!(a.captured().is_none() && a.capture_hint().is_none());
+        let fx = a.apply(AppAction::Answer(Answer::Confirmed { purpose: CONFIRM_CAPTURE, yes: true }));
+        assert!(fx.contains(&Effect::CaptureMouse(true)), "{fx:?}");
+        assert!(a.capture_hint().unwrap().1.contains("exits"));
+        assert!(a.status_bar().exit_keys.starts_with("Exclusive mode"));
+        // Holding only a modifier sends no repeat ticks (they would repeat the last letter).
+        a.apply(AppAction::KeyDown(Key::ShiftLeft));
+        a.net.run_frame();
+        let before = a.net.keys_pending(0);
+        a.last_repeat = Instant::now() - REPEAT_EVERY;
+        a.tick();
+        assert_eq!(a.net.keys_pending(0), before, "no tick for SHIFT alone");
+        a.apply(AppAction::KeyUp(Key::ShiftLeft));
+        // Next time it captures straight away.
+        a.apply(AppAction::Release);
+        let fx = a.apply(AppAction::Capture);
+        assert!(fx.contains(&Effect::CaptureMouse(true)));
+    }
+
+    #[test]
     fn power_without_rom_asks_for_one() {
         let mut a = app();
-        a.rom = None;
+        a.roms = [None, None];
         let fx = a.apply(AppAction::Power(0));
         assert!(matches!(fx.as_slice(), [Effect::Alert { .. }]));
         assert!(!a.is_on(0));
+    }
+}
+
+#[cfg(test)]
+mod nvram_groups {
+    #[test]
+    fn every_field_is_in_one_group() {
+        use crate::controller::nvram::{FIELDS, GROUPS};
+        for f in FIELDS {
+            assert_eq!(GROUPS.iter().filter(|(_, names)| names.contains(&f.name)).count(), 1, "{}", f.name);
+        }
     }
 }

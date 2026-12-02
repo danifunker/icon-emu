@@ -13,11 +13,16 @@ pub fn ns(s: &str) -> Retained<NSString> {
 /// A control's widget id (its identifier).
 pub fn id_of(sender: &AnyObject) -> Option<String> {
     let view: &NSObject = unsafe { &*(sender as *const AnyObject as *const NSObject) };
-    if !view.respondsToSelector(sel!(identifier)) {
-        return None;
+    if view.respondsToSelector(sel!(identifier)) {
+        let id: Option<Retained<NSString>> = unsafe { msg_send![sender, identifier] };
+        return id.map(|s| s.to_string());
     }
-    let id: Option<Retained<NSString>> = unsafe { msg_send![sender, identifier] };
-    id.map(|s| s.to_string())
+    // A toolbar item.
+    if view.respondsToSelector(sel!(itemIdentifier)) {
+        let id: Retained<NSString> = unsafe { msg_send![sender, itemIdentifier] };
+        return Some(id.to_string());
+    }
+    None
 }
 
 define_class!(
@@ -46,10 +51,53 @@ define_class!(
             }
         }
 
+        /// The Printer window's tray pop-up.
+        #[unsafe(method(printoutChosen:))]
+        fn printout_chosen(&self, sender: Option<&AnyObject>) {
+            if let Some(list) = sender.and_then(|s| s.downcast_ref::<objc2_app_kit::NSPopUpButton>()) {
+                crate::printer_window::chosen(list);
+            }
+        }
+
+        /// A value-carrying control changed: a pop-up's choice, a checkbox's
+        /// state or a text field's text, by its widget id.
+        #[unsafe(method(value:))]
+        fn value(&self, sender: Option<&AnyObject>) {
+            let Some(sender) = sender else { return };
+            let Some(id) = id_of(sender) else { return };
+            let v = if let Some(p) = sender.downcast_ref::<objc2_app_kit::NSPopUpButton>() {
+                icon_gui_core::controller::ControlValue::Index(p.indexOfSelectedItem().max(0) as usize)
+            } else if let Some(b) = sender.downcast_ref::<objc2_app_kit::NSButton>() {
+                icon_gui_core::controller::ControlValue::Bool(b.state() == objc2_app_kit::NSControlStateValueOn)
+            } else if let Some(t) = sender.downcast_ref::<objc2_app_kit::NSTextField>() {
+                icon_gui_core::controller::ControlValue::Text(t.stringValue().to_string())
+            } else {
+                return;
+            };
+            crate::app::value(&id, v);
+        }
+
+        /// The Type Text window's Type button.
+        #[unsafe(method(typeGo:))]
+        fn type_go(&self, _sender: Option<&AnyObject>) {
+            crate::app::type_go();
+        }
+
+        /// The editor's Underline button.
+        #[unsafe(method(underline:))]
+        fn underline(&self, _sender: Option<&AnyObject>) {
+            crate::app::editor_underline();
+        }
+
         /// The frame timer.
         #[unsafe(method(frame:))]
         fn frame(&self, _sender: Option<&AnyObject>) {
             crate::app::tick();
+        }
+
+        #[unsafe(method(validateToolbarItem:))]
+        fn validate_toolbar_item(&self, item: &objc2_app_kit::NSToolbarItem) -> bool {
+            crate::app::state_of(&item.itemIdentifier().to_string()).0
         }
 
         #[unsafe(method(validateMenuItem:))]
@@ -66,6 +114,28 @@ define_class!(
     }
 );
 
+define_class!(
+    /// A container whose y axis grows down, so a scroll view's short page
+    /// sits at the top (as IRIS's FlippedView).
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "ICONFlippedView"]
+    pub struct FlippedView;
+
+    impl FlippedView {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+    }
+);
+
+impl FlippedView {
+    pub fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        unsafe { msg_send![Self::alloc(mtm), init] }
+    }
+}
+
 impl Target {
     pub fn new(mtm: MainThreadMarker) -> Retained<Self> {
         unsafe { msg_send![Self::alloc(mtm), init] }
@@ -79,6 +149,44 @@ pub fn label(mtm: MainThreadMarker, text: &str, size: f64) -> Retained<NSTextFie
 }
 
 /// A push button reporting to `target` with `action`, identified by `id`.
+/// A pop-up button reporting `value:` to `target`, identified by `id`.
+pub fn popup(mtm: MainThreadMarker, id: &str, items: &[(String, bool)], target: &Target) -> Retained<objc2_app_kit::NSPopUpButton> {
+    let p = objc2_app_kit::NSPopUpButton::initWithFrame_pullsDown(mtm.alloc(), objc2_foundation::NSRect::ZERO, false);
+    p.setIdentifier(Some(&ns(id)));
+    for (title, _) in items {
+        p.addItemWithTitle(&ns(title));
+    }
+    if let Some(i) = items.iter().position(|(_, on)| *on) {
+        p.selectItemAtIndex(i as isize);
+    }
+    unsafe {
+        p.setTarget(Some(target));
+        p.setAction(Some(sel!(value:)));
+    }
+    p
+}
+
+/// A checkbox reporting `action` to `target`, identified by `id`.
+pub fn checkbox(mtm: MainThreadMarker, title: &str, id: &str, on: bool, target: &Target, action: objc2::runtime::Sel) -> Retained<NSButton> {
+    let b = unsafe { NSButton::checkboxWithTitle_target_action(&ns(title), Some(target), Some(action), mtm) };
+    b.setIdentifier(Some(&ns(id)));
+    b.setState(if on { objc2_app_kit::NSControlStateValueOn } else { objc2_app_kit::NSControlStateValueOff });
+    b
+}
+
+/// An editable text field reporting `value:` (on Return or leaving it).
+pub fn field(mtm: MainThreadMarker, id: &str, text: &str, width: f64, target: &Target) -> Retained<NSTextField> {
+    let f = NSTextField::textFieldWithString(&ns(text), mtm);
+    f.setIdentifier(Some(&ns(id)));
+    unsafe {
+        f.setTarget(Some(target));
+        f.setAction(Some(sel!(value:)));
+    }
+    manual(&f);
+    f.widthAnchor().constraintEqualToConstant(width).setActive(true);
+    f
+}
+
 pub fn button(mtm: MainThreadMarker, title: &str, id: &str, target: &Target, action: objc2::runtime::Sel) -> Retained<NSButton> {
     let b = unsafe { NSButton::buttonWithTitle_target_action(&ns(title), Some(target), Some(action), mtm) };
     b.setIdentifier(Some(&ns(id)));
