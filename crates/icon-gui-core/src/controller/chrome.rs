@@ -377,10 +377,16 @@ pub fn window_for_screen(want_h: f64, chrome_w: f64, chrome_h: f64, space_w: f64
 
 /// After the user resized the window: the size that makes its screen area
 /// 4:3 again, following the edge they moved (`by_width`: the width leads).
+/// The edge that was moved keeps its length (the window may be at its
+/// narrowest), and the other is rounded to the nearest pixel; only when that
+/// would not fit the space does it shrink to fit.
 pub fn snap_to_4_3(win_w: f64, win_h: f64, chrome_w: f64, chrome_h: f64, by_width: bool, space_w: f64, space_h: f64) -> (f64, f64) {
     let (pw, ph) = (win_w - chrome_w, win_h - chrome_h);
-    let want_h = if by_width { pw * 3.0 / 4.0 } else { ph };
-    window_for_screen(want_h, chrome_w, chrome_h, space_w, space_h)
+    let (pw, ph) = if by_width { (pw, (pw * 3.0 / 4.0).round()) } else { ((ph * 4.0 / 3.0).round(), ph) };
+    if pw + chrome_w <= space_w && ph + chrome_h <= space_h && ph >= 240.0 {
+        return (pw + chrome_w, ph + chrome_h);
+    }
+    window_for_screen(ph, chrome_w, chrome_h, space_w, space_h)
 }
 
 #[cfg(test)]
@@ -442,9 +448,13 @@ mod tests {
         let (w, h) = snap_to_4_3(1060.0, 700.0, 260.0, 100.0, true, 1920.0, 1080.0);
         assert_eq!((w, h), (1060.0, 700.0));
         let (w, h) = snap_to_4_3(1300.0, 700.0, 260.0, 100.0, true, 1920.0, 1080.0);
-        assert_eq!((w - 260.0) * 3.0, (h - 100.0) * 4.0);
-        assert!((1296.0..=1300.0).contains(&w), "{w}");
+        assert_eq!((w, h), (1300.0, 880.0));
         let (w, h) = snap_to_4_3(900.0, 901.0, 260.0, 100.0, false, 1920.0, 1080.0);
         assert_eq!((w, h), (260.0 + 1068.0, 901.0));
+        // At its narrowest the width stays, and the height is to the pixel.
+        assert_eq!(snap_to_4_3(470.0, 428.0, 0.0, 77.0, true, 1920.0, 1080.0), (470.0, 77.0 + 353.0));
+        // Too tall for the space: it shrinks to fit, still 4:3.
+        let (w, h) = snap_to_4_3(1900.0, 700.0, 260.0, 100.0, true, 1920.0, 1080.0);
+        assert!(h <= 1080.0 && ((w - 260.0) * 3.0 - (h - 100.0) * 4.0).abs() < 4.0, "{w}x{h}");
     }
 }
