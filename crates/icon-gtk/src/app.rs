@@ -21,6 +21,7 @@ use icon_gui_core::controller::app::{AppAction, AppController, SCREEN_H, SCREEN_
 use icon_gui_core::controller::chrome::app_menu;
 use icon_gui_core::controller::ids::{self, cmd};
 use icon_gui_core::controller::keys::{Key, ModifierGate, STRIP};
+use icon_gui_core::controller::pacer::FramePacer;
 use icon_gui_core::controller::script::{self, Step};
 use icon_gui_core::controller::{Answer, ControlValue, Controller, Effect};
 
@@ -52,13 +53,11 @@ thread_local! {
     /// The shell has been built (a second launch only presents the window).
     static STARTED: Cell<bool> = const { Cell::new(false) };
     /// When the next frame is due.
-    static NEXT_FRAME: Cell<Option<Instant>> = const { Cell::new(None) };
+    static PACER: RefCell<FramePacer> = RefCell::new(FramePacer::new());
     /// Test hook: the steps of `ICON_GTK_SCRIPT` (`controller::script`).
     static SCRIPT: RefCell<script::Runner> = RefCell::default();
 }
 
-/// One frame: the ICON's 60 Hz.
-const FRAME: Duration = Duration::from_micros(16_667);
 
 /// Run `f` with the shell borrowed; `None` when it is busy or not built yet.
 pub fn with<R>(f: impl FnOnce(&mut Shell) -> R) -> Option<R> {
@@ -556,19 +555,15 @@ fn frame_timer() {
     });
 }
 
-/// The frame timer fired: run the frames that are due (catching up a few
-/// after a stall, never a burst), then draw once.
+/// The frame timer fired: run the frames that are due, so the machines keep
+/// real time however seldom the timer gets to fire
+/// (`icon_gui_core::controller::pacer`), then draw once.
 fn on_timer() {
     let now = Instant::now();
-    let next = NEXT_FRAME.with(|n| n.get()).unwrap_or(now);
-    if now < next {
+    let frames = PACER.with(|p| p.borrow_mut().due(now));
+    if frames == 0 {
         return;
     }
-    let behind = ((now - next).as_micros() / FRAME.as_micros()) as u32;
-    let frames = (behind + 1).min(3);
-    // Too far behind (a stall, the machine asleep): start counting afresh.
-    let next = if behind > 6 { now + FRAME } else { next + FRAME * frames };
-    NEXT_FRAME.with(|n| n.set(Some(next)));
     for _ in 0..frames {
         tick();
     }
@@ -648,7 +643,7 @@ fn script_step() {
                 if let Err(e) = std::fs::write(&path, script::ppm(&rgba, SCREEN_W, SCREEN_H)) {
                     eprintln!("script: {}: {e}", path.display());
                 }
-                eprintln!("script: {}", s.app.status_line());
+                eprintln!("script: {} · {} frames", s.app.status_line(), s.frames);
             });
         }
         Step::Shot { window, path } => {

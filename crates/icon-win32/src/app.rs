@@ -25,6 +25,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use icon_gui_core::controller::app::{AppAction, AppController, SCREEN_H, SCREEN_W};
 use icon_gui_core::controller::ids::{self, cmd};
 use icon_gui_core::controller::keys::STRIP;
+use icon_gui_core::controller::pacer::FramePacer;
 use icon_gui_core::controller::script::{self, Step};
 use icon_gui_core::controller::{Answer, ControlValue, Controller, Effect};
 
@@ -55,14 +56,12 @@ thread_local! {
     static MODAL: Cell<u32> = const { Cell::new(0) };
     static MAIN: Cell<Option<HWND>> = const { Cell::new(None) };
     /// When the next frame is due.
-    static NEXT_FRAME: Cell<Option<Instant>> = const { Cell::new(None) };
+    static PACER: RefCell<FramePacer> = RefCell::new(FramePacer::new());
     /// Test hook: the steps of `ICON_WIN32_SCRIPT` (`controller::script`).
     static SCRIPT: RefCell<script::Runner> = RefCell::default();
     static EXIT_CODE: Cell<i32> = const { Cell::new(0) };
 }
 
-/// One frame: the ICON's 60 Hz.
-const FRAME: Duration = Duration::from_micros(16_667);
 /// The frame timer's id and period (it fires more often than frames are
 /// due, and each firing runs the frames that are).
 pub const TIMER_FRAME: usize = 1;
@@ -397,19 +396,14 @@ pub fn settings_changed() {
 
 // ---- The frame timer -------------------------------------------------------------
 
-/// The frame timer fired: run the frames that are due (catching up a few
-/// after a stall, never a burst), then draw once.
+/// The frame timer fired: run the frames that are due, so the machines keep
+/// real time however seldom the timer gets to fire
+/// (`icon_gui_core::controller::pacer`), then draw once.
 pub fn on_timer() {
-    let now = Instant::now();
-    let next = NEXT_FRAME.with(|n| n.get()).unwrap_or(now);
-    if now < next {
+    let frames = PACER.with(|p| p.borrow_mut().due(Instant::now()));
+    if frames == 0 {
         return;
     }
-    let behind = ((now - next).as_micros() / FRAME.as_micros()) as u32;
-    let frames = (behind + 1).min(3);
-    // Too far behind (a stall, the machine asleep): start counting afresh.
-    let next = if behind > 6 { now + FRAME } else { next + FRAME * frames };
-    NEXT_FRAME.with(|n| n.set(Some(next)));
     for _ in 0..frames {
         tick();
     }
@@ -471,7 +465,7 @@ fn script_step() {
                 if let Err(e) = std::fs::write(&path, script::ppm(&rgba, SCREEN_W, SCREEN_H)) {
                     eprintln!("script: {}: {e}", path.display());
                 }
-                eprintln!("script: {}", s.app.status_line());
+                eprintln!("script: {} · {} frames", s.app.status_line(), s.frames);
             });
         }
         Step::Shot { window, path } => {
