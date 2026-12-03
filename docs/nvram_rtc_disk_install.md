@@ -371,10 +371,11 @@ per partition n: dcheck #n -p -v b=list; bbt 1 +u p=n <list; mount disk #n d=#n 
 
 * **`/config/boot_config`** (CONFIRMED): text, 0x1E line ends. Each line is `<type>` + spaces or tab + `<path>`. bootsnd reads it (`c=` overrides it) and reports "Boot file type out of range".
 * **Netboot reply (NET-1)** (CONFIRMED in bootsnd `0x44E`–`0x4A3`, `0x55D`–`0x631`):
-  * bootsnd builds `FF×6, 'b', 'b', type, u16 block#, u16 flag, u16 load_seg, u16 load_off, u16 count, u16 arg0, u16 arg1, u16 IP, u16 CS, u16 0, data`.
+  * bootsnd builds `FF×6, 'b', 'b', type, u16 block#, u16 flag, u16 load_seg, u16 load_off, u16 count, u16 entry IP, u16 entry CS, u16 BX, u16 ES, u16 0, data`.
   * It sends this to the network administrator with int 70h Send, msg code 2, broadcast.
-  * The ROM sees it **shifted by one byte** (its "+7 'b' … +9 selector"), so the network layer prepends one byte.
-  * Per-type tables at data 0x35D (count), 0x3DD (arg0), 0x41D (arg1), 0x45D (IP), 0x49D (CS).
+  * The ROM reads these bytes at the same offsets ('b' at data +6, type at +8, block# at +9, data at +29; ROM file `0583`–`0630`), so **the network layer adds no byte**. An earlier version of these notes said it prepends one; that came from a miscount of the ROM's parser.
+  * The ROM jumps to entry CS:IP with **ES:BX** from the next two words (ROM file `03D4`–`03EE`). bootsnd's names for these four words were wrong in earlier notes: what looked like "arg0/arg1" is the entry point, and "IP/CS" is ES:BX.
+  * Per-type tables at data 0x35D (count), 0x3DD (entry IP), 0x41D (entry CS), 0x45D (BX), 0x49D (ES).
   * The **first packet** loads 16 bytes to **0060:0000**: +4 = `server_nid`, +6 = `server_tid`, +8 = `poller_nid`, from int 70h fn 0Eh indices 0Dh, 0Eh and 11h, the word indices of `struct system_info` in `/lib/task.h`.
 * **`net.config`** (NET-3) (CONFIRMED, attach_net `0x2FD0`–`0x30D4`, configure the same):
   * one line per node, `%u;%u;%s;%s;%s[;name=%s]\n` = node ; cluster node ; class ; kind ; serial [; fileserver name ≤ 16 chars];
@@ -392,7 +393,7 @@ per partition n: dcheck #n -p -v b=list; bbt 1 +u p=n <list; mount disk #n d=#n 
 ## 6. Still unknown
 
 1. **Bits 6, 9, 10 of w0 and bits 0–1 / 4–7 of w13.** Their accessors exist but no examined program gives them a name.
-2. **The kernel's boot parameter block.** es:bx at kernel entry; sysblock +2 = parameter segment, +6 = kernel DS; `[param:0x38]` → sysblock +4A, which `machine_test +f/+b` need ≥ F0h. This must be decoded from HDos_ldr (its exit at `0xBE0` retf) and from the ROM netboot (`arg0`/`arg1`) before HLE boot is possible.
+2. **The kernel's boot parameter block.** es:bx at kernel entry; sysblock +2 = parameter segment, +6 = kernel DS; `[param:0x38]` → sysblock +4A, which `machine_test +f/+b` need ≥ F0h. This must be decoded from HDos_ldr (its exit at `0xBE0` retf) and from the ROM netboot (the ES:BX words of the reply, bootsnd tables 0x45D/0x49D) before HLE boot is possible.
 3. **The exact PB7..6 decoder and the trackball / baud counter chips.** Their 6-bit commands are FC, A4, 84+16, 94, 80+16, 90, D4 (init) and 9C, 98, 88 (read) / 8C (read). The part is unidentified.
 4. **Whether `node_info`'s rejected fn 3A writes matter on ICON** (loader nibble never updated by attach_net).
 5. **The hw_dbase record fields and the meaning of hdformat's +11/+12 geometry bytes.**
