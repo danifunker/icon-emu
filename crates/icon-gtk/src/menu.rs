@@ -89,28 +89,75 @@ pub fn install(app: &adw::Application) {
     shortcuts(true);
 }
 
-/// The primary menu: the application menu's menus as submenus.
-pub fn primary() -> gio::Menu {
-    let menu = gio::Menu::new();
+/// The primary menu (the header bar's menu button): the application menu,
+/// a page for each of its menus, built now from the controller's state, so
+/// a disabled item can say why (as a right-click menu's does).
+pub fn primary() -> gtk::Popover {
+    let popover = gtk::Popover::new();
+    popover.set_widget_name("main.menu.popover");
+    let stack = gtk::Stack::builder().transition_type(gtk::StackTransitionType::SlideLeftRight).hhomogeneous(false).vhomogeneous(false).interpolate_size(true).build();
+    let main = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    main.add_css_class("icon-menu");
+    stack.add_named(&main, Some("main"));
+    let text = focused_text().is_some();
     for m in menu_bar() {
-        let sub = gio::Menu::new();
-        let mut section = gio::Menu::new();
-        for it in m.items {
+        // The menu's own page: a way back, then its items.
+        let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        page.add_css_class("icon-menu");
+        let back_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let chev = crate::glyphs::glyph(Glyph::ChevronRight, 12);
+        chev.add_css_class("icon-flip");
+        back_row.append(&chev);
+        let back_label = gtk::Label::new(Some(m.title));
+        back_label.add_css_class("heading");
+        back_row.append(&back_label);
+        let back = gtk::Button::builder().child(&back_row).build();
+        back.add_css_class("flat");
+        back.set_widget_name("main.menu.back");
+        back.connect_clicked(glib::clone!(
+            #[weak]
+            stack,
+            move |_| stack.set_visible_child_name("main")
+        ));
+        page.append(&back);
+        page.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        for it in &m.items {
             match it {
-                MenuItem::Separator => {
-                    sub.append_section(None, &section);
-                    section = gio::Menu::new();
-                }
-                MenuItem::Command { label, id, .. } => {
-                    let item = gio::MenuItem::new(Some(label), Some(&format!("app.{}", action_name(id))));
-                    section.append_item(&item);
+                MenuItem::Separator => page.append(&gtk::Separator::new(gtk::Orientation::Horizontal)),
+                MenuItem::Command { label, id, shortcut, check } => {
+                    let (enabled, checked) = app::with(|s| (item_state(&s.app, id, text), *check && s.app.checked(id))).unwrap_or((Enabled::Yes, false));
+                    let mut keys = shortcut.map(|k| k.label());
+                    if *id == cmd::FULL_SCREEN {
+                        keys = Some(format!("{} / Alt+Enter", keys.unwrap_or_default()));
+                    }
+                    let e = MenuEntry { id: id.to_string(), label: label.to_string(), enabled, checked };
+                    page.append(&entry_button_with(&popover, &e, keys));
                 }
             }
         }
-        sub.append_section(None, &section);
-        menu.append_submenu(Some(m.title), &sub);
+        let name = m.title;
+        stack.add_named(&page, Some(name));
+        // Its row on the first page.
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let l = gtk::Label::new(Some(m.title));
+        l.set_xalign(0.0);
+        l.set_hexpand(true);
+        row.append(&l);
+        row.append(&crate::glyphs::glyph(Glyph::ChevronRight, 12));
+        let open = gtk::Button::builder().child(&row).build();
+        open.add_css_class("flat");
+        open.set_widget_name(&format!("main.menu.{}", m.title.to_lowercase()));
+        open.connect_clicked(glib::clone!(
+            #[weak]
+            stack,
+            move |_| stack.set_visible_child_name(name)
+        ));
+        main.append(&open);
     }
-    menu
+    popover.set_child(Some(&stack));
+    popover.connect_closed(|_| crate::window::unregister("menu.popover"));
+    popover.connect_show(|p| crate::window::register("menu.popover", p));
+    popover
 }
 
 /// The application's shortcuts on or off (off while the ICON has the keyboard).
@@ -125,17 +172,23 @@ pub fn shortcuts(on: bool) {
 }
 
 /// Each item enabled and checked as the controller says.
+/// Whether an application-menu item can be used now (and why not): the
+/// controller's say, except for the shell's own items.
+fn item_state(ctl: &AppController, id: &str, text: bool) -> Enabled {
+    match id {
+        app_menu::ABOUT | app_menu::QUIT | app_menu::CLOSE_WINDOW | app_menu::SIDEBAR => Enabled::Yes,
+        app_menu::CUT | app_menu::COPY | app_menu::SELECT_ALL => Enabled::when(text, || "No text field has the keyboard".into()),
+        // Paste goes into a text field, or types into a running ICON.
+        cmd::PASTE if text => Enabled::Yes,
+        _ => ctl.state(id).0,
+    }
+}
+
 pub fn refresh(ctl: &AppController) {
     let text = focused_text().is_some();
     ACTIONS.with(|a| {
         for (id, act) in a.borrow().iter() {
-            let enabled = match id.as_str() {
-                app_menu::ABOUT | app_menu::QUIT | app_menu::CLOSE_WINDOW | app_menu::SIDEBAR => true,
-                app_menu::CUT | app_menu::COPY | app_menu::SELECT_ALL => text,
-                // Paste goes into a text field, or types into a running ICON.
-                cmd::PASTE => text || ctl.state(id).0.is_yes(),
-                _ => ctl.state(id).0.is_yes(),
-            };
+            let enabled = item_state(ctl, id, text).is_yes();
             if act.action.is_enabled() != enabled {
                 act.action.set_enabled(enabled);
             }
@@ -181,6 +234,13 @@ pub fn edit_paste() -> bool {
 // ---- Popovers from the controller's menus ------------------------------------------
 
 fn entry_button(popover: &gtk::Popover, e: &MenuEntry) -> gtk::Button {
+    entry_button_with(popover, e, None)
+}
+
+/// An entry: a check mark when checked, the label, and its shortcut. A
+/// disabled entry says why in its tooltip, and in the status bar while the
+/// pointer is over it (as on Windows).
+fn entry_button_with(popover: &gtk::Popover, e: &MenuEntry, shortcut: Option<String>) -> gtk::Button {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let mark = crate::glyphs::glyph(Glyph::Check, 14);
     mark.set_opacity(if e.checked { 1.0 } else { 0.0 });
@@ -189,19 +249,36 @@ fn entry_button(popover: &gtk::Popover, e: &MenuEntry) -> gtk::Button {
     label.set_xalign(0.0);
     label.set_hexpand(true);
     row.append(&label);
+    if let Some(keys) = shortcut {
+        let k = gtk::Label::new(Some(&keys));
+        k.add_css_class("dim-label");
+        k.set_margin_start(24);
+        row.append(&k);
+    }
     let b = gtk::Button::builder().child(&row).build();
     b.add_css_class("flat");
     b.set_widget_name(&e.id);
     b.update_property(&[gtk::accessible::Property::Label(&e.label)]);
-    if let Enabled::No(why) = &e.enabled {
-        b.set_sensitive(false);
-        b.set_tooltip_text(Some(why));
+    let why = e.enabled.reason().map(str::to_string);
+    if let Some(why) = &why {
+        // Disabled, but not GTK's insensitive: that gets no pointer events,
+        // so no tooltip. See `window::set_enabled`.
+        crate::window::set_enabled(b.upcast_ref(), &e.enabled, "");
+        b.update_property(&[gtk::accessible::Property::Description(why)]);
+        let motion = gtk::EventControllerMotion::new();
+        let w = why.clone();
+        motion.connect_enter(move |_, _, _| app::toast(&w));
+        b.add_controller(motion);
     }
     let id = e.id.clone();
     b.connect_clicked(glib::clone!(
         #[weak]
         popover,
         move |_| {
+            if let Some(why) = &why {
+                app::toast(why);
+                return;
+            }
             popover.popdown();
             let id = id.clone();
             app::later(move || app::command(&id));

@@ -99,7 +99,8 @@ linux_gui() {  # <program> <name>
     shots=$(cd "$shots" && pwd)
     local dump="$WORK/screen.ppm" log="$WORK/app.log"
     # Started from elsewhere, so it can only find the ROM where it was put.
-    (cd / && env HOME="$WORK/home" XDG_DATA_HOME="$WORK/home/.local/share" XDG_CONFIG_HOME="$WORK/home/.config" \
+    # X11 under Xvfb, even when run from a Wayland session.
+    (cd / && env -u WAYLAND_DISPLAY GDK_BACKEND=x11 HOME="$WORK/home" XDG_DATA_HOME="$WORK/home/.local/share" XDG_CONFIG_HOME="$WORK/home/.config" \
         XDG_CACHE_HOME="$WORK/home/.cache" XDG_RUNTIME_DIR="$WORK/run" \
         ICON_GTK_SCRIPT="wait:1;shot:$shots/$name-off.png;power.0;wait:$SMOKE_WAIT;dump:$dump;shot:$shots/$name.png;quit" \
         timeout $((SMOKE_WAIT * 4 + 120)) xvfb-run -a -s "-screen 0 1600x1000x24" dbus-run-session -- ${EMU[@]+"${EMU[@]}"} "$prog" >"$log" 2>&1) &
