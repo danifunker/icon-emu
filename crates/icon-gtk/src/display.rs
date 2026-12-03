@@ -36,6 +36,8 @@ mod imp {
         pub captured: Cell<bool>,
         /// The desktop's shortcuts are inhibited for this view's window.
         pub inhibited: Cell<bool>,
+        /// Its toplevel's shortcuts-inhibited is watched.
+        pub watching: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -280,11 +282,23 @@ impl ScreenView {
         // keyboard grab on X11 (GDK does either).
         if let Some(top) = self.native().and_then(|n| n.surface()).and_then(|s| s.downcast::<gdk::Toplevel>().ok()) {
             if on && !imp.inhibited.get() {
+                if !imp.watching.replace(true) {
+                    // Granted (at once, or once the desktop's prompt is answered).
+                    top.connect_shortcuts_inhibited_notify(|t| {
+                        if t.is_shortcuts_inhibited() {
+                            ASKING.set(false);
+                        }
+                    });
+                }
                 top.inhibit_system_shortcuts(None::<&gdk::Event>);
+                // Not granted yet: the desktop may be asking the user (GNOME
+                // does, the first time, in a dialog that takes the focus).
+                ASKING.set(!top.is_shortcuts_inhibited());
                 imp.inhibited.set(true);
             } else if !on && imp.inhibited.get() {
                 top.restore_system_shortcuts();
                 imp.inhibited.set(false);
+                ASKING.set(false);
             }
         }
         if imp.captured.get() == on {
@@ -298,10 +312,15 @@ impl ScreenView {
 }
 
 thread_local! {
+    /// Shortcuts were asked for and not granted yet: the desktop may be
+    /// showing its own prompt, which takes the focus.
+    static ASKING: Cell<bool> = const { Cell::new(false) };
     /// The view that holds exclusive mode now.
     static HOLDER: RefCell<Option<ScreenView>> = const { RefCell::new(None) };
     /// Said once per run when the pointer cannot be held here.
     static SAID_NO_LOCK: Cell<bool> = const { Cell::new(false) };
+    /// Said once per run when the desktop keeps its shortcuts.
+    static SAID_NO_SHORTCUTS: Cell<bool> = const { Cell::new(false) };
 }
 
 /// `Effect::CaptureMouse`: take the pointer and keyboard as the trackball
@@ -322,6 +341,20 @@ pub fn capture(on: bool) {
         HOLDER.with(|h| *h.borrow_mut() = Some(view));
     }
     app::capture_changed(on);
+}
+
+/// The desktop is (or may be) asking whether the app may have its
+/// shortcuts; leaving the app for that prompt is not leaving it.
+pub fn asking_for_shortcuts() -> bool {
+    ASKING.get()
+}
+
+/// One of the app's windows is in front again: whatever the desktop asked
+/// has been answered. Said once if the answer was no.
+pub fn prompt_answered() {
+    if ASKING.replace(false) && app::captured() && !SAID_NO_SHORTCUTS.replace(true) {
+        app::toast("The desktop keeps its own shortcuts (Super, Alt+Tab); everything else goes to the ICON");
+    }
 }
 
 /// A screen has the keyboard.
@@ -361,7 +394,9 @@ impl FullScreen {
             glib::Propagation::Stop
         });
         window.connect_is_active_notify(|w| {
-            if !w.is_active() {
+            if w.is_active() {
+                app::window_active();
+            } else {
                 app::window_inactive();
             }
         });
