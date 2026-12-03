@@ -45,6 +45,30 @@ pub fn close_panel(window: &adw::Window, id: &str) {
     window.destroy();
 }
 
+/// Take every child out of a box or list, except popovers hanging on it (a
+/// right-click menu): those are not its children to remove, and asking
+/// would leave them first in line for ever.
+pub fn clear(container: &impl IsA<gtk::Widget>) {
+    let container = container.as_ref();
+    let mut c = container.first_child();
+    let mut kids = Vec::new();
+    while let Some(w) = c {
+        c = w.next_sibling();
+        if !w.is::<gtk::Popover>() {
+            kids.push(w);
+        }
+    }
+    for w in kids {
+        if let Some(list) = container.downcast_ref::<gtk::ListBox>() {
+            list.remove(&w);
+        } else if let Some(b) = container.downcast_ref::<gtk::Box>() {
+            b.remove(&w);
+        } else {
+            w.unparent();
+        }
+    }
+}
+
 /// A label that wraps, left-aligned.
 pub fn text(s: &str, classes: &[&str]) -> gtk::Label {
     let l = gtk::Label::new(Some(s));
