@@ -644,6 +644,11 @@ fn draw() {
 /// One step per frame from `ICON_GTK_SCRIPT`, in the mini-language every
 /// shell shares (`icon_gui_core::controller::script`).
 fn script_step() {
+    // A shot waits for the next paint: what follows waits for the shot, or
+    // the picture would show the step after it.
+    if crate::window::shots_pending() {
+        return;
+    }
     let Some(step) = SCRIPT.with(|s| s.borrow_mut().due()) else { return };
     match step {
         // The runner deals with these itself.

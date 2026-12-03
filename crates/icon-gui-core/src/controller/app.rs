@@ -2261,32 +2261,39 @@ mod tests {
         }
     }
 
-    /// With a real 4.10.05 disk (`ICON_TEST_DISK`, never changed: a copy is
-    /// used) and the Rel 2.11 ROM (`ICON_TEST_ROM`, or the web page's copy):
-    /// the wizard makes a solo network on it, which patches `/boot/hd_boot`
-    /// and installs the solo `sys.init`; the solo ICON boots to `Login:`,
-    /// and House's editor starts instead of stopping with SHARED LIBRARY
-    /// NOT MOUNTED (what the patch is for).
-    #[test]
-    fn a_solo_disk_boots_and_runs_the_editor() {
-        let Some(disk) = std::env::var_os("ICON_TEST_DISK").map(PathBuf::from) else { return };
+    /// Make a solo network on a copy of `ICON_TEST_DISK` through the wizard
+    /// (which sets the disk up), with the original kernel put back when
+    /// `unpatch` (the README's undo), boot it with `ram` KB, log in as root
+    /// and start House's editor; the screen after 15 seconds. `None` without
+    /// a disk or a ROM.
+    fn boot_and_edit(tag: &str, ram: u32, unpatch: bool) -> Option<(String, AppController)> {
+        let disk = std::env::var_os("ICON_TEST_DISK").map(PathBuf::from)?;
         let rom_path = std::env::var_os("ICON_TEST_ROM").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("../../web/rom/icon1_rom_rel2.11_combined.bin"));
         let Ok(rom) = std::fs::read(&rom_path) else {
             eprintln!("no ROM at {}: set ICON_TEST_ROM", rom_path.display());
-            return;
+            return None;
         };
-        let dir = temp_dir("solo-boot");
+        let dir = temp_dir(tag);
         let (mut a, _) = AppController::with_settings_file(dir.join("x"));
         a.apply(AppAction::OpenNewNetwork);
-        for (id, v) in [(ids::newnet::KIND, 1), (ids::newnet::DISK, 2)] {
+        for (id, v) in [(ids::newnet::KIND, 1), (ids::newnet::DISK, 2), (ids::newnet::RAM, (ram == 1024) as usize)] {
             let set = a.value_action(id, ControlValue::Index(v)).unwrap();
             a.apply(set);
         }
-        let copy = dir.join("solo.img");
+        let copy = dir.join("disk.img");
         std::fs::copy(&disk, &copy).unwrap();
-        a.apply(AppAction::Answer(Answer::Picked { purpose: "newnet-existing-disk", paths: vec![copy.clone()] }));
+        a.apply(AppAction::Answer(Answer::Picked { purpose: "newnet-existing-disk", paths: vec![copy] }));
         let fx = a.apply(AppAction::CreateNetwork);
         assert!(fx.iter().any(|e| matches!(e, Effect::Alert { title, .. } if title == "The disk is set up for solo use")), "the disk was not set up: {fx:?}");
+        if unpatch {
+            let d = a.hard_disk.as_mut().unwrap();
+            let mut img = icon_core::devices::wd1002::Disk::hard_auto(d.data.clone()).data;
+            let off = icon_core::files::select(&img, 0).unwrap();
+            let orig = icon_core::files::read_file(&mut img, off, "/boot/hd_boot.orig", false).unwrap();
+            assert!(!icon_core::solo::is_patched(&orig));
+            icon_core::files::write_file(&mut img, off, "/boot/hd_boot", &orig, false, true, 0).unwrap();
+            d.write(img).unwrap();
+        }
         a.net.set_rom(LEXICON, &rom).unwrap();
         a.roms = [Some((rom.clone(), "Rel 2.11".into())), Some((rom, "Rel 2.11".into()))];
         a.apply(AppAction::Power(0));
@@ -2301,20 +2308,52 @@ mod tests {
             }
             panic!("no {what} after {seconds} s; the screen:\n{}", a.net.screen_text(0));
         };
+        let prompt = |s: &str| s.lines().rfind(|l| !l.trim().is_empty()).is_some_and(|l| l.trim_end().ends_with('$'));
         wait(&mut a, &|s| s.lines().any(|l| l.trim_start().starts_with("Login:")), "Login:", 240);
         a.apply(AppAction::TypeText("root\r".into()));
-        wait(&mut a, &|s| s.contains("Password:") || s.lines().rfind(|l| !l.trim().is_empty()).is_some_and(|l| l.trim_end().ends_with('$')), "Password: or a prompt", 60);
+        wait(&mut a, &|s| s.contains("Password:") || prompt(s), "Password: or a prompt", 60);
         if a.net.screen_text(0).contains("Password:") {
             a.apply(AppAction::TypeText("superuser\r".into()));
-            wait(&mut a, &|s| s.lines().rfind(|l| !l.trim().is_empty()).is_some_and(|l| l.trim_end().ends_with('$')), "a prompt", 60);
+            wait(&mut a, &prompt, "a prompt", 60);
         }
         a.apply(AppAction::TypeText("/util/edit\r".into()));
         for _ in 0..15 * 60 {
             a.tick();
         }
-        let screen = a.net.screen_text(0);
-        assert!(!screen.contains("SHARED LIBRARY NOT MOUNTED"), "the editor stopped:\n{screen}");
-        eprintln!("solo boot: the editor's screen:\n{screen}");
+        // ICON_TEST_SHOT=DIR: the screen as it is, to look at.
+        if let Some(dir) = std::env::var_os("ICON_TEST_SHOT") {
+            std::fs::write(PathBuf::from(dir).join(format!("{tag}.ppm")), crate::controller::script::ppm(&a.screen(0), SCREEN_W, SCREEN_H)).unwrap();
+        }
+        Some((a.net.screen_text(0), a))
+    }
+
+    /// With a real 4.10.05 disk (`ICON_TEST_DISK`; a copy is used) and the
+    /// Rel 2.11 ROM (`ICON_TEST_ROM`, or the web page's copy): the wizard's
+    /// solo network patches `/boot/hd_boot` and installs the solo
+    /// `sys.init`; with the 1 MB card the solo ICON boots to `Login:` and
+    /// House's editor starts (its screen is graphics: no shell prompt left
+    /// on it, no error).
+    #[test]
+    fn a_solo_disk_boots_and_runs_the_editor() {
+        let Some((screen, _)) = boot_and_edit("solo-boot", 1024, false) else { return };
+        assert!(!screen.contains("SHARED LIBRARY NOT MOUNTED") && !screen.contains("No memory"), "the editor did not start:\n{screen}");
+        assert!(!screen.contains("/util/edit"), "the shell is still on the screen:\n{screen}");
+    }
+
+    /// The same, with the fileserver's original kernel put back: the editor
+    /// stops with SHARED LIBRARY NOT MOUNTED. What the kernel patch is for.
+    #[test]
+    fn an_unpatched_fileserver_cannot_run_the_editor() {
+        let Some((screen, _)) = boot_and_edit("unpatched-boot", 1024, true) else { return };
+        assert!(screen.contains("SHARED LIBRARY NOT MOUNTED"), "expected the unpatched kernel's error:\n{screen}");
+    }
+
+    /// With 512 KB a solo ICON boots, but the workstation tasks it also runs
+    /// leave too little memory for House's editor: QNX says so.
+    #[test]
+    fn a_solo_icon_with_512_kb_runs_out_of_memory_for_the_editor() {
+        let Some((screen, _)) = boot_and_edit("solo-512", 512, false) else { return };
+        assert!(screen.contains("No memory"), "{screen}");
     }
 
     #[test]

@@ -216,7 +216,11 @@ impl AppController {
         }
         fields.push(
             Field::new(newnet::RAM, "Memory", FieldKind::Choice { options: vec!["512 KB".into(), "1 MB (CEMCORP upgrade card)".into()], selected: (w.ram_kb == 1024) as usize })
-                .help("For every machine. 1 MB needs the Rel 2.11 boot ROM (the built-in one) and system 4.10.05."),
+                .help(if w.solo {
+                    "1 MB needs the Rel 2.11 boot ROM (the built-in one) and system 4.10.05. A solo ICON also runs the workstation tasks: with 512 KB it starts, but large programs such as House's editor stop with No memory."
+                } else {
+                    "For every machine. 1 MB needs the Rel 2.11 boot ROM (the built-in one) and system 4.10.05."
+                }),
         );
         fields.push(Field::new("newnet.rom", "Boot ROM", FieldKind::Note { text: format!("{} — change it later in Properties.", self.rom_label()), warn: false }));
         let create = if w.name.trim().is_empty() {

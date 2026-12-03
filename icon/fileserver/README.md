@@ -30,7 +30,7 @@ rb-cli put --force IMG@1 hd_boot.patched /boot/hd_boot
 - **Workstation tasks:** every fileserver also runs the workstation tasks (`ws_tasks`), which load the floating-point library and start the environment manager.
 - **Solo extras:** fileservers then run the extras from `/config/solo.sys.init`: `/sys/speech`, `snap_admin` and `/util/qnx_tty_stop` (ICON keyboard mode, which OESS programs such as Tour of the Universe need). Delete the `qnx_tty_stop` line to keep the QNX key codes at the shell.
 
-This doesn't fix the editor: that needs the kernel patch above. QNX text files end lines with RS (`1Eh`), so convert before copying it in:
+This doesn't fix the editor: that needs the kernel patch above. With both, a solo ICON needs the 1 MB memory card for the editor: with 512 KB it starts and logs in, but the editor stops with **No memory** (the workstation tasks take the room). icon-gui-core's tests check all three cases on a real disk (`ICON_TEST_DISK`). QNX text files end lines with RS (`1Eh`), so convert before copying it in:
 
 ```bash
 tr '\n' '\036' < icon/fileserver/sys.init.solo > sys.init.qnx
