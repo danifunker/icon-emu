@@ -32,12 +32,19 @@ use crate::glyphs;
 
 /// The sidebar's width (logical pixels).
 const SIDE_W: f64 = 270.0;
+/// The narrowest window: the narrow layout's header bar and status bar
+/// over a 320 x 240 screen (measured, see `sizes`).
+const MIN_W: i32 = 480;
+const MIN_H: i32 = 360;
 
 pub struct MainWindow {
     pub window: adw::ApplicationWindow,
     split: adw::OverlaySplitView,
     title: adw::WindowTitle,
-    header: adw::HeaderBar,
+    /// The toolbar's two groups in the header bar: the machine's controls
+    /// after the sidebar toggle, the windows before the menu.
+    leading: gtk::Box,
+    trailing: gtk::Box,
     tools: Vec<(String, gtk::Widget)>,
     tool_ids: Vec<&'static str>,
     list: gtk::ListBox,
@@ -87,9 +94,13 @@ impl MainWindow {
         let sidebar_btn = gtk::ToggleButton::builder().child(&glyphs::glyph(Glyph::Sidebar, 16)).active(true).tooltip_text("Show or hide the machines").build();
         sidebar_btn.set_widget_name("window.sidebar");
         header.pack_start(&sidebar_btn);
+        let leading = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        header.pack_start(&leading);
+        let trailing = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         let primary = gtk::MenuButton::builder().icon_name("open-menu-symbolic").tooltip_text("Menu").menu_model(&crate::menu::primary()).primary(true).build();
         primary.set_widget_name("main.menu");
         header.pack_end(&primary);
+        header.pack_end(&trailing);
 
         // ---- The page: the summary, or the screen.
         let summary_box = gtk::Box::new(gtk::Orientation::Vertical, 10);
@@ -117,6 +128,10 @@ impl MainWindow {
         state.set_widget_name("main.status.state");
         let exit_keys = gtk::Label::new(None);
         exit_keys.add_css_class("heading");
+        // Always shown: in a narrow window it gives up its start, never the
+        // way out at its end.
+        exit_keys.set_ellipsize(gtk::pango::EllipsizeMode::Start);
+        exit_keys.set_width_chars(14);
         exit_keys.set_widget_name("main.status.exit-keys");
         let lights_box = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         let status = gtk::Box::new(gtk::Orientation::Horizontal, 12);
@@ -132,13 +147,24 @@ impl MainWindow {
         content.add_bottom_bar(&status);
 
         let split = adw::OverlaySplitView::builder().sidebar(&side).content(&content).min_sidebar_width(SIDE_W).max_sidebar_width(SIDE_W).build();
-        let breakpoint = adw::Breakpoint::new(adw::BreakpointCondition::new_length(adw::BreakpointConditionLengthType::MaxWidth, 620.0, adw::LengthUnit::Px));
+        // Narrower than the sidebar and a full header bar: the sidebar slides
+        // over the screen instead of beside it (the toggle shows it).
+        // Narrower still: the title, and the window buttons that the menu
+        // also has (Files, Printer, NVRAM, Properties), make way.
+        let breakpoint = adw::Breakpoint::new(adw::BreakpointCondition::new_length(adw::BreakpointConditionLengthType::MaxWidth, 1000.0, adw::LengthUnit::Sp));
         breakpoint.add_setter(&split, "collapsed", Some(&true.into()));
+        let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(adw::BreakpointConditionLengthType::MaxWidth, 700.0, adw::LengthUnit::Sp));
+        narrow.add_setter(&split, "collapsed", Some(&true.into()));
+        narrow.add_setter(&trailing, "visible", Some(&false.into()));
+        narrow.add_setter(&title, "visible", Some(&false.into()));
 
         let window = adw::ApplicationWindow::builder().application(gapp).title("ICON Emulator").default_width(1240).default_height(840).content(&split).build();
         window.set_icon_name(Some("icon-gtk"));
         window.add_breakpoint(breakpoint);
-        window.set_size_request(320 + 40, 240 + 120);
+        window.add_breakpoint(narrow);
+        // With breakpoints the window takes no minimum from its content
+        // (narrower, the content is clipped): this is the narrowest layout's.
+        window.set_size_request(MIN_W, MIN_H);
         window.set_widget_name(ids::WINDOW);
         register(ids::WINDOW, &window);
         window.connect_close_request(|_| app::close_requested());
@@ -168,7 +194,8 @@ impl MainWindow {
             window,
             split,
             title,
-            header,
+            leading,
+            trailing,
             tools: Vec::new(),
             tool_ids: Vec::new(),
             list,
@@ -230,7 +257,8 @@ impl MainWindow {
     /// The window's size and its screen area's, for the test hook's log.
     pub fn sizes(&self) -> String {
         let (pw, ph) = (self.stack.width(), self.stack.height());
-        format!("window {}x{}, screen area {pw}x{ph} ({})", self.window.width(), self.window.height(), if pw * 3 == ph * 4 { "4:3" } else { "not 4:3" })
+        let min = self.window.content().map(|c| c.measure(gtk::Orientation::Horizontal, -1).0).unwrap_or(0);
+        format!("window {}x{} (narrowest {min}), screen area {pw}x{ph} ({})", self.window.width(), self.window.height(), if pw * 3 == ph * 4 { "4:3" } else { "not 4:3" })
     }
 
     pub fn toggle_sidebar(&self) {
@@ -239,17 +267,16 @@ impl MainWindow {
 
     fn build_toolbar(&mut self, model: &Toolbar) {
         for (_, w) in self.tools.drain(..) {
-            self.header.remove(&w);
+            w.unparent();
         }
         for it in &model.leading {
             let w = tool(it.id, it.icon, !it.menu.is_empty());
-            self.header.pack_start(&w);
+            self.leading.append(&w);
             self.tools.push((it.id.to_string(), w));
         }
-        // pack_end fills from the right.
-        for it in model.trailing.iter().rev() {
+        for it in &model.trailing {
             let w = tool(it.id, it.icon, !it.menu.is_empty());
-            self.header.pack_end(&w);
+            self.trailing.append(&w);
             self.tools.push((it.id.to_string(), w));
         }
         self.tool_ids = model.leading.iter().chain(&model.trailing).map(|i| i.id).collect();
