@@ -2253,12 +2253,68 @@ mod tests {
         assert!(text.contains("solo = true") && !text.contains("[[workstation]]"), "{text}");
         if disk.is_some() {
             // The wizard set the disk up: the kernel patched, the original kept.
-            assert!(fx.iter().any(|e| matches!(e, Effect::Alert { title, .. } if title.contains("solo use"))), "{fx:?}");
+            assert!(fx.iter().any(|e| matches!(e, Effect::Alert { title, .. } if title == "The disk is set up for solo use")), "{fx:?}");
             let mut img = icon_core::devices::wd1002::Disk::hard_auto(std::fs::read(&copy).unwrap()).data;
             let off = icon_core::files::select(&img, 0).unwrap();
             assert!(icon_core::solo::is_patched(&icon_core::files::read_file(&mut img, off, "/boot/hd_boot", false).unwrap()));
             assert!(icon_core::files::read_file(&mut img, off, "/boot/hd_boot.orig", false).is_ok());
         }
+    }
+
+    /// With a real 4.10.05 disk (`ICON_TEST_DISK`, never changed: a copy is
+    /// used) and the Rel 2.11 ROM (`ICON_TEST_ROM`, or the web page's copy):
+    /// the wizard makes a solo network on it, which patches `/boot/hd_boot`
+    /// and installs the solo `sys.init`; the solo ICON boots to `Login:`,
+    /// and House's editor starts instead of stopping with SHARED LIBRARY
+    /// NOT MOUNTED (what the patch is for).
+    #[test]
+    fn a_solo_disk_boots_and_runs_the_editor() {
+        let Some(disk) = std::env::var_os("ICON_TEST_DISK").map(PathBuf::from) else { return };
+        let rom_path = std::env::var_os("ICON_TEST_ROM").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("../../web/rom/icon1_rom_rel2.11_combined.bin"));
+        let Ok(rom) = std::fs::read(&rom_path) else {
+            eprintln!("no ROM at {}: set ICON_TEST_ROM", rom_path.display());
+            return;
+        };
+        let dir = temp_dir("solo-boot");
+        let (mut a, _) = AppController::with_settings_file(dir.join("x"));
+        a.apply(AppAction::OpenNewNetwork);
+        for (id, v) in [(ids::newnet::KIND, 1), (ids::newnet::DISK, 2)] {
+            let set = a.value_action(id, ControlValue::Index(v)).unwrap();
+            a.apply(set);
+        }
+        let copy = dir.join("solo.img");
+        std::fs::copy(&disk, &copy).unwrap();
+        a.apply(AppAction::Answer(Answer::Picked { purpose: "newnet-existing-disk", paths: vec![copy.clone()] }));
+        let fx = a.apply(AppAction::CreateNetwork);
+        assert!(fx.iter().any(|e| matches!(e, Effect::Alert { title, .. } if title == "The disk is set up for solo use")), "the disk was not set up: {fx:?}");
+        a.net.set_rom(LEXICON, &rom).unwrap();
+        a.roms = [Some((rom.clone(), "Rel 2.11".into())), Some((rom, "Rel 2.11".into()))];
+        a.apply(AppAction::Power(0));
+        assert!(a.is_on(0));
+        // Run the machine until the screen shows `want` (60 frames a second).
+        let wait = |a: &mut AppController, want: &dyn Fn(&str) -> bool, what: &str, seconds: u32| {
+            for _ in 0..seconds * 60 {
+                a.tick();
+                if want(&a.net.screen_text(0)) {
+                    return;
+                }
+            }
+            panic!("no {what} after {seconds} s; the screen:\n{}", a.net.screen_text(0));
+        };
+        wait(&mut a, &|s| s.lines().any(|l| l.trim_start().starts_with("Login:")), "Login:", 240);
+        a.apply(AppAction::TypeText("root\r".into()));
+        wait(&mut a, &|s| s.contains("Password:") || s.lines().rfind(|l| !l.trim().is_empty()).is_some_and(|l| l.trim_end().ends_with('$')), "Password: or a prompt", 60);
+        if a.net.screen_text(0).contains("Password:") {
+            a.apply(AppAction::TypeText("superuser\r".into()));
+            wait(&mut a, &|s| s.lines().rfind(|l| !l.trim().is_empty()).is_some_and(|l| l.trim_end().ends_with('$')), "a prompt", 60);
+        }
+        a.apply(AppAction::TypeText("/util/edit\r".into()));
+        for _ in 0..15 * 60 {
+            a.tick();
+        }
+        let screen = a.net.screen_text(0);
+        assert!(!screen.contains("SHARED LIBRARY NOT MOUNTED"), "the editor stopped:\n{screen}");
+        eprintln!("solo boot: the editor's screen:\n{screen}");
     }
 
     #[test]
