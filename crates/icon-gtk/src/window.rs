@@ -761,15 +761,31 @@ struct Sizer {
 
 impl Sizer {
     /// The window's space on its monitor, less a margin for the desktop's panels.
+    /// Never less than the window has now: a monitor that reports no
+    /// usable size (some X servers) must not shrink it.
     fn space(window: &adw::ApplicationWindow) -> (f64, f64) {
         let display = gtk::prelude::WidgetExt::display(window);
         let mon = window.surface().and_then(|s| display.monitor_at_surface(&s));
-        match mon {
-            Some(m) => {
-                let g = m.geometry();
-                (g.width() as f64 - 16.0, g.height() as f64 - 72.0)
-            }
-            None => (1920.0, 1080.0),
+        let (w, h) = match mon.map(|m| m.geometry()) {
+            Some(g) if g.width() >= 640 && g.height() >= 480 => (g.width() as f64 - 16.0, g.height() as f64 - 72.0),
+            _ => (1920.0, 1080.0),
+        };
+        (w.max(window.width() as f64), h.max(window.height() as f64))
+    }
+
+    fn log(what: &str, window: &adw::ApplicationWindow, page: &gtk::Stack, space: (f64, f64), to: (f64, f64)) {
+        if std::env::var_os("ICON_GTK_FPS").is_some() {
+            eprintln!(
+                "size: {what}: window {}x{}, screen area {}x{}, space {}x{} -> {}x{}",
+                window.width(),
+                window.height(),
+                page.width(),
+                page.height(),
+                space.0,
+                space.1,
+                to.0,
+                to.1
+            );
         }
     }
 
@@ -797,6 +813,7 @@ impl Sizer {
         let Some((cw, ch)) = Self::chrome(window, page) else { return false };
         let (sw, sh) = Self::space(window);
         let (w, h) = chrome::window_for_screen(720.0, cw, ch, sw, sh);
+        Self::log("open", window, page, (sw, sh), (w, h));
         self.set(window, w, h);
         self.last.set((w as i32, h as i32));
         self.opened.set(true);
@@ -832,7 +849,8 @@ impl Sizer {
             return;
         }
         let (sw, sh) = Self::space(window);
-        let (w, h) = chrome::snap_to_4_3(now.0 as f64, now.1 as f64, cw, ch, by_width, sw.max(now.0 as f64), sh.max(now.1 as f64));
+        let (w, h) = chrome::snap_to_4_3(now.0 as f64, now.1 as f64, cw, ch, by_width, sw, sh);
+        Self::log("snap", window, page, (sw, sh), (w, h));
         self.set(window, w, h);
     }
 }

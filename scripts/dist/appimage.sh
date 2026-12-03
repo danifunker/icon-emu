@@ -108,4 +108,7 @@ group_end
 rm -rf "$WORK"
 
 [ -f "$OUT_DIR/$OUTNAME" ] || die "quick-sharun did not produce $OUTNAME"
+# quick-sharun leaves its own notes beside it; the release ships the
+# AppImage and its .zsync.
+rm -f "$OUT_DIR/appinfo"
 log "done:"; ls -lh "$OUT_DIR" >&2
