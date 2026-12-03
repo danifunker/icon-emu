@@ -110,7 +110,7 @@ linux_gui() {  # <program> <name>
     [ -s "$dump" ] || { cat "$log" >&2; die "the app wrote no screen dump"; }
     # The ROM's diagnostics screen is drawn: some pixels are not black.
     lit=$(tail -c +16 "$dump" | od -An -v -tu1 | tr -s ' ' '\n' | grep -cv '^0*$' || true)
-    [ "${lit:-0}" -gt 1000 ] || die "the app's screen stayed dark ($lit lit bytes)"
+    [ "${lit:-0}" -gt 1000 ] || { cat "$log" >&2; die "the app's screen stayed dark ($lit lit bytes)"; }
     [ -s "$shots/$name.png" ] || die "the app saved no window shot"
     # Its data folder is the same layout as on macOS and Windows.
     [ -f "$WORK/home/.local/share/icon-emu/gui.json" ] || die "no gui.json in the app's data folder"
