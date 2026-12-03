@@ -258,6 +258,12 @@ impl Network {
         self.m(slot).map(|m| m.board.render_rgba()).unwrap_or_default()
     }
 
+    /// The text on a machine's screen, as `icon-ci screen` reads it (empty
+    /// when off).
+    pub fn screen_text(&self, slot: usize) -> String {
+        self.m(slot).map(|m| m.board.screen_text()).unwrap_or_default()
+    }
+
     /// Queue a raw ICON key code (key number; bit 7 set = release).
     pub fn key(&mut self, slot: usize, code: u8) {
         if let Some(m) = self.m_mut(slot) {
