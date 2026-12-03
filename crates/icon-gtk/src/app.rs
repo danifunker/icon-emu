@@ -720,7 +720,22 @@ fn is_shell_command(id: &str) -> bool {
 
 // ---- Start ---------------------------------------------------------------------------
 
+/// Before GTK starts: with no GPU device at all (a virtual machine, a
+/// container), GTK would draw with OpenGL or Vulkan in software, which in
+/// a slimmed-down Mesa (the AppImage's) takes half a second a frame; Cairo
+/// draws this window at full speed. A GSK_RENDERER the user set wins.
+fn pick_renderer() {
+    if std::env::var_os("GSK_RENDERER").is_some() {
+        return;
+    }
+    let gpu = std::fs::read_dir("/dev/dri").map(|d| d.flatten().any(|e| e.file_name().to_string_lossy().starts_with("renderD"))).unwrap_or(false);
+    if !gpu {
+        std::env::set_var("GSK_RENDERER", "cairo");
+    }
+}
+
 pub fn run() -> glib::ExitCode {
+    pick_renderer();
     let app = adw::Application::builder().application_id(APP_ID).build();
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
     app.connect_activate(|app| {
