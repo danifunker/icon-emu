@@ -260,7 +260,7 @@ impl MainWindow {
     pub fn sizes(&self) -> String {
         let (pw, ph) = (self.stack.width(), self.stack.height());
         let min = self.window.content().map(|c| c.measure(gtk::Orientation::Horizontal, -1).0).unwrap_or(0);
-        format!("window {}x{} (narrowest {min}), screen area {pw}x{ph} ({})", self.window.width(), self.window.height(), if pw * 3 == ph * 4 { "4:3" } else { "not 4:3" })
+        format!("window {}x{} (narrowest {min}), screen area {pw}x{ph} ({})", self.window.width(), self.window.height(), if (pw * 3 - ph * 4).abs() <= 4 { "4:3" } else { "not 4:3" })
     }
 
     pub fn toggle_sidebar(&self) {
@@ -900,9 +900,9 @@ impl Sizer {
         }
         let Some(by_width) = self.moving.take() else { return };
         let Some((cw, ch)) = Self::chrome(window, page) else { return };
-        // Already 4:3 (to a pixel or two): leave it.
+        // Already 4:3 (to a pixel): leave it.
         let (pw, ph) = (now.0 as f64 - cw, now.1 as f64 - ch);
-        if (pw * 3.0 - ph * 4.0).abs() <= 8.0 {
+        if (pw * 3.0 - ph * 4.0).abs() <= 4.0 {
             return;
         }
         let (sw, sh) = Self::space(window);
