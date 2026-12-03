@@ -743,6 +743,9 @@ fn wire_library(list: &gtk::ListBox, rows: &Rc<RefCell<Vec<LibraryItem>>>, synci
 
 // ---- Keeping the screen 4:3 ----------------------------------------------------------------
 
+/// A resize of ours: what was asked for, the size wanted, and when.
+type OwnResize = ((i32, i32), (i32, i32), Instant);
+
 /// Opens the window at its size and settles it back to 4:3 after resizes.
 #[derive(Default)]
 struct Sizer {
@@ -751,8 +754,9 @@ struct Sizer {
     last: Cell<(i32, i32)>,
     /// A resize was seen and has not settled yet: which way it went.
     moving: Cell<Option<bool>>,
-    /// Our own resize, as asked for and when: not the user's.
-    ours: Cell<Option<((i32, i32), Instant)>>,
+    /// Our own resize: what was asked for, the size wanted, and when. Not
+    /// the user's.
+    ours: Cell<Option<OwnResize>>,
     /// What a size asked for comes out larger by (the window's decorations,
     /// in some GTK versions): learned from our own resizes.
     delta: Cell<(i32, i32)>,
@@ -800,7 +804,7 @@ impl Sizer {
         if (w, h) != (window.width(), window.height()) {
             let (dw, dh) = self.delta.get();
             let ask = (w + dw, h + dh);
-            self.ours.set(Some((ask, Instant::now())));
+            self.ours.set(Some((ask, (w, h), Instant::now())));
             window.set_default_size(ask.0, ask.1);
         }
     }
@@ -835,10 +839,14 @@ impl Sizer {
         if now != last {
             // Our own resize landed: learn how what was asked for and what
             // the window reports differ, so the next one lands exactly.
-            if let Some((ask, _)) = self.ours.take().filter(|(_, at)| at.elapsed() < Duration::from_secs(1)) {
+            if let Some((ask, want, _)) = self.ours.take().filter(|(_, _, at)| at.elapsed() < Duration::from_secs(1)) {
                 let d = (ask.0 - now.0, ask.1 - now.1);
-                if d.0.abs() <= 64 && d.1.abs() <= 64 {
+                if d.0.abs() <= 64 && d.1.abs() <= 64 && d != self.delta.get() {
                     self.delta.set(d);
+                    // Once more, now that the difference is known.
+                    if now != want {
+                        self.set(window, want.0 as f64, want.1 as f64);
+                    }
                 }
                 return;
             }
