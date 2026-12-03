@@ -225,9 +225,18 @@ jobs:
           [ -f "$KEYCHAIN" ] && security delete-keychain "$KEYCHAIN" || true
           rm -f "$RUNNER_TEMP/notary.p8"
       - name: Smoke test
+        env:
+          SMOKE_SHOTS: shots
         run: |
           scripts/dist/smoke-test.sh "dist/ICON-emu-cli-macos-universal-${{ needs.version.outputs.version }}.tar.gz"
           scripts/dist/smoke-test.sh "dist/ICON-emu-gui-macos-universal-${{ needs.version.outputs.version }}.zip"
+      # The app's window, off, running and resized, as the smoke test saw it.
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screenshots-macos
+          path: shots/*
+          if-no-files-found: warn
       - uses: actions/upload-artifact@v7
         with:
           name: dist-macos-universal

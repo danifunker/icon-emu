@@ -293,6 +293,24 @@ pub struct MainWindow {
 }
 
 impl MainWindow {
+    /// The test hook's `shot:`: this window, with its screen showing `rgba`.
+    pub fn shot(&self, rgba: &[u8], path: &std::path::Path) -> Result<(), String> {
+        let screen = crate::shot::Screen { view: &self.display, rgba, pill: Some(self.hint.view()) };
+        crate::shot::save(&self.window, Some(screen), path)
+    }
+
+    /// The test hook's `size:`: resize the window as a drag would, so it
+    /// keeps the screen 4:3. Says the sizes it got.
+    pub fn resize(&self, width: f64, height: f64) -> String {
+        let size = fitted_size(&self.window, width).unwrap_or(NSSize::new(width, height));
+        let mut frame = self.window.frame();
+        frame.origin.y += frame.size.height - size.height;
+        frame.size = size;
+        self.window.setFrame_display(frame, true);
+        let d = self.display.frame().size;
+        format!("window {}x{}, screen {}x{}", self.window.frame().size.width, self.window.frame().size.height, d.width, d.height)
+    }
+
     pub fn new(mtm: MainThreadMarker, target: Retained<Target>, app: &AppController) -> Self {
         let style = NSWindowStyleMask::Titled
             | NSWindowStyleMask::Closable
