@@ -32,8 +32,12 @@ if [[ "$ARCHIVE" == *-gui-macos-*.zip ]]; then
     codesign --verify --deep "$APP"
     mkdir -p "$WORK/home"
     DUMP="$WORK/screen.ppm"
-    HOME="$WORK/home" ICON_APPKIT_SCRIPT="power.0;wait:15;dump:$DUMP;quit" \
-        "$APP/Contents/MacOS/icon-appkit" &
+    SHOTS="${SMOKE_SHOTS:-$WORK/shots}"
+    mkdir -p "$SHOTS"
+    SHOTS=$(cd "$SHOTS" && pwd)
+    NAME=$(basename "$ARCHIVE" .zip)
+    HOME="$WORK/home" ICON_APPKIT_SCRIPT="wait:1;shot:$SHOTS/$NAME-off.png;power.0;wait:15;dump:$DUMP;shot:$SHOTS/$NAME.png;size:900x600;wait:1;shot:$SHOTS/$NAME-resized.png;quit" \
+        "$APP/Contents/MacOS/icon-appkit" 2>"$WORK/app.log" &
     APP_PID=$!
     for _ in $(seq 1 120); do kill -0 "$APP_PID" 2>/dev/null || break; sleep 0.5; done
     kill "$APP_PID" 2>/dev/null && die "the app did not quit by itself"
@@ -41,7 +45,11 @@ if [[ "$ARCHIVE" == *-gui-macos-*.zip ]]; then
     # The ROM's diagnostics screen is drawn: some pixels are not black.
     lit=$(tail -c +16 "$DUMP" | od -An -v -tu1 | tr -s ' ' '\n' | grep -cv '^0*$' || true)
     [ "${lit:-0}" -gt 1000 ] || die "the app's screen stayed dark ($lit lit bytes)"
-    log "smoke test passed: $(basename "$ARCHIVE") ($lit lit bytes)"
+    grep '^script:' "$WORK/app.log" >&2 || true
+    for f in "$NAME-off" "$NAME" "$NAME-resized"; do
+        [ -s "$SHOTS/$f.png" ] || die "the app saved no window shot $f.png"
+    done
+    log "smoke test passed: $(basename "$ARCHIVE") ($lit lit bytes; shots in $SHOTS)"
     exit 0
 fi
 

@@ -159,9 +159,37 @@ fn script_step() {
                 eprintln!("script: {}", s.app.status_line());
             });
         }
-        // Not drawn into a file here yet.
-        Step::Shot { path, .. } => eprintln!("script: shot: not supported by the Mac app ({})", path.display()),
-        Step::Size(..) => eprintln!("script: size: not supported by the Mac app"),
+        Step::Shot { window, path } => {
+            let r = with(|s| {
+                let rgba = s.app.screen(s.app.selected());
+                match window.as_deref() {
+                    None => s.win.shot(&rgba, &path),
+                    Some("fullscreen.window") => match &s.full {
+                        Some(f) => crate::shot::save(&f.window, Some(crate::shot::Screen { view: &f.display, rgba: &rgba, pill: Some(f.hint.view()) }), &path),
+                        None => Err("full screen is not up".into()),
+                    },
+                    Some(id) => {
+                        // Every other window by its identifier (files.window, printer.window...).
+                        use objc2_app_kit::NSUserInterfaceItemIdentification;
+                        let windows = NSApplication::sharedApplication(mtm()).windows();
+                        match windows.iter().find(|w| w.identifier().is_some_and(|i| i.to_string() == id)) {
+                            Some(w) => crate::shot::save(&w, None, &path),
+                            None => Err(format!("no window {id}")),
+                        }
+                    }
+                }
+            });
+            match r {
+                Some(Ok(())) => eprintln!("script: saved {}", path.display()),
+                Some(Err(e)) => eprintln!("script: {}: {e}", path.display()),
+                None => eprintln!("script: {}: busy", path.display()),
+            }
+        }
+        Step::Size(w, h) => {
+            if let Some(got) = with(|s| s.win.resize(w as f64, h as f64)) {
+                eprintln!("script: {got}");
+            }
+        }
         Step::Lines(text) => send(AppAction::TypeLines(text)),
         Step::Type(text) => send(AppAction::TypeText(text)),
         Step::Open(name) => send(AppAction::FilesOpen(name)),

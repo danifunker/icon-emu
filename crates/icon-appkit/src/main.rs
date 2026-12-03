@@ -28,6 +28,8 @@ mod printer_window;
 #[cfg(target_os = "macos")]
 mod props_window;
 #[cfg(target_os = "macos")]
+mod shot;
+#[cfg(target_os = "macos")]
 mod toolbar;
 #[cfg(target_os = "macos")]
 mod ui;

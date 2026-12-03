@@ -255,6 +255,11 @@ impl HintPill {
         Self { pill: Retained::into_super(lines), title, detail }
     }
 
+    /// The pill's view (the test hook's `shot:` draws it).
+    pub fn view(&self) -> &NSView {
+        &self.pill
+    }
+
     /// Show `hint`, or hide the pill.
     pub fn show(&self, hint: Option<(String, String)>) {
         match hint {
