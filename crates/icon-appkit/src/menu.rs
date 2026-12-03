@@ -18,6 +18,8 @@ enum Item {
     CmdCtrl(&'static str, &'static str, &'static str),
     /// A standard AppKit action sent down the responder chain.
     Std(&'static str, Sel, &'static str),
+    /// An action of the shell's own, sent to the shared target.
+    Own(&'static str, Sel, &'static str),
     Sep,
 }
 
@@ -35,6 +37,11 @@ fn item(mtm: MainThreadMarker, target: &Target, it: &Item) -> Retained<NSMenuIte
             m
         }
         Item::Std(title, action, key) => unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(mtm.alloc(), &ns(title), Some(*action), &ns(key)) },
+        Item::Own(title, action, key) => {
+            let m = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(mtm.alloc(), &ns(title), Some(*action), &ns(key)) };
+            unsafe { m.setTarget(Some(target)) };
+            m
+        }
         Item::Sep => NSMenuItem::separatorItem(mtm),
     }
 }
@@ -101,7 +108,7 @@ pub fn fill(mtm: MainThreadMarker, target: &Target, menu: &NSMenu, model: &icon_
 }
 
 pub fn install(mtm: MainThreadMarker, target: &Target) {
-    use Item::{Cmd, CmdCtrl, Sep, Std};
+    use Item::{Cmd, CmdCtrl, Own, Sep, Std};
     let bar = NSMenu::new(mtm);
     let app = submenu(
         mtm,
@@ -109,7 +116,7 @@ pub fn install(mtm: MainThreadMarker, target: &Target) {
         &bar,
         "ICON Emulator",
         &[
-            Std("About ICON Emulator", sel!(orderFrontStandardAboutPanel:), ""),
+            Own("About ICON Emulator", sel!(about:), ""),
             Sep,
             Std("Hide ICON Emulator", sel!(hide:), "h"),
             Std("Hide Others", sel!(hideOtherApplications:), "h"),

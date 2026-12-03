@@ -338,11 +338,23 @@ pub fn menu_bar() -> Vec<MenuBarMenu> {
     ]
 }
 
+/// Who made the emulator, shown in every About box (and on the web page).
+pub const CREDITS: &str = "Developed by Dani Sarfati, with special thanks to Alan Steremberg.\n\nThis would not have been possible without the help of Zbigniew Stachniak (YorkU), Hannah Chafe (University of Toronto Mississauga) and Santo Nucifora (vintagecomputer.ca).";
+
+/// The emulator's GitHub page, linked from every About box.
+pub const PROJECT_URL: &str = "https://github.com/danifunker/icon-emu";
+
+/// Help > About's text without the version line, for About boxes that show
+/// the version themselves (the macOS standard panel).
+pub fn about_body() -> String {
+    format!(
+        "An emulator of the Unisys/CEMCORP ICON workstation and its LEXICON fileserver.\n\n{CREDITS}\n\nThe Rel 2.11 boot ROM is copyright CEMCORP/Burroughs/Unisys, donated by vintagecomputer.ca for preservation and emulation.\n\nSource code, releases and issues: {PROJECT_URL}"
+    )
+}
+
 /// Help > About's text.
 pub fn about_text(version: &str) -> String {
-    format!(
-        "Version {version}\n\nAn emulator of the Unisys/CEMCORP ICON workstation and its LEXICON fileserver.\n\nThe Rel 2.11 boot ROM is copyright CEMCORP/Burroughs/Unisys, donated by vintagecomputer.ca for preservation and emulation.\n\nhttps://github.com/danifunker/icon-emu"
-    )
+    format!("Version {version}\n\n{}", about_body())
 }
 
 // ---- The screen's shape ------------------------------------------------------------

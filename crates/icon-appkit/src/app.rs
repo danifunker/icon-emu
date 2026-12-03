@@ -331,6 +331,28 @@ pub fn value(id: &str, v: icon_gui_core::controller::ControlValue) {
 }
 
 /// The Type Text window's Type button: type its text.
+/// ICON Emulator > About: AppKit's standard panel (name, icon, version and
+/// copyright from the bundle), with the shared About text as its Credits.
+pub fn about() {
+    use objc2::runtime::AnyObject;
+    use objc2_foundation::{NSDictionary, NSMutableAttributedString, NSRange, NSString, NSURL};
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let body = icon_gui_core::controller::chrome::about_body();
+    let credits = NSMutableAttributedString::from_nsstring(&NSString::from_str(&body));
+    // The project's address as a link the reader can click.
+    let url = icon_gui_core::controller::chrome::PROJECT_URL;
+    if let (Some(at), Some(link)) = (body.find(url), NSURL::URLWithString(&NSString::from_str(url))) {
+        let range = NSRange::new(body[..at].encode_utf16().count(), url.encode_utf16().count());
+        let name = NSString::from_str("NSLink");
+        let _: () = unsafe { msg_send![&credits, addAttribute: &*name, value: &*link, range: range] };
+    }
+    let key = NSString::from_str("Credits");
+    let value: &AnyObject = &credits;
+    let options = NSDictionary::<NSString, AnyObject>::from_slices(&[&*key], &[value]);
+    let app = NSApplication::sharedApplication(mtm);
+    let _: () = unsafe { msg_send![&app, orderFrontStandardAboutPanelWithOptions: &*options] };
+}
+
 pub fn type_go() {
     if let Some(text) = with(|s| s.typing.as_ref().map(|t| t.text())).flatten() {
         send(AppAction::TypeLines(text));

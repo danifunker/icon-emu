@@ -199,13 +199,40 @@ fn alert(owner: HWND, severity: Severity, title: &str, message: &str) {
     }
 }
 
-/// Help > About.
+/// Help > About: the shared text, with the project's address as a link that
+/// opens in the browser.
 pub fn about() {
-    let text = format!(
-        "Version {}\n\nAn emulator of the Unisys/CEMCORP ICON workstation and its LEXICON fileserver.\n\nThe Rel 2.11 boot ROM is copyright CEMCORP/Burroughs/Unisys, donated by vintagecomputer.ca for preservation and emulation.\n\nhttps://github.com/danifunker/icon-emu",
-        env!("APP_VERSION")
-    );
-    modal(|owner| alert(owner, Severity::Info, "ICON Emulator", &text));
+    use icon_gui_core::controller::chrome::{about_text, PROJECT_URL};
+    let text = about_text(env!("APP_VERSION")).replace(PROJECT_URL, &format!("<a href=\"{PROJECT_URL}\">{PROJECT_URL}</a>"));
+    modal(|owner| {
+        let message = wide(&text);
+        let cfg = TASKDIALOGCONFIG {
+            cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
+            hwndParent: owner,
+            dwFlags: TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW | TDF_ENABLE_HYPERLINKS,
+            dwCommonButtons: TDCBF_OK_BUTTON,
+            pszWindowTitle: w!("ICON Emulator"),
+            Anonymous1: TASKDIALOGCONFIG_0 { pszMainIcon: TD_INFORMATION_ICON },
+            pszMainInstruction: w!("ICON Emulator"),
+            pszContent: PCWSTR(message.as_ptr()),
+            pfCallback: Some(about_link),
+            ..Default::default()
+        };
+        unsafe {
+            let _ = TaskDialogIndirect(&cfg, None, None, None);
+        }
+    });
+}
+
+/// The About box's link was clicked: open it in the default browser.
+unsafe extern "system" fn about_link(_hwnd: HWND, msg: u32, _wparam: WPARAM, lparam: LPARAM, _data: isize) -> windows::core::HRESULT {
+    if msg == TDN_HYPERLINK_CLICKED.0 as u32 {
+        let href = PCWSTR(lparam.0 as *const u16);
+        unsafe {
+            windows::Win32::UI::Shell::ShellExecuteW(None, w!("open"), href, None, None, windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL);
+        }
+    }
+    windows::core::HRESULT(0)
 }
 
 /// A one-line prompt: the message, a field, and OK / Cancel.

@@ -184,6 +184,7 @@ pub fn about() {
         .application_name("ICON Emulator")
         .application_icon("icon-gtk")
         .version(env!("APP_VERSION"))
+        .developer_name("Dani Sarfati")
         .comments(icon_gui_core::controller::chrome::about_text(env!("APP_VERSION")))
         .website("https://github.com/danifunker/icon-emu")
         .license_type(gtk::License::Custom)

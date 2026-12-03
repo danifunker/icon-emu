@@ -56,6 +56,12 @@ Neither license covers the ICON ROM, QNX, or any Unisys/CEMCORP software. The Re
 
 ## Credits
 
+Developed by Dani Sarfati, with special thanks to Alan Steremberg.
+
+This would not have been possible without the help of Zbigniew Stachniak (YorkU), Hannah Chafe (University of Toronto Mississauga) and Santo Nucifora (vintagecomputer.ca).
+
+It also builds on:
+
 - **MAME**: the 8086/80186 CPU core is ported from MAME's `src/devices/cpu/i86`.
   - Core author: Carl. Earlier i86 work: Bryan McPhail, Oliver Bergmann, Fabrice Frances and David Hedley.
   - 80186 peripherals: Phill Harvey-Smith (rmnimbus driver), building on the Leland sound driver by Aaron Giles and Paul Leaman.

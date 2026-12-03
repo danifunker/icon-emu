@@ -89,6 +89,13 @@ define_class!(
             crate::app::editor_underline();
         }
 
+        /// ICON Emulator > About: the standard panel, with the shared About
+        /// text (credits included) as its Credits.
+        #[unsafe(method(about:))]
+        fn about(&self, _sender: Option<&AnyObject>) {
+            crate::app::about();
+        }
+
         /// The frame timer.
         #[unsafe(method(frame:))]
         fn frame(&self, _sender: Option<&AnyObject>) {
