@@ -1,0 +1,179 @@
+# ICON2 hardware: reverse-engineering notes
+
+Status: groundwork for an ICON2 machine in icon-emu. No ICON2 boot ROM has been dumped (FW-3 in `icon_icon2_research/gaps.md`), so everything here comes from the ICON2 software on the 4.10.01 disks. Each claim is marked **[C]** (CONFIRMED: read directly from code or data) or **[I]** (INFERRED).
+
+## 0. Sources and offsets
+
+All files are on `disks/lexicon-4.10.01-64mb.img`. Extract them with `icon-cli disk <img> get /path <out>`.
+
+| File | Size | What it is |
+|---|---|---|
+| `/boot/ws2_high_boot` | 98 069 | ICON2 workstation kernel, boot types 16 and 18 (MD5 7fd8aea4…) |
+| `/boot/ws2_fsys_boot`, `ws2_hd_boot` | | ICON2 kernels for type 20 and for a local hard disk (not examined here) |
+| `/boot/ws2_emul_nologin` | 85 773 | ICON2 kernel that the ICON3 runs under `icon2_emul` |
+| `/drivers/ws2_fd`, `/drivers/ws2_hd` | 3 803 / 3 588 | ICON2 floppy and hard-disk drivers (QNX 2 load files) |
+| `/sys/machine_test`, `/sys/check_machine` | | Machine identification (QNX 2 load files) |
+| `/sys/icon2_emul` | 28 329 | "Icon Emulator task for the Icon 3": runs an ICON2 kernel on an ICON3 and traps its ports |
+
+**Decompressing `ws2_high_boot` [C].** The format is the same as `ws_boot` (docs/input_video.md §0). The file has a 0x40-byte header. Everything from file 0x40 on is loaded at **D7A8:0000** (the load segment is the word at file 0x142). The stub at file 0x40 copies the image down to 07A8:0000, moves itself to 5000:0000, and expands the 0x9D-RLE stream (file 0x180 onwards) back up to **D7A8:0000**. It then jumps far to **D7D4:0000** (= D7A8:02C0). The decompressed image is 0x1FD80 bytes. The "high" in the name means the kernel lives at 0xD7A80–0xF7800.
+
+Offsets below are into the decompressed image ("img"). For the kernel (task admin), `kern:XXXX` is the IP in CS = D7D4, so img = XXXX + 0x2C0. The image's task table (img 0x138 + 0x40·n, word +8 = CS paragraph, base = para·16 + 0x100) gives:
+
+| Task | img base |
+|---|---|
+| task admin (kernel) | 0x2C0 |
+| fsys admin | 0xAD10 |
+| dev admin (console, keyboard, serial, printer) | 0x10870 |
+| idle | 0x1A740 |
+| net admin | 0x1AFE0 |
+| shared lib | 0x1DB90 |
+
+---
+
+## 1. CPU and clock
+
+- **80186-class, not 286 [C/I].** The kernel uses 186 instructions (`shr ax,4`, `pusha`, `insw` in `ws2_hd`) and no 286 system instructions. It programs an **80186 peripheral control block relocated to F600h**: interrupt controller F620–F63E, timer 0 F650–F656, DMA 0 F6C0–F6CA, DMA 1 F6D0–F6DA, all at their 80186 offsets. `machine_test +c` returns the same CPU code (1) for the ICON and the ICON2 (§8). **This closes HW-1.**
+- **Clock as the ICON [I].** Timer 0 (kern:779D) is set to max count A = B = 0xAEA7, control E003h (continuous, alternating). That is 89 422 counts per A+B cycle. The ICON kernel uses A = FFFFh, B = 5D50h, which is 89 423 counts. So the timer input, and very likely the CPU clock, is the same 7.16 MHz as the ICON's.
+
+## 2. Memory map
+
+| Range | Use | Status |
+|---|---|---|
+| 00000–EFFFF | RAM. The kernel sits at D7A80–F7800, so a 1 MB machine has RAM up to at least EF955 | [C] load address; [I] RAM top |
+| F7800–F7FFF | **ARCNET packet RAM** (COM9026 buffer), segment F780, 512-byte pages | [C] net admin img 0x1C816/0x1C843: `rep movsb` to/from F780:page·0x200 |
+| F8000?–FFFFF | Boot ROM. The kernel reads **F000:FFE2** (a pointer into a ROM data table, §4) | [C] pointer; [I] ROM size |
+| frame buffer | In RAM, at the segment in port F708 (§6) | [C] |
+
+## 3. I/O map
+
+The ICON2 uses **none** of the ICON's ports (F880–FAxx, FFxx). Ports are reached with `mov dx,imm` and also through `inb`/`outb` helpers (`push port; call`), so a `mov dx` scan alone misses about half of them.
+
+| Port(s) | Device | Evidence | Status |
+|---|---|---|---|
+| **F020 / F022 / F024** | Parallel printer: data, status (bit 7 = busy), control (bit 0 = strobe). PC LPT 378/379/37A is used instead when the board probe returns 3 | dev admin img 0x17510–0x175F1 | [C] use; [I] bit names |
+| **F030–F036** | 8255-type PPI #1. F036 = control (80h = all outputs). F032/F034 drive a **4-bit-bus real-time clock** (MSM5832-like: address and data nibbles on F032, strobes on F034 bits 4–7) | kern:59B7–5B5E, BCD conversion at kern:5A2E | [C] use; [I] part |
+| **F040 / F042 / F044 / F046** | PPI #2 / interrupt latches. F040 bits 0–2 = SK, DI, CE# of a **serial RTC** (8-bit BCD registers: write `A0h\|reg` then data; read `reg` then 8 bits from **F042 bit 6**; idle F040 = 07h). F042 = interrupt request bits, F044 = interrupt mask/polarity (§5). F046 is the board-probe register (§7) | kern:5C71–5CFE, kern:5E1D–5F8F | [C] protocol; [I] that it is an RTC chip |
+| **F050 / F054** | **Z8530-class SCC**, control registers of channels B and A (data probably at F052 / F056). The init writes WR9 = 42h / 82h (channel reset), then WR4, 6, 7, 3, 5, 10–15, 1 | dev admin img 0x13503–0x13650 | [C] register order; [I] part and data ports |
+| **F080** | DMA I/O address of the floppy controller (80186 DMA 1 source or destination) | `ws2_fd` code 0x3D7, 0x435 | [C] |
+| F600–F6FF | **80186 PCB** (relocated): F622 EOI, F628 mask, F63A/F63C/F63E INT1/INT2/INT3 control, F650–F656 timer 0, F660–F666 timer 2, F6C0–F6CA DMA 0, F6D0–F6DA DMA 1 | throughout | [C] |
+| **F700** | Video mode. `icon2_emul` keeps bits 0, 1, 2 and 5 (mask 27h). Bit 7 is read as a status bit: kern:553B returns ¬bit 7; the reboot path passes it on to the ROM | kern:553B, img 0x17193; `icon2_emul` handler 0x2390 | [C] |
+| **F702** | Video register, cleared on reboot (scroll / start?) | img 0x1710A | [C] write; [I] meaning |
+| F706, F70A | Video registers (`icon2_emul` shadows them) | `icon2_emul` port table | [C] exist |
+| **F708** | **Display base segment** (read/write). The 16-byte header at seg:0000 holds the palette words; the reboot path writes FFF0h at seg:0002 | kern:5476, img 0x17185 | [C] |
+| F710–F71E | Eight video registers, probably the 16-entry palette (`icon2_emul` shadows them) | `icon2_emul` port table | [I] |
+| F720 / F722 | **I/O-trap registers**, used by the ICON emulator `icon_emul` (docs/input_video.md §5) | `icon2_emul` port table, `icon_emul` | [C] exist |
+| **F7E0** | Sound. The kernel beep toggles bit 4 (18h / 08h) 150 times with a delay loop. `icon2_emul` passes F7E0 through and also traps DMA 0, so samples probably go to F7E0 by DMA 0 (YM3014 DAC) | dev admin img 0x142E5 | [C] beep; [I] DMA |
+| **F7EC** | ARCNET node ID register (read, compared with the wanted ID, rewritten) | net admin img 0x1CA9A | [C] use; [I] meaning |
+| **F7EE / F7EF** | **COM9026 ARCNET**: F7EE = status / interrupt mask, F7EF = command. The ISR masks status with 95h (RI, POR, RECON, TA) and acknowledges POR/RECON with command 1Eh | net admin img 0x1CB84–0x1CC0C | [C] |
+| F7F8 | ARCNET control: bits 0–1 set to enable, cleared to disable or reset | net admin img 0x1CA7F, 0x1CB5F | [C] use; [I] meaning |
+| **F7F0 / F7F2** | **Keyboard and trackball interface**, AT-keyboard-like. F7F0 = control / status (bit 4 = byte ready; commands written 06h, 07h, 08h, 0Ch, 0Eh, 80h). F7F2 = data. The kernel sends bytes and expects FAh (ACK) or FEh (resend). Received bytes F1h–F4h start multi-byte packets, probably the trackball | dev admin img 0x1622D–0x164C1, 0x17022 | [C] use; [I] protocol |
+| F7F4 | Keyboard interface, written 80h at init | img 0x1702F | [C] write |
+| **F7FC** | Interrupt status for 80186 INT1: bits 0–1 → keyboard (int 61h), bit 2 → int 5Dh | kern:5E7B | [C] |
+| 3F2 / 3F4 / 3F5 / 3F7 | **PC-style 765-class floppy controller** (DOR, MSR, data, DIR / data rate), with DMA through 80186 DMA 1 and the F080 port | `ws2_fd`, kern:55C7–5700 (the probe when the board returns 3) | [C] |
+| base+0…7, 3F6 | **AT task-file hard-disk controller**: READ SECTORS 20h, SDH = A0h \| drive·10h, `insw` PIO of 256 words, device control at 3F6. The base comes from the driver's mount arguments | `ws2_hd` code 0x7B2–0x8EF | [C]; base [I] (1F0?) |
+
+## 4. The ROM interface: what a replacement ROM must provide
+
+**4.1 Handoff [C].** The netboot protocol is the ICON's (ICON_firmware.md §6). The fileserver's `bootsnd` serves types 16/18 → `ws2_high_boot` and 20 → `ws2_fsys_boot` from `/config/boot_config`. On an ICON the ROM enters the image with **ES:BX = load segment:0000** (captured in icon-emu: ES:BX = 0070:0000 for `ws_boot`). The ICON2 stub saves AX, ES and BX and restores them before jumping to the kernel. At kern:0000 the kernel does:
+
+- `[ES:BX+48h] := AX`. So the ROM passes the **boot server's node ID in AX** (Rel 2.11 ICON ROMs store it at +48h themselves).
+- SS := `[ES:BX+6]`. ES:BX is the start of the image (D7A8:0000), its "sysblock". The kernel keeps a far pointer to it at **0000:0180**.
+
+**4.2 ROM data table [C].** The kernel reads `T = word [F000:FFE2]` and then:
+
+| Read | Use |
+|---|---|
+| `[F000:T−6]` | The **int 5Ch handler**. The vector is set to `(F000 + [T−6]>>4) : 0000` (kern:002D–0048) |
+| `[F000:T−4]` | Base of the **keyboard translation tables** in ROM. dev admin builds sub-table pointers by adding the sizes at its DS:25BF, and looks up scan codes in 4-byte entries (img 0x16563–0x16600) |
+| `[F000:T−4Eh]` | **Warm-boot entry**. The reboot path (img 0x170DB) clears RAM, sets F700 = 20h, and jumps far through it with BP bit 13 = F700 bit 7 |
+| `[F000:T + n]` | Any word: a kernel call returns it to user programs (kern:5514). Which offsets programs ask for is not known yet |
+
+**4.3 int 5Ch [C].** The kernel hooks int 5Ch (kern:582B). It serves functions **4Ah–64h** itself (table kern:5858: 4A/4B = RTC read/set, 4C, 4D, 4E, 60–64) and passes **everything below 4Ah to the ROM handler**. On the ICON these low functions live in the kernel, so their meanings can be taken from the ICON kernel (`ws_boot` dispatcher at kern:72E7) and from docs/nvram_rtc_disk_install.md §1.2. The ICON2 software calls:
+
+| fn | Meaning (from the ICON kernel) | ICON value | ICON2 value needed |
+|---|---|---|---|
+| 12h | constant | 2 | unknown |
+| **13h** | **machine kind** (§8) | 1 | **3** |
+| 15h | write sysblock word: `[sys + a] := b`, a ≤ 9Fh | | same |
+| 1Bh | read sysblock word `[sys + a]` | | same |
+| 1Ch / 1Dh, 24h / 25h | read / write sysblock +6Eh / +70h | | same |
+| 2Ch / 2Dh | NVRAM write (needs the key) / read word n | | same, from the ICON2 NVRAM |
+| 33h–3Ah, 3Ch, 3Eh–41h | NVRAM field accessors (boot type, node, server, loader nibble, serial numbers, monitor) | | same |
+| 3Dh | constant | FF00h | unknown |
+| **48h** | NVRAM health. `check_machine` prints "NVRAM malfunction" if it returns FFFFh | 0 | 0 if OK |
+| 49h | set the NVRAM write key (sysblock +56h) | | same |
+
+Calling convention [C]: the caller does `mov ax,fn ; int 5Ch` inside a near stub, so the C arguments are at [BP+10h] and [BP+12h] in the handler (after it pushes ES, BX and BP).
+
+**4.4 What else the ROM must have done [I].** It must relocate the PCB to F600, set up the display (F708, F700, palette header), and load the image by netboot. Like the ICON loader, it probably also leaves the 16-byte first boot packet (server node, server task, poller node) at 0060:0000.
+
+## 5. Interrupts [C]
+
+| 80186 source | Vector | Handler | Devices |
+|---|---|---|---|
+| Timer 0 | 08h | kern:77F9 | system tick (§1) |
+| INT1 (F63A) | 0Dh | kern:5E7B | F7FC dispatcher: keyboard (int 61h), bit 2 → int 5Dh. EOI 0Dh |
+| INT2 (F63C) | 0Eh | net admin img 0x1CB84 | COM9026 ARCNET (the same code also hooks int 79h, purpose [I] unknown) |
+| INT3 (F63E) | 0Fh | three variants, chosen by the board probe (§7) | F042/F044 latches. EOI 0Fh |
+
+The INT3 variants:
+
+- **Probe 3** (kern:5F0E): request = F042 & ¬F044. Bit 0 → int 66h, 1 → 54h, 2 and 3 → 5Eh, 4 → 5Bh (the active-high latches).
+- **Probe 1** (kern:5EB2): F042 | F044 is active low. Bit 2 → 66h, 3 → 5Fh, 0 → 5Eh, 1 → 5Bh.
+- **Otherwise** (kern:5F81): F044 = FFh and everything goes to int 5Eh.
+
+The kernel unmasks INT1 and INT3 by `F628 &= FF5Fh`. `ws2_hd` and `ws2_fd` hook their interrupts through F044.
+
+## 6. Display (partial)
+
+- The frame buffer is ordinary RAM at the segment in **F708**. A kernel call (kern:5476) sets F708 and writes the 16-byte header (palette words) at seg:0000 [C].
+- F700 low bits select the mode. docs/input_video.md §5 has the `icon_emul` facts: F700 low 3 bits, F708 = segment − 2 with a 4-word palette header, and the ICON→ICON2 colour table [C].
+- The manual gives 640×240×1, 320×240×2 and ×2/×4 bit-planes with 16 of 4096 colours [Man]. The exact bit layouts are open (§9).
+
+## 7. Board variants: the kernel's probe (kern:7988) [C]
+
+The same kernel adapts to three boards:
+
+1. Read **F046**. If `F046 & FEh` = FEh (nothing there), program PPI #1 (F036 = 80h), write 0Ch to F034 and read it back. If it echoes, the result is **2**.
+2. Otherwise write ABh to PC LPT port **378h**. If it echoes, the result is **3**; if not, **1**.
+
+The result sets sysblock +9Eh bits 0–2 (`machine_test +b`, and `+s` wants 3), the printer ports, the INT3 handler and the RTC driver:
+- Result 3: a PC LPT at 378 and the PC FDC at 3F2 are probed (kern:55A3), which sets sysblock +5Eh bits 2 and 6. The RTC is the serial one on F040.
+- Results 1 and 2: the 4-bit RTC on F030 (kern:58E6).
+
+Which variant a stock ICON2, an ICON2 with the I/O Module, or the ICON3 running `icon2_emul` reports is not known (§9).
+
+## 8. Machine identification [C]
+
+`machine_test` (v91.08) calls int 5Ch **fn 13h** for the machine kind *k* and maps it:
+
+| *k* | Machine | `+t` | `+c` |
+|---|---|---|---|
+| 1 | ICON | 0 | 1 |
+| 2 | — | "not implemented on this machine" | — |
+| **3** | **ICON2** | **1** | **1** |
+| 4 | ICONNET 286 | 2 | 2 |
+| 5 | ICONNET 386 | 2 | 3 |
+| 6 | ICON3 | 3 | 3 |
+
+The other options read sysblock words through fn 1Bh (sysblock = the image start, far pointer at 0:0180):
+
+- **+5Eh** (from kernel word [637h], kern:5456): bits 0–2 = base machine type (`+b`), 3–5 = keyboard type (`+k`), 6–7 = drive 1 (1 = floppy `+F1`, 2 = ST-506 `+H1`), 8–9 = drive 2 (`+F2` / `+H2`). On *k* = 3 these answers are given only if NVRAM w0 bits 12–15 = 2.
+- **+9Eh** (from kernel word [639h], kern:545D): bits 0–2 = board probe (§7). `+m` = ((v & F8h)>>3 + (v>>8)) · 64 KB.
+- **+4Ah**: must be ≥ F0h for `+f` / `+b` (unchanged from the ICON).
+- **`+s` (solo ICON2)** = *k* = 3, +9Eh bits 0–2 = 3 and own node = 1. `check_machine` uses the same test.
+
+## 9. Open questions that block emulation
+
+1. **The ROM keyboard tables** at `[T−4]` (§4.2). dev admin translates every scan code through them, so a replacement ROM has to supply them. They have to be rebuilt from the sub-table sizes at dev admin DS:25BF and the lookup code (img 0x165D7–0x16793), plus a scan-code set.
+2. **The rest of the ROM data table.** The keyboard tables and warm boot are known. Which `[T+n]` words do user programs read through kern:5514?
+3. **int 5Ch fn 12h and 3Dh on an ICON2**, and whether the ICON2 NVRAM has the same 16-word layout (`machine_test` wants w0 bits 12–15 = 2 on an ICON2).
+4. **Keyboard / trackball protocol** on F7F0/F7F2/F7F4: the command bytes, the F1–F4 packets and the trackball scaling.
+5. **Video:** the meaning of the F700 bits, F702/F706/F70A, F710–F71E and the header at F708:0000, and the 1/2/4 bpp frame-buffer layouts. The `icon2_emul` port handlers (its data segment 0xE2C onwards: port, shadow, in-byte, in-word, out-byte, out-word) model these and are the best next source.
+6. **Which board variant (§7) is a stock ICON2**, what F046 is, and the bit assignments of F042/F044 and F7FC bit 2.
+7. **Sound:** the F7E0 bits and the DMA 0 sample format (YM3014).
+8. **ARCNET details:** F7EC/F7F8 semantics and the reset sequence. The COM9026 itself can reuse `devices/arcnet.rs`.
+9. **The hard-disk base port** for `ws2_hd` (from its mount arguments in `ws2_hd_boot` or `sys.init`), and the `ws2_fd` writes to F040 bit 7 and F050 around DMA setup.
+10. **`ws2_fsys_boot` and `ws2_hd_boot`**: check that they use the same port map.
+
+A dump of the real ICON2 ROM (FW-3) would answer 1–3 at once.
