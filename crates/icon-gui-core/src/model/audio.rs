@@ -82,9 +82,10 @@ fn start(queue: Arc<Mutex<VecDeque<f32>>>, rate: &AtomicU32) -> Option<cpal::Str
     }
     let config: cpal::StreamConfig = config.into();
     let channels = config.channels as usize;
+    let sample_rate = config.sample_rate;
     let stream = device
         .build_output_stream(
-            &config,
+            config,
             move |out: &mut [f32], _| {
                 let mut q = queue.lock().unwrap();
                 for frame in out.chunks_mut(channels) {
@@ -97,6 +98,6 @@ fn start(queue: Arc<Mutex<VecDeque<f32>>>, rate: &AtomicU32) -> Option<cpal::Str
         )
         .ok()?;
     stream.play().ok()?;
-    rate.store(config.sample_rate.0, Ordering::Release);
+    rate.store(sample_rate, Ordering::Release);
     Some(stream)
 }

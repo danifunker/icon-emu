@@ -20,9 +20,12 @@ thread_local! {
     static PROVIDERS: RefCell<HashMap<isize, IRawElementProviderSimple>> = RefCell::default();
 }
 
+/// COM objects must be `Send + Sync` and `HWND` is neither: the window is
+/// kept as its handle's value (UI Automation calls in on the window's
+/// thread: `ProviderOptions_UseComThreading`).
 #[implement(IRawElementProviderSimple)]
 struct IdProvider {
-    hwnd: HWND,
+    hwnd: isize,
     id: String,
 }
 
@@ -44,7 +47,7 @@ impl IRawElementProviderSimple_Impl for IdProvider_Impl {
     }
 
     fn HostRawElementProvider(&self) -> Result<IRawElementProviderSimple> {
-        unsafe { UiaHostProviderFromHwnd(self.hwnd) }
+        unsafe { UiaHostProviderFromHwnd(HWND(self.hwnd as *mut _)) }
     }
 }
 
@@ -65,7 +68,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _i
             let key = hwnd.0 as isize;
             let provider = PROVIDERS.with(|p| p.borrow().get(&key).cloned()).or_else(|| {
                 let id = IDS.with(|ids| ids.borrow().get(&key).cloned())?;
-                let p: IRawElementProviderSimple = IdProvider { hwnd, id }.into();
+                let p: IRawElementProviderSimple = IdProvider { hwnd: hwnd.0 as isize, id }.into();
                 PROVIDERS.with(|m| m.borrow_mut().insert(key, p.clone()));
                 Some(p)
             });
