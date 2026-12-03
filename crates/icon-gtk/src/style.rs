@@ -23,6 +23,12 @@ button.icon-on { background-color: alpha(@accent_bg_color, 0.28); }
 /* A menu entry built from the controller's model. */
 .icon-menu button { padding: 4px 10px; min-height: 26px; }
 .icon-menu-heading { font-weight: bold; opacity: 0.6; padding: 6px 10px 2px 10px; }
+/* A disabled control that still shows its reason (window::set_enabled). */
+.icon-disabled { opacity: 0.45; }
+button.icon-disabled:hover, button.icon-disabled:active { background-color: transparent; background-image: none; box-shadow: none; }
+button.suggested-action.icon-disabled:hover, button.pill.icon-disabled:hover { background-color: @accent_bg_color; }
+/* A chevron pointing back. */
+.icon-flip { transform: scaleX(-1); }
 .icon-section-row { padding: 6px 4px; }
 .icon-printout { background-color: alpha(currentColor, 0.06); }
 ";

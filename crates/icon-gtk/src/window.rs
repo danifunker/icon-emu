@@ -97,7 +97,9 @@ impl MainWindow {
         let leading = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         header.pack_start(&leading);
         let trailing = gtk::Box::new(gtk::Orientation::Horizontal, 2);
-        let primary = gtk::MenuButton::builder().icon_name("open-menu-symbolic").tooltip_text("Menu").menu_model(&crate::menu::primary()).primary(true).build();
+        let primary = gtk::MenuButton::builder().icon_name("open-menu-symbolic").tooltip_text("Menu").primary(true).build();
+        // Built each time it opens, from the controller's state.
+        primary.set_create_popup_func(|mb| mb.set_popover(Some(&crate::menu::primary())));
         primary.set_widget_name("main.menu");
         header.pack_end(&primary);
         header.pack_end(&trailing);
@@ -574,8 +576,21 @@ pub fn button_with(image: Option<gtk::Image>, label: &str, id: &str) -> gtk::But
 }
 
 /// Enabled or not, with the reason as the tooltip (else `tip`).
+///
+/// Not GTK's insensitive state: GTK gives an insensitive widget no pointer
+/// events, so its tooltip would never show. A disabled control looks
+/// disabled and says so to assistive technology; clicking it does nothing
+/// but repeat the reason (the controller refuses the action with a toast).
 pub fn set_enabled(w: &gtk::Widget, e: &Enabled, tip: &str) {
-    w.set_sensitive(e.is_yes());
+    let off = !e.is_yes();
+    if off != w.has_css_class("icon-disabled") {
+        if off {
+            w.add_css_class("icon-disabled");
+        } else {
+            w.remove_css_class("icon-disabled");
+        }
+        w.update_state(&[gtk::accessible::State::Disabled(off)]);
+    }
     let text = e.reason().unwrap_or(tip);
     let want = (!text.is_empty()).then_some(text);
     if w.tooltip_text().as_deref() != want {
