@@ -751,8 +751,11 @@ struct Sizer {
     last: Cell<(i32, i32)>,
     /// A resize was seen and has not settled yet: which way it went.
     moving: Cell<Option<bool>>,
-    /// Our own resize: not the user's.
-    ours: Cell<Option<(i32, i32)>>,
+    /// Our own resize, as asked for and when: not the user's.
+    ours: Cell<Option<((i32, i32), Instant)>>,
+    /// What a size asked for comes out larger by (the window's decorations,
+    /// in some GTK versions): learned from our own resizes.
+    delta: Cell<(i32, i32)>,
 }
 
 impl Sizer {
@@ -795,8 +798,10 @@ impl Sizer {
     fn set(&self, window: &adw::ApplicationWindow, w: f64, h: f64) {
         let (w, h) = (w as i32, h as i32);
         if (w, h) != (window.width(), window.height()) {
-            self.ours.set(Some((w, h)));
-            window.set_default_size(w, h);
+            let (dw, dh) = self.delta.get();
+            let ask = (w + dw, h + dh);
+            self.ours.set(Some((ask, Instant::now())));
+            window.set_default_size(ask.0, ask.1);
         }
     }
 
@@ -811,7 +816,6 @@ impl Sizer {
         let (w, h) = chrome::window_for_screen(720.0, cw, ch, sw, sh);
         Self::log("open", window, page, (sw, sh), (w, h));
         self.set(window, w, h);
-        self.last.set((w as i32, h as i32));
         self.opened.set(true);
         true
     }
@@ -829,8 +833,13 @@ impl Sizer {
         let now = (window.width(), window.height());
         let last = self.last.replace(now);
         if now != last {
-            if self.ours.get() == Some(now) {
-                self.ours.set(None);
+            // Our own resize landed: learn how what was asked for and what
+            // the window reports differ, so the next one lands exactly.
+            if let Some((ask, _)) = self.ours.take().filter(|(_, at)| at.elapsed() < Duration::from_secs(1)) {
+                let d = (ask.0 - now.0, ask.1 - now.1);
+                if d.0.abs() <= 64 && d.1.abs() <= 64 {
+                    self.delta.set(d);
+                }
                 return;
             }
             let by_width = (now.0 - last.0).abs() >= (now.1 - last.1).abs();
