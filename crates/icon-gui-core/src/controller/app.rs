@@ -2259,6 +2259,8 @@ mod tests {
             assert!(icon_core::solo::is_patched(&icon_core::files::read_file(&mut img, off, "/boot/hd_boot", false).unwrap()));
             assert!(icon_core::files::read_file(&mut img, off, "/boot/hd_boot.orig", false).is_ok());
         }
+        drop(a);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Make a solo network on a copy of `ICON_TEST_DISK` through the wizard
@@ -2266,7 +2268,8 @@ mod tests {
     /// `unpatch` (the README's undo), boot it with `ram` KB, log in as root
     /// and start House's editor; the screen after 15 seconds. `None` without
     /// a disk or a ROM.
-    fn boot_and_edit(tag: &str, ram: u32, unpatch: bool) -> Option<(String, AppController)> {
+    /// The disk copy (68 MB) is deleted before it returns.
+    fn boot_and_edit(tag: &str, ram: u32, unpatch: bool) -> Option<String> {
         let disk = std::env::var_os("ICON_TEST_DISK").map(PathBuf::from)?;
         let rom_path = std::env::var_os("ICON_TEST_ROM").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("../../web/rom/icon1_rom_rel2.11_combined.bin"));
         let Ok(rom) = std::fs::read(&rom_path) else {
@@ -2324,7 +2327,10 @@ mod tests {
         if let Some(dir) = std::env::var_os("ICON_TEST_SHOT") {
             std::fs::write(PathBuf::from(dir).join(format!("{tag}.ppm")), crate::controller::script::ppm(&a.screen(0), SCREEN_W, SCREEN_H)).unwrap();
         }
-        Some((a.net.screen_text(0), a))
+        let screen = a.net.screen_text(0);
+        drop(a);
+        let _ = std::fs::remove_dir_all(&dir);
+        Some(screen)
     }
 
     /// With a real 4.10.05 disk (`ICON_TEST_DISK`; a copy is used) and the
@@ -2335,7 +2341,7 @@ mod tests {
     /// on it, no error).
     #[test]
     fn a_solo_disk_boots_and_runs_the_editor() {
-        let Some((screen, _)) = boot_and_edit("solo-boot", 1024, false) else { return };
+        let Some(screen) = boot_and_edit("solo-boot", 1024, false) else { return };
         assert!(!screen.contains("SHARED LIBRARY NOT MOUNTED") && !screen.contains("No memory"), "the editor did not start:\n{screen}");
         assert!(!screen.contains("/util/edit"), "the shell is still on the screen:\n{screen}");
     }
@@ -2344,7 +2350,7 @@ mod tests {
     /// stops with SHARED LIBRARY NOT MOUNTED. What the kernel patch is for.
     #[test]
     fn an_unpatched_fileserver_cannot_run_the_editor() {
-        let Some((screen, _)) = boot_and_edit("unpatched-boot", 1024, true) else { return };
+        let Some(screen) = boot_and_edit("unpatched-boot", 1024, true) else { return };
         assert!(screen.contains("SHARED LIBRARY NOT MOUNTED"), "expected the unpatched kernel's error:\n{screen}");
     }
 
@@ -2352,7 +2358,7 @@ mod tests {
     /// leave too little memory for House's editor: QNX says so.
     #[test]
     fn a_solo_icon_with_512_kb_runs_out_of_memory_for_the_editor() {
-        let Some((screen, _)) = boot_and_edit("solo-512", 512, false) else { return };
+        let Some(screen) = boot_and_edit("solo-512", 512, false) else { return };
         assert!(screen.contains("No memory"), "{screen}");
     }
 
