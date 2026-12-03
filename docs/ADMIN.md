@@ -282,7 +282,7 @@ The `&` matters: `win_mgr` is a server that never finishes, so without it the sh
 
 **Without that first step Tour shows a broken title screen** (the lettering and a frame, a small empty box at the top right, no text) and goes no further. Tour then starts the window manager itself, which QNX loads just after Tour's data. When Tour's buffers grow, QNX moves its data segment in the middle of Tour's start-up, and Tour puts back a segment register (ES) it saved before the move. The window library builds every request through ES, so the window manager gets zeros and refuses to make Tour's window. It prints `create_window returned -24`, and then the wrong error text: Tour's own message table is off by one, so window-create failures say `set_window_coord()` and coordinate failures say `load_icon()`. This is the program's behaviour, not the emulator's.
 
-`/oess/tourcntrl`, the OESS launcher, just returns to the prompt when run from the shell. Tour's background comes out olive rather than the dark blue it asks for: Tour never tells the window manager the monitor type, so the window manager treats the screen as monochrome and writes a grey level (3) into the palette.
+`/oess/tourcntrl`, the OESS launcher, just returns to the prompt when run from the shell. Tour asks for white on dark blue. It never tells the window manager the monitor type itself, so the window manager uses the one it read from NVRAM word 13 at start-up (bit 0 set = monochrome; see [the NVRAM notes](nvram_rtc_disk_install.md)). If a machine's NVRAM has that bit set, the window manager turns each colour into a grey level, and Tour's dark blue becomes palette value 3, which shows as olive. The built-in NVRAM has the bit clear, as real ICONs do.
 
 ## QDOS (MS-DOS)
 

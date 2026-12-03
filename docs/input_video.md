@@ -439,7 +439,7 @@ The emulator renders the icon_emul levels with red and blue exchanged: `0:000 1:
 
 **Monochrome:**
 - `int 5Ch` function 0Eh (set colour, kern:748B) maps a 2-bit-per-component RGB to a nibble through the 64-byte table at kern:755D. It uses the high nibble (a grey level) when `sys+6Eh` bit 2 is set [C].
-- FA8A (latch) is 0 for B/W and 1 for colour monitors [C: win_mgr 0x4EC7/0x4EFB; dev:2C93 writes `~sys+6Eh & 1`]. **[I]** It selects the composite/mono vs RGB output. (Note: `sys+6Eh` is NVRAM w13's low byte, so dev's `~sys+6Eh & 1` is 1 only when w13 bit 0 is 0, i.e. ICON Monochrome, `…E`; the meaning of FA8A is still open.)
+- FA8A (latch) is 0 for B/W and 1 for colour monitors [C: win_mgr 0x4EC7/0x4EFB; dev:2C93 writes `~sys+6Eh & 1`]. **[I]** It selects the composite/mono vs RGB output. (Note: `sys+6Eh` is NVRAM w13's low byte, so dev's `~sys+6Eh & 1` is 1 only when w13 bit 0 is 0, i.e. ICON Monochrome, `…E`; the meaning of FA8A is still open. `win_mgr` reads the same bit as its monitor type at start-up, bit 0 set = monochrome, so dev and `win_mgr` agree on FA8A = 1 for "colour"; real Roland Colour NVRAMs have w13 = EBFA, bit 0 clear. See the NVRAM notes, §(c).)
 - **The kern:755D table** (64 bytes, read from a running 4.10.05 workstation), indexed by `c16 | c14<<2 | c12<<4` (the top two bits of each 0–7D00h component). The low nibble is the RGB monitor's colour; the high nibble is a grey level, black `0` to white `F`, rising with brightness (green weighs most, then red, then blue) [C]:
   ```
   00 14 34 5c 32 46 66 8e 52 66 86 ae 7a 8e ae ce

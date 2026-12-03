@@ -209,12 +209,16 @@ pub mod presets {
 
     /// ICON fileserver, node 1: floppy then hard disk, 512 KB.
     /// Both presets have a Roland Colour CC-141 monitor, as the two real
-    /// NVRAMs read so far do: w13 bits 2-3 = 2 (FFFB) and w8 high byte (CRTC
-    /// R7) = 3C. An unprogrammed w13 (FFFF) would read as Roland mono.
+    /// NVRAMs read so far do: w13 = EBFA, the real machines' word (bits 2-3 =
+    /// 2), and w8 high byte (CRTC R7) = 3C. w13 bit 0 must be clear: the
+    /// window manager (`/sys/win_mgr`) reads it from the system block (+6Eh)
+    /// at start-up and, when it is set, runs in monochrome and turns every
+    /// colour a program asks for into a grey level. An unprogrammed w13
+    /// (FFFF) would read as Roland mono.
     pub fn fileserver() -> [u16; 16] {
         [
             0x998A, 0x5173, 0x3C01, 0x5173, 0x3C01, 0x2838, 0x442C, 0x0041,
-            0x3C3C, 0x0300, 0x0101, 0xF4F4, 0x0000, 0xFFFB, 0xFFFF, 0xFFFF,
+            0x3C3C, 0x0300, 0x0101, 0xF4F4, 0x0000, 0xEBFA, 0xFFFF, 0xFFFF,
         ]
     }
 
@@ -225,7 +229,7 @@ pub mod presets {
     pub fn workstation() -> [u16; 16] {
         [
             0xEC2E, 0x5173, 0x3C02, 0x5173, 0x3C02, 0x2838, 0x442C, 0x0041,
-            0x3C3C, 0x0300, 0x1001, 0xF4F4, 0x0001, 0xFFFB, 0xFFFF, 0xFFFF,
+            0x3C3C, 0x0300, 0x1001, 0xF4F4, 0x0001, 0xEBFA, 0xFFFF, 0xFFFF,
         ]
     }
 }
