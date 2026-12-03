@@ -296,7 +296,7 @@ impl MainWindow {
     /// The test hook's `shot:`: this window, with its screen showing `rgba`.
     pub fn shot(&self, rgba: &[u8], path: &std::path::Path) -> Result<(), String> {
         let screen = crate::shot::Screen { view: &self.display, rgba, pill: Some(self.hint.view()) };
-        crate::shot::save(&self.window, Some(screen), path)
+        crate::shot::save(&self.window, Some(screen), &[&self.library], path)
     }
 
     /// The test hook's `size:`: resize the window as a drag would, so it
