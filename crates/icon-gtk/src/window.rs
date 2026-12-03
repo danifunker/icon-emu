@@ -390,9 +390,7 @@ impl MainWindow {
 
     fn rebuild_library(&self) {
         self.syncing.set(true);
-        while let Some(c) = self.list.first_child() {
-            self.list.remove(&c);
-        }
+        crate::form::clear(&self.list);
         for item in self.rows.borrow().iter() {
             self.list.append(&library_row(item));
         }
@@ -441,9 +439,7 @@ impl MainWindow {
 
     fn build_summary(&mut self, ctl: &AppController, s: Summary) {
         let b = &self.summary_box;
-        while let Some(c) = b.first_child() {
-            b.remove(&c);
-        }
+        crate::form::clear(b);
         // The screen as it was when the machine was switched off, dimmed.
         match (ctl.last_screen(ctl.selected()), &s.last_screen) {
             (Some((px, _)), Some(caption)) => {

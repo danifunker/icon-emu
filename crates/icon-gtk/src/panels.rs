@@ -67,9 +67,7 @@ impl PropsWindow {
         self.window.set_title(Some(&view.title));
         let old = self.shown.borrow_mut().take();
         if old.as_ref().is_none_or(|o| o.sections.iter().map(|s| (&s.title, &s.summary)).ne(view.sections.iter().map(|s| (&s.title, &s.summary)))) {
-            while let Some(c) = self.list.first_child() {
-                self.list.remove(&c);
-            }
+            crate::form::clear(&self.list);
             for s in &view.sections {
                 self.list.append(&section_row(s));
             }

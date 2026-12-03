@@ -149,9 +149,7 @@ impl FilesWindow {
         }
         let old = self.shown.take();
         if old.as_ref().is_none_or(|o| o.sources != view.sources || o.source != view.source) {
-            while let Some(c) = self.source.first_child() {
-                self.source.remove(&c);
-            }
+            crate::form::clear(&self.source);
             let d = form::choice(ids::FILES_SOURCE, &view.sources, (!view.sources.is_empty()).then_some(view.source));
             d.set_size_request(300, -1);
             self.source.append(&d);
@@ -166,9 +164,7 @@ impl FilesWindow {
             self.build_copy_bar(ctl, view);
         }
         if old.as_ref().is_none_or(|o| o.entries != view.entries || o.path != view.path || o.source != view.source) {
-            while let Some(c) = self.list.first_child() {
-                self.list.remove(&c);
-            }
+            crate::form::clear(&self.list);
             for e in &view.entries {
                 let glyph = if e.is_dir {
                     Glyph::Folder
@@ -198,9 +194,7 @@ impl FilesWindow {
     /// The folder tree from the controller's flat list (depth-first, as far
     /// as it is expanded): click a folder to open it, its chevron to fold it.
     fn fill_tree(&self, view: &FilesView) {
-        while let Some(c) = self.tree.first_child() {
-            self.tree.remove(&c);
-        }
+        crate::form::clear(&self.tree);
         for t in &view.tree {
             let b = gtk::Box::new(gtk::Orientation::Horizontal, 4);
             b.set_margin_start(t.depth as i32 * 14);
@@ -238,9 +232,7 @@ impl FilesWindow {
     }
 
     fn build_copy_bar(&self, ctl: &AppController, view: &FilesView) {
-        while let Some(c) = self.copy.first_child() {
-            self.copy.remove(&c);
-        }
+        crate::form::clear(&self.copy);
         let Some(c) = &view.copy else { return };
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         bar.append(&gtk::Label::new(Some(&format!("Copy {} to", c.what))));

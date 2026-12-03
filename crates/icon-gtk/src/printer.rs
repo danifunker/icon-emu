@@ -124,9 +124,7 @@ impl PrinterWindow {
         let captions: Vec<String> = view.printouts.iter().map(|p| p.caption.clone()).collect();
         let sel = view.selected.and_then(|id| view.printouts.iter().position(|p| p.id == id));
         if old.as_ref().is_none_or(|o| o.printouts.iter().map(|p| &p.caption).ne(captions.iter()) || o.selected != view.selected) {
-            while let Some(c) = self.tray.first_child() {
-                self.tray.remove(&c);
-            }
+            crate::form::clear(&self.tray);
             let d = form::choice(ids::PRINTER_LIST, &captions, sel);
             d.set_size_request(320, -1);
             d.set_sensitive(!captions.is_empty());
