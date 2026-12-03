@@ -13,9 +13,9 @@ icon-printer = { path = "../icon-printer" }
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.154"
-toml = "0.9"
+toml = "1"
 # Speaker and speech output. Not a UI toolkit; each shell only asks for sound on or off.
-cpal = { version = "0.16", optional = true }
+cpal = { version = "0.18", optional = true }
 
 [features]
 default = ["audio"]

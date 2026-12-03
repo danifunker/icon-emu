@@ -109,8 +109,8 @@ impl NvramWindow {
         let pos = [win::scroll_pos(ui.scrolls[0]), win::scroll_pos(ui.scrolls[1])];
         settings_page(&ui, &view);
         advanced_page(&ui, app, &view);
-        for i in 0..2 {
-            win::scroll_to(ui.scrolls[i], if first { 0 } else { pos[i] });
+        for (&scroll, &at) in ui.scrolls.iter().zip(&pos) {
+            win::scroll_to(scroll, if first { 0 } else { at });
         }
         if let Some(h) = focus.and_then(|id| win::find(ui.hwnd, &id)) {
             win::focus(h);
