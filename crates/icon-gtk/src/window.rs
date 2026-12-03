@@ -143,7 +143,9 @@ impl MainWindow {
         register(ids::WINDOW, &window);
         window.connect_close_request(|_| app::close_requested());
         window.connect_is_active_notify(|w| {
-            if !w.is_active() {
+            if w.is_active() {
+                app::window_active();
+            } else {
                 app::window_inactive();
             }
         });

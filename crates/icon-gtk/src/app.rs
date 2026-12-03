@@ -237,21 +237,33 @@ fn app_active() -> bool {
 
 /// A window of ours went inactive. If none of ours is active (the app is no
 /// longer in front, not just another of its windows), every key is let go
-/// at once, and exclusive mode after a moment: a desktop asks whether the
-/// app may have its shortcuts (GNOME, the first time) in a dialog of its
-/// own, and answering it must not cost the capture that asked.
+/// at once, and exclusive mode after a moment. Not while the desktop asks
+/// whether the app may have its shortcuts (GNOME, the first time): that
+/// prompt takes the focus for as long as the user takes to answer, and
+/// answering it must not cost the capture that asked.
 pub fn window_inactive() {
     later(|| {
         if app_active() {
             return;
         }
         screen_focus_lost();
-        glib::timeout_add_local_once(Duration::from_secs(3), || {
-            if !app_active() {
-                lost_app();
+        fn check() {
+            if app_active() {
+                return;
             }
-        });
+            if crate::display::asking_for_shortcuts() {
+                glib::timeout_add_local_once(Duration::from_millis(500), check);
+                return;
+            }
+            lost_app();
+        }
+        glib::timeout_add_local_once(Duration::from_secs(3), check);
     });
+}
+
+/// A window of ours is in front again.
+pub fn window_active() {
+    crate::display::prompt_answered();
 }
 
 /// The app is no longer in front: let go of every key, and of the mouse.
