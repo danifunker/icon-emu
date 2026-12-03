@@ -165,7 +165,7 @@ fn script_step() {
                 match window.as_deref() {
                     None => s.win.shot(&rgba, &path),
                     Some("fullscreen.window") => match &s.full {
-                        Some(f) => crate::shot::save(&f.window, Some(crate::shot::Screen { view: &f.display, rgba: &rgba, pill: Some(f.hint.view()) }), &path),
+                        Some(f) => crate::shot::save(&f.window, Some(crate::shot::Screen { view: &f.display, rgba: &rgba, pill: Some(f.hint.view()) }), &[], &path),
                         None => Err("full screen is not up".into()),
                     },
                     Some(id) => {
@@ -173,7 +173,7 @@ fn script_step() {
                         use objc2_app_kit::NSUserInterfaceItemIdentification;
                         let windows = NSApplication::sharedApplication(mtm()).windows();
                         match windows.iter().find(|w| w.identifier().is_some_and(|i| i.to_string() == id)) {
-                            Some(w) => crate::shot::save(&w, None, &path),
+                            Some(w) => crate::shot::save(&w, None, &[], &path),
                             None => Err(format!("no window {id}")),
                         }
                     }
