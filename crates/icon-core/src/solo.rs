@@ -245,6 +245,15 @@ mod tests {
         if let Some(expect) = std::env::var_os("ICON_TEST_PATCHED") {
             assert_eq!(patched, std::fs::read(expect).unwrap(), "same bytes as patch_hdboot.py");
         }
+        // The same disk patched by patch_hdboot.py and rb-cli
+        // (`ICON_TEST_PATCHED_DISK`): the same /boot/hd_boot, byte for byte.
+        if let Some(other) = std::env::var_os("ICON_TEST_PATCHED_DISK") {
+            let mut img2 = crate::devices::wd1002::Disk::hard_auto(std::fs::read(other).unwrap()).data;
+            let off2 = files::select(&img2, 0).unwrap();
+            let theirs = files::read_file(&mut img2, off2, "/boot/hd_boot", false).unwrap();
+            assert!(is_patched(&theirs), "the patched disk's /boot/hd_boot is not patched");
+            assert_eq!(patched, theirs, "the same /boot/hd_boot as the disk patched by patch_hdboot.py");
+        }
         let done = prepare_disk(&mut img, off, 0).unwrap();
         assert!(done[0].starts_with("patched"), "{done:?}");
         assert_eq!(files::read_file(&mut img, off, "/boot/hd_boot.orig", false).unwrap(), hd);
