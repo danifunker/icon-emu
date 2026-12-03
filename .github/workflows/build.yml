@@ -41,6 +41,7 @@ on:
       - "Cargo.lock"
       - "rust-toolchain.toml"
       - "scripts/dist/**"
+      - "web/**"
       - "docs/HEADLESS.md"
       - "LICENSE"
       - "THIRD_PARTY.md"
@@ -452,6 +453,40 @@ jobs:
           if-no-files-found: error
 
   # Everything the downloads table links to must exist before anyone publishes.
+  # The web page is published from main by pages.yml, not built here; this
+  # builds its WebAssembly module the same way and checks it against
+  # web/app.js, and that the fileserver's ROM boots in it, so a change to
+  # icon-core or icon-web cannot break the page unnoticed.
+  web:
+    name: Web page
+    needs: version
+    runs-on: *ubuntu
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.version.outputs.ref }}
+      - name: Toolchain
+        run: rustup toolchain install && rustup target add wasm32-unknown-unknown
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: dist-wasm32-${{ hashFiles('Cargo.lock') }}
+          restore-keys: dist-wasm32-
+      # wasm-bindgen must be the version in Cargo.lock (pages.yml pins it too).
+      - id: wb
+        run: echo "version=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/[^0-9.]/, ""); print; exit }' Cargo.lock)" >> "$GITHUB_OUTPUT"
+      - id: wb-cache
+        uses: actions/cache@v5
+        with:
+          path: ~/.cargo/bin/wasm-bindgen
+          key: wasm-bindgen-${{ steps.wb.outputs.version }}-${{ runner.os }}
+      - if: steps.wb-cache.outputs.cache-hit != 'true'
+        run: cargo install --locked wasm-bindgen-cli --version ${{ steps.wb.outputs.version }}
+      - name: Build and check
+        run: scripts/dist/web-check.sh
+
   check:
     name: Check the release files
     needs: [version, windows, macos, linux, appimage, riscv64]

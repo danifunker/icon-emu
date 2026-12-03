@@ -13,6 +13,7 @@ files. Output goes to `dist/` unless you pass `--out`.
 | `appimage.sh` | `ICON-emu-gui-linux-{x64,arm64}-V.AppImage`, with quick-sharun from Anylinux-AppImages; run as root in the `ghcr.io/pkgforge-dev/archlinux` container (`--install-deps` installs what it needs) |
 | `package-windows.sh` | `ICON-emu-cli-windows-{x64,x86,arm64}-V.zip`, the desktop app as `ICON-emu-gui-windows-{x64,x86,arm64}-V.zip` (`icon-win32.exe`) and its installer `ICON-emu-Setup-windows-{x64,x86,arm64}-V.exe` (Inno Setup, from `icon-emu.iss`; run from Git Bash) |
 | `smoke-test.sh ARCHIVE` | unpacks an archive and checks that it runs here: the server finds the bundled ROM, `icon-ci` reaches it, the ROM runs its diagnostics. For the macOS app, runs it with its `ICON_APPKIT_SCRIPT` test hook and checks the ROM draws its screen; for the Windows app, the same with `ICON_WIN32_SCRIPT`; for the Linux app (AppImage, `.deb`, `.rpm`, GUI tarball), the same with `ICON_GTK_SCRIPT` under `xvfb-run` and `dbus-run-session` with a temporary HOME. Window shots go to `$SMOKE_SHOTS`; `SMOKE_EMULATOR=qemu-riscv64` runs the programs under qemu-user |
+| `web-check.sh` | nothing to ship: builds the web page's WebAssembly module as `pages.yml` does, checks that every name `web/app.js` takes from it (imports and `Network` methods) still exists, and boots the fileserver's ROM in it under Node (`web-boot.mjs`) to its diagnostics screen. `--out DIR` also leaves a servable copy of the page. Needs Node and `wasm-bindgen` at the version in `Cargo.lock` |
 | `version.sh` | the version string: `nightly.YYYY.MM.DD`, `X.Y.Z`, or `dev.<commit>` |
 | `release-notes.sh` | the release body with the downloads table, and the list of expected files |
 | `publish-github.sh` | replaces a GitHub release with the files in a directory (IRIS's, unchanged) |
@@ -72,7 +73,9 @@ scripts/dist/package-linux.sh --version 1.2.3
 ## Workflows
 
 - `build.yml` builds every archive on its own platform, smoke-tests it there,
-  and checks that every file the downloads table links to exists. It runs on
+  and checks that every file the downloads table links to exists. Its Web
+  page job runs `web-check.sh`, so a change that would break the page fails
+  here rather than when `pages.yml` publishes from `main`. It runs on
   pull requests that change the code or the packaging; run it by hand to test
   any other branch.
 - `nightly.yml` runs daily at 05:00 UTC, builds `main` as
