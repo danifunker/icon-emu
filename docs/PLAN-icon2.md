@@ -58,7 +58,10 @@ Background:
   Netboot an ICON1 workstation (type 2, `icon1_ws_boot`) with the Rel 2.11 ROM: `bootsnd` 2.04 sends the new 20h-byte first packet at 0060:00E0 to 5.00 kernels. Check the window manager, `files`, printing.
   *Done when:* a workstation logs in and runs the shell and the window manager, or the first incompatibility with the Rel 2.11 ROM is written down with evidence.
 
-- [ ] **A8. Headless and CI.**
+- [x] **A8. Headless and CI.** Done 2026-12-05: a `tests` job in build.yml runs the icon-core, icon-cli and icon-gui-core tests with the Rel 2.11 ROM fetched from its release (until now CI ran no unit tests); docs/HEADLESS.md documents `hd-new NNNmb` and the `new`, `lexicon` and `fix-starts` verbs; `scripts/make-500-disk.sh` is the A6 script. **Still open** (moved to A9).
+
+- [ ] **A9. Release 5.00 workstations, headless.** (a) The 5.00 workstation's graphical login appeared once after about 3.5 minutes and later not within 8 minutes; keys typed before it is up go to the console behind it and seem to hang it. Find what the login waits for (the fileserver's login administrator? "Login: administrator not started" was seen once) and give `icon-ci` a way to wait for it (`power` waits for a text `Login:`, which the graphical screen does not decode to). (b) The screen decoder reads 5.00's `_` as `?` or nothing, so `icon-ci run` cannot match echoed commands with `_`; get a real 5.00 screen with `_` over text and fix the glyph match with a test. (c) The 4.10 fileserver's own console shows a graphical screen after `login`, so `run` on slot 0 times out (seen while testing; check whether it is old). (d) Try the window manager.
+  *Done when:* `icon-ci power 1`, `login 1`, `run --slot 1 ls /boot` work on a 5.00 network.
   `icon-ci` scripts for A5–A7 (`scripts/`), a doc page section in docs/HEADLESS.md, and a CI job that runs whatever needs no private image (A1–A5).
   *Done when:* CI runs the large-disk tests.
 
