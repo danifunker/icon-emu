@@ -10,7 +10,7 @@ Each task is small enough for one session. A task is done when its **Done when**
 Background:
 - docs/atp_fileserver.md: the PC fileservers, their disks, the drive record, the auxi format.
 - docs/icon2_hardware.md: the ICON2 hardware map, and §10 for what 5.00.02 adds.
-- `tools/lexicon-boot/`: the working prototype from A0 (loader source and converter).
+- `crates/icon-core/src/lexicon.rs` and `lexload.asm`: the loader and the conversion (A2, A3).
 
 ---
 
@@ -28,7 +28,7 @@ Background:
 
 ## Goal A: a large-disk 5.00 fileserver
 
-- [x] **A0. Prototype.** Done 2026-12-05 in `tools/lexicon-boot/` (`lexload.asm`, `mklex.py`).
+- [x] **A0. Prototype.** Done 2026-12-05 (a Python converter, since replaced by A3).
 
 - [x] **A1. Any disk size in the WD1002 model.** Done 2026-12-05: cylinders round up, `offset()` stops at the image end; 10 MB, 64 MB, ST-251 and the rewritten 5.00 disk boot to `Login:`.
   `Disk::hard_from_image` drops a partial last cylinder (656,365 sectors at 8 × 32 leaves 237 unreachable). Count cylinders rounding up, and let `offset()` accept a sector in the partial cylinder when it lies inside the image.
@@ -38,7 +38,7 @@ Background:
   Commit `lexload.asm` with its assembled bytes (`include_bytes!`; CI has no nasm, so add a test that checks the bytes match the source's expected size and magic, and document `nasm -f bin`). Keep the parameter block at +0Bh. Add a CPU-level test: a small image with the loader and a fake kernel that writes a marker, run by the real ROM in `icon-core`, ends at the marker.
   *Done when:* the test passes without nasm.
 
-- [ ] **A3. `icon-cli disk IMG lexicon OUT`.**
+- [x] **A3. `icon-cli disk IMG lexicon OUT`.** Done 2026-12-05: `lexicon::make_bootable` (checksums checked, 1-based disks refused); a test converts a synthetic PC-fileserver disk and boots it under the ROM; on the Network386 disk the CLI writes the same bytes as the A0 prototype, which booted to `Login:`.
   Port `mklex.py` to Rust in `icon-core` (a `lexicon` module beside `files`): read `/config/boot_config` type 0 from the volume, build the kernel + auxi image (checksums checked), rewrite the drive record (8 heads, `+18` = 8 × spt, `+1C`, `+1E` = 0, `+02`/`+04` for the loader), write the loader and image into the reserved sectors before the first partition, refuse if they do not fit. **Keep the partition starts as stored** (0-based for 5.00). Options: `--node N` (AX), `--partition N` (CH).
   *Done when:* converting a fixture with a synthetic 5.00 layout gives a disk the emulator boots to its kernel; on the private Network386 disk the CLI result boots to `Login:` exactly as A0 did.
 

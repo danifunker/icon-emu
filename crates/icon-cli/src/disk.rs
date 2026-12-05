@@ -17,6 +17,12 @@ const USAGE: &str = "icon-cli disk IMAGE [--part N] COMMAND
                                      copy a file or folder into DIR on another (or
                                      the same) image, keeping permissions, owners, dates
   check                              check the filesystem
+  lexicon OUT [--node N] [--type N] [--replace]
+                                     write a copy of a release 5.00 hard disk that boots on
+                                     the emulated LEXICON: at most 8 heads, a boot loader and
+                                     the kernel /config/boot_config names for --type (default
+                                     0, the ICON1 fileserver) in the sectors before the first
+                                     partition; --node is the fileserver's node (default 1)
   fix-starts OUT [--to one-based|zero-based] [--replace]
                                      write a copy of a hard disk with its QNX partition
                                      starts in the other convention (default: 1-based,
@@ -27,6 +33,24 @@ const USAGE: &str = "icon-cli disk IMAGE [--part N] COMMAND
 IMAGE is a diskette or hard-disk image; --part picks a hard-disk partition
 (default the first QNX one). Changes are written back to IMAGE. --text converts
 text: UTF-8 with LF line ends here, RS line ends and the ICON's accents there.";
+
+/// `lexicon`: a copy of a 5.00 disk that boots on the emulated LEXICON.
+fn lexicon(path: &str, mut img: Vec<u8>, out: &str, opts: icon_core::lexicon::Options, replace: bool) -> Result<(), String> {
+    if std::fs::canonicalize(out).ok() == std::fs::canonicalize(path).ok() {
+        return Err("the output is the input; pick another file (the original is never changed)".into());
+    }
+    if std::path::Path::new(out).exists() && !replace {
+        return Err(format!("{out} already exists; pass --replace to overwrite it"));
+    }
+    let r = icon_core::lexicon::make_bootable(&mut img, opts)?;
+    let tmp = format!("{out}.tmp");
+    std::fs::write(&tmp, &img).map_err(|x| format!("{tmp}: {x}"))?;
+    std::fs::rename(&tmp, out).map_err(|x| format!("{out}: {x}"))?;
+    println!("{out}: {} heads x {} sectors x {} cylinders; boots {} from partition {}", r.heads, r.sectors_per_track, r.cylinders, r.kernel, r.partition);
+    println!("  with {} ({} sectors from sector {})", r.auxi.join(", "), r.image_sectors, icon_core::lexicon::IMAGE_SECTOR);
+    println!("  needs the 1 MB memory card (ram 1024) on the fileserver");
+    Ok(())
+}
 
 /// `fix-starts`: a copy of the disk with its QNX 2 starts rebased. Only
 /// sector 0 changes, so a padded image keeps its padding.
@@ -79,10 +103,14 @@ fn run(argv: Vec<String>) -> Result<(), String> {
     let mut part = 0usize;
     let mut to_part = 0usize;
     let mut to_base = None;
+    let mut node = 1u8;
+    let mut boot_type = 0u32;
     let mut it = argv.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--part" => part = it.next().and_then(|n| n.parse().ok()).ok_or("--part needs a number")?,
+            "--node" => node = it.next().and_then(|n| n.parse().ok()).filter(|&n| n > 0).ok_or("--node needs a node number, 1-255")?,
+            "--type" => boot_type = it.next().and_then(|n| n.parse().ok()).ok_or("--type needs a boot_config machine type")?,
             "--to" => {
                 let v = it.next().ok_or("--to needs one-based or zero-based")?;
                 to_base = Some(files::StartBase::parse(v).ok_or_else(|| format!("--to takes one-based or zero-based, not {v:?}"))?);
@@ -108,6 +136,9 @@ fn run(argv: Vec<String>) -> Result<(), String> {
     let padded = img.len() != raw.len();
     if cmd == "fix-starts" {
         return fix_starts(&path, &raw, &img, &arg(2)?, to_base, replace);
+    }
+    if cmd == "lexicon" {
+        return lexicon(&path, img, &arg(2)?, icon_core::lexicon::Options { node, partition: part, boot_type }, replace);
     }
     let off = files::select(&img, part)?;
     if padded && matches!(cmd.as_str(), "put" | "mkdir" | "rm" | "fix-watcom") {
