@@ -256,14 +256,24 @@ pub const ROM_NVRAM_AT: usize = 0x7F60;
 
 /// An ICON2 workstation's NVRAM: w10 = own node (high) / boot server (low),
 /// w12 = boot type (16 = `icon2_ws_boot`), w0 bits 12-15 = 2 as
-/// `machine_test` expects on an ICON2. The rest as the ICON workstation's.
-pub fn workstation_nvram(node: u8, server: u8) -> [u16; 16] {
-    let mut nv = crate::devices::nvram::presets::workstation();
+/// `machine_test` expects on an ICON2, and the console colours the kernel
+/// reads from w15 (background) and w16 (text) as palette words (`0xBGR0`):
+/// dark blue and white, the ICON's look and the kernel's own fallback
+/// (icon2_ws_boot img 0x9215-0x9282). The rest as the ICON workstation's.
+pub fn workstation_nvram(node: u8, server: u8) -> [u16; NVRAM_WORDS] {
+    let mut nv = [0xFFFF; NVRAM_WORDS];
+    nv[..16].copy_from_slice(&crate::devices::nvram::presets::workstation());
     nv[0] = (nv[0] & 0x0FFF) | 0x2000;
     nv[10] = (node as u16) << 8 | server as u16;
     nv[12] = 16;
+    nv[15] = 0xB000;
+    nv[16] = 0xFFF0;
     nv
 }
+
+/// Words in the ICON2 ROM's NVRAM image (the ICON2 kernel reads beyond the
+/// ICON's 16: w15 and w16 are its console colours).
+pub const NVRAM_WORDS: usize = 32;
 
 /// Where the bundled ROM keeps the keyboard tables release 4.10 reads
 /// through `[F000:T−4]` (T = FF40h), and the size the kernel expects.
@@ -318,7 +328,7 @@ pub fn keyboard_tables() -> [u8; KEYTABLES_LEN] {
 }
 
 /// The bundled ROM with `nvram` in place (and the 4.10 keyboard tables).
-pub fn rom_with_nvram(nvram: [u16; 16]) -> Vec<u8> {
+pub fn rom_with_nvram(nvram: [u16; NVRAM_WORDS]) -> Vec<u8> {
     let mut rom = BUNDLED_ROM.to_vec();
     rom[ROM_KEYTABLES_AT..ROM_KEYTABLES_AT + KEYTABLES_LEN].copy_from_slice(&keyboard_tables());
     let at = (0x8000 + ROM_KEYTABLES_AT) as u16; // F000-relative offset
@@ -758,6 +768,7 @@ mod tests {
             for p in rgba.chunks(4) { ppm.extend_from_slice(&p[..3]); }
             std::fs::write(f, ppm).unwrap();
             eprintln!("F700 {:02X?} F708 {:04X}", m.board.ports.get(&0xF700), m.board.port16(0xF708));
+            { let h = m.board.port16(0xF708) as usize * 16; let w: Vec<String> = (0..16).map(|i| format!("{:04X}", u16::from_le_bytes([m.board.ram[h + 2 * i], m.board.ram[h + 2 * i + 1]]))).collect(); eprintln!("palette {}", w.join(" ")); }
         }
         { let r = &m.board.ram; let w = |a: usize| u16::from_le_bytes([r[a], r[a + 1]]); let sys = (w(0x182) as usize) * 16 + w(0x180) as usize; eprintln!("sysblock ptr {:04X}:{:04X} (+48h = {:04X}); boot ES:BX {:X?}", w(0x182), w(0x180), w(sys + 0x48), m.boot_entry.map(|b| (b.es, b.bx, b.ax))); eprintln!("trackball +80h {:04X} +82h {:04X}; kbd queue {} byte {:?}", w(sys + 0x80), w(sys + 0x82), m.board.kbd_queue.len(), m.board.kbd_byte); }
         { let mut c = std::collections::BTreeMap::<u32, usize>::new(); for (_, a, _) in &m.watch_log { *c.entry(*a).or_default() += 1; } eprintln!("watch hits {c:X?}"); eprintln!("arcnet status {:02X} mask {:02X} rx {:?} tx {:?}", m.board.arcnet.status, m.board.arcnet.mask, m.board.arcnet.rx_page, m.board.arcnet.tx_page); }
