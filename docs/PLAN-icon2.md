@@ -75,7 +75,7 @@ Order: read what is unknown (B1), build the board (B2–B8), write the ROM (B9),
   The ICON3's ICON2 emulator (`/sys/icon2_emul`, 4.10.01 and 5.00.02) shadows the video, palette and keyboard registers; its data segment (from 0xE2C: port, shadow, in-byte, in-word, out-byte, out-word) is the best source for open questions 4 and 5 in docs/icon2_hardware.md §9.
   *Done when:* §6 (display) gives the F700 bits, F702/F706/F70A, F710–F71E, the header at F708:0000 and the 1/2/4 bpp layouts, and §3 gives the keyboard packet format, each marked [C] or [I].
 
-- [ ] **B2. Machine skeleton.**
+- [x] **B2. Machine skeleton.** Done 2026-12-05: `icon-core::icon2` (`Icon2`, `Board`): RAM below F0000, ARCNET RAM at F7800 (byte-addressed), the 32 KB ROM at F8000, a logging port latch for F000-F7FF until the devices exist; a test ROM moves the PCB to F600 and drives a port. The board-variant setting moves to B4 (it is the F046 probe).
   A machine kind `Icon2` in `icon-core` beside the ICON board: 1 MB RAM map (§2), ROM at F8000–FFFFF, PCB relocated by the ROM to F600, the I/O dispatcher for F000–F7FF, and a board-variant setting (§7 probe: I/O card = 1, Video card = 2, Disk card = 3; start with the one a stock workstation reports, decided in B1 or by the kernel's probe path).
   *Done when:* a test ROM that writes to the PCB at F600 and toggles a port runs on it.
 
