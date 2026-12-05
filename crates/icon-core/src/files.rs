@@ -20,23 +20,132 @@ pub struct VolumeInfo {
 
 /// The QNX 2 volumes in a disk image. A diskette is one volume at offset 0.
 /// An ICON hard disk has a PC-style partition table in its first sector;
-/// types 07, 08 and 09 are QNX 2, and their start is a 1-based block number.
+/// types 07, 08 and 09 are QNX 2. LEXICON drives store their starts as 1-based
+/// block numbers; the PC-hosted ICON disks with a 64 x 32 geometry store them
+/// 0-based (see [`start_base`]), and both are read here.
 pub fn volumes(image: &[u8]) -> Vec<VolumeInfo> {
-    let is_qnx = |offset: u64| qnx2fs::looks_like_qnx2(&mut Cursor::new(image), offset);
-    if is_qnx(0) {
+    if is_qnx(image, 0) {
         return vec![VolumeInfo { label: "whole disk".into(), offset: 0 }];
     }
-    let mut out = Vec::new();
-    if image.len() >= 512 && image[510..512] == [0x55, 0xAA] {
-        for i in 0..4 {
-            let e = 0x1BE + 16 * i;
-            let start = u32::from_le_bytes([image[e + 8], image[e + 9], image[e + 10], image[e + 11]]) as u64;
-            if (0x07..=0x09).contains(&image[e + 4]) && start >= 1 && is_qnx((start - 1) * 512) {
-                out.push(VolumeInfo { label: format!("partition {}", i + 1), offset: (start - 1) * 512 });
-            }
+    let back = match start_base(image) {
+        Some(StartBase::Zero) => 0,
+        _ => 1,
+    };
+    qnx2_entries(image)
+        .into_iter()
+        .filter_map(|(i, start)| {
+            let offset = (u64::from(start) - back) * 512;
+            is_qnx(image, offset).then(|| VolumeInfo { label: format!("partition {}", i + 1), offset })
+        })
+        .collect()
+}
+
+fn is_qnx(image: &[u8], offset: u64) -> bool {
+    qnx2fs::looks_like_qnx2(&mut Cursor::new(image), offset)
+}
+
+/// How a hard disk's QNX 2 entries (types 07-09) count their starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartBase {
+    /// The entry names the volume's first sector, as a PC's fdisk writes it.
+    Zero,
+    /// The entry names the sector after it, as the LEXICON's fdisk writes it.
+    One,
+}
+
+impl StartBase {
+    pub fn other(self) -> Self {
+        match self {
+            StartBase::Zero => StartBase::One,
+            StartBase::One => StartBase::Zero,
         }
     }
-    out
+
+    pub fn label(self) -> &'static str {
+        match self {
+            StartBase::Zero => "0-based",
+            StartBase::One => "1-based",
+        }
+    }
+
+    /// `zero-based` / `one-based` (or `0` / `1`), as the command line spells it.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "zero-based" | "0-based" | "zero" | "0" => Some(StartBase::Zero),
+            "one-based" | "1-based" | "one" | "1" => Some(StartBase::One),
+            _ => None,
+        }
+    }
+}
+
+/// The partition table's QNX 2 entries: (slot, stored start).
+fn qnx2_entries(image: &[u8]) -> Vec<(usize, u32)> {
+    if image.len() < 512 || image[510..512] != [0x55, 0xAA] {
+        return Vec::new();
+    }
+    (0..4)
+        .filter_map(|i| {
+            let e = &image[0x1BE + 16 * i..0x1BE + 16 * (i + 1)];
+            let start = u32::from_le_bytes([e[8], e[9], e[10], e[11]]);
+            ((0x07..=0x09).contains(&e[4]) && start >= 1).then_some((i, start))
+        })
+        .collect()
+}
+
+/// Which convention a hard disk's QNX 2 entries use, judged by where their
+/// volumes' roots actually are: one convention per disk, the same rule as
+/// Rusty Backup's. `None` when no entry holds a formatted volume, or when the
+/// entries disagree.
+pub fn start_base(image: &[u8]) -> Option<StartBase> {
+    let mut found = None;
+    for (_, start) in qnx2_entries(image) {
+        let at = u64::from(start) * 512;
+        let base = if is_qnx(image, at) {
+            StartBase::Zero
+        } else if is_qnx(image, at - 512) {
+            StartBase::One
+        } else {
+            continue;
+        };
+        if found.is_some_and(|f| f != base) {
+            return None;
+        }
+        found = Some(base);
+    }
+    found
+}
+
+/// One rewritten partition entry: its slot (0-3) and stored start before and after.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rebased {
+    pub slot: usize,
+    pub from: u32,
+    pub to: u32,
+}
+
+/// Store a hard disk's QNX 2 starts `to` the given convention, in place. Only
+/// the start fields of the 07-09 entries change; converting back gives the
+/// same bytes. Fails when the disk has no formatted QNX 2 partition, mixes
+/// conventions, or already uses `to`.
+pub fn rebase_starts(image: &mut [u8], to: StartBase) -> Result<Vec<Rebased>, String> {
+    let from = start_base(image).ok_or("not a hard disk with a formatted QNX 2 partition")?;
+    if from == to {
+        return Err(format!("its partition starts are already {}", to.label()));
+    }
+    let mut out = Vec::new();
+    for (slot, start) in qnx2_entries(image) {
+        let moved = match to {
+            StartBase::One => start.checked_add(1),
+            StartBase::Zero => start.checked_sub(1).filter(|&s| s >= 1),
+        }
+        .ok_or_else(|| format!("partition {} has no room to move", slot + 1))?;
+        out.push(Rebased { slot, from: start, to: moved });
+    }
+    for r in &out {
+        let at = 0x1BE + 16 * r.slot + 8;
+        image[at..at + 4].copy_from_slice(&r.to.to_le_bytes());
+    }
+    Ok(out)
 }
 
 /// Open the volume at `offset` for reading and editing in place.
@@ -341,6 +450,43 @@ mod tests {
         img[510] = 0x55;
         img[511] = 0xAA;
         assert_eq!(volumes(&img), [VolumeInfo { label: "partition 1".into(), offset: 29 * 512 }]);
+        assert_eq!(start_base(&img), Some(StartBase::One));
         assert!(!looks_like_text(b"\x00binary\n"));
+    }
+
+    /// A table with an empty DOS partition and a QNX one whose volume starts at
+    /// sector `root`, its entry storing `stored`.
+    fn pc_style_disk(stored: u32, root: usize) -> Vec<u8> {
+        let fd = Disk::formatted_floppy_640k();
+        let mut img = vec![0u8; root * 512 + fd.len()];
+        img[root * 512..].copy_from_slice(&fd);
+        img[0x1BE + 4] = 0x04;
+        img[0x1BE + 8..0x1BE + 12].copy_from_slice(&2u32.to_le_bytes());
+        img[0x1CE + 4] = 0x07;
+        img[0x1CE + 8..0x1CE + 12].copy_from_slice(&stored.to_le_bytes());
+        img[510] = 0x55;
+        img[511] = 0xAA;
+        img
+    }
+
+    #[test]
+    fn zero_based_starts_are_found_where_the_root_is() {
+        let img = pc_style_disk(40, 40);
+        assert_eq!(start_base(&img), Some(StartBase::Zero));
+        assert_eq!(volumes(&img), [VolumeInfo { label: "partition 2".into(), offset: 40 * 512 }]);
+    }
+
+    #[test]
+    fn rebasing_changes_only_the_qnx_starts_and_round_trips() {
+        let orig = pc_style_disk(40, 40);
+        let mut img = orig.clone();
+        assert_eq!(rebase_starts(&mut img, StartBase::One).unwrap(), [Rebased { slot: 1, from: 40, to: 41 }]);
+        assert_eq!(start_base(&img), Some(StartBase::One));
+        assert_eq!(volumes(&img)[0].offset, 40 * 512);
+        let differ: Vec<usize> = (0..img.len()).filter(|&i| img[i] != orig[i]).collect();
+        assert_eq!(differ, [0x1CE + 8]);
+        assert!(rebase_starts(&mut img, StartBase::One).is_err());
+        rebase_starts(&mut img, StartBase::Zero).unwrap();
+        assert_eq!(img, orig);
     }
 }
