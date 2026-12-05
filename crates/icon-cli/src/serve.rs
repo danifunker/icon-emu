@@ -377,11 +377,15 @@ impl Server {
                     let node = a["node"].as_u64().unwrap_or(24) as u8;
                     use icon_core::icon2::{rom_with_nvram, workstation_nvram, Icon2};
                     let mut m = Icon2::new(rom_with_nvram(workstation_nvram(node, 1)));
-                    m.board.variant = match a["card"].as_str().unwrap_or("video") {
+                    m.board.set_variant(match a["card"].as_str().unwrap_or("video") {
                         "io" => icon_core::icon2::Variant::Io,
                         "disk" => icon_core::icon2::Variant::Disk,
                         _ => icon_core::icon2::Variant::Video,
-                    };
+                    });
+                    if let Some(iso) = a["cdrom"].as_str() {
+                        let data = std::fs::read(iso).map_err(|e| format!("{iso}: {e}"))?;
+                        m.board.attach_scsi_cdrom(a["scsi_id"].as_u64().unwrap_or(1) as usize, data);
+                    }
                     m.board.set_clock(icon_core::devices::rtc::icon_time(crate::local_now()));
                     self.rig.lan.power_on_icon2(k, m);
                     Ok(json!(format!("ICON2 {k} on as node {node}, booting from node 1")))

@@ -70,7 +70,7 @@ ICON2s have their own slots (0, 1, …) on the same network and boot the bundled
 
 | Command | What it does |
 |---|---|
-| `icon2 K on [NODE]`, `icon2 K off` | Power ICON2 K (default node 24; it boots from node 1). The graphical login appears after about 100 emulated seconds |
+| `icon2 K on [NODE [io\|video\|disk [CD.iso]]]`, `icon2 K off` | Power ICON2 K (default node 24, Video card; it boots from node 1). The graphical login appears after about 100 emulated seconds. With the I/O card, `CD.iso` becomes a CD-ROM drive at SCSI ID 1 (see below) |
 | `icon2-type K 'TEXT'` | Type (`\r` = Enter) |
 | `icon2-screenshot K FILE.ppm` | Its screen (640×240) |
 
@@ -84,6 +84,24 @@ icon2-type 0 'superuser\r'
 idle 40
 icon2-type 0 'ls /boot\r'
 icon2-screenshot 0 shot.ppm
+```
+
+A CD-ROM on the I/O card's SCSI bus (release 5.00; any ISO 9660 image). `cd_label` should list the disc's volume label:
+
+```
+icon2 0 on 24 io disc.iso
+idle 110
+icon2-type 0 'root\r'
+idle 10
+icon2-type 0 'superuser\r'
+idle 40
+icon2-type 0 '/sys/scsi_admin &\r'
+idle 20
+icon2-type 0 '/sys/cd_server &\r'
+idle 30
+icon2-type 0 '/util/cd_label +verbose\r'
+idle 20
+icon2-screen 0
 ```
 
 ### Files on the fileserver's disks

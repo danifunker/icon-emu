@@ -222,6 +222,7 @@ Machine kinds by misl file:
 
 - **Type 20 (`icon2_dcio_boot`) [C/I]** is an ICON2 with the **Disk card** and a local disk: `machine_test +e` ("external card on an ICON2") reads sysblock +9Eh bits 0–2, the §7 probe, as **1 = I/O card, 2 = Video card, 3 = Disk card**. A solo ICON2 is kind 3 + card 3 + node 1.
 - **SCSI only with the I/O card [C].** `/sys/scsi_admin_icon` ("SCSI administrator for ICON2 with I/O card") needs kind 3. The controller is a **WD33C93-style** chip: F000 = address / auxiliary status, F002 = data; registers 00 (own ID = NVRAM w5 bits 0–2), 12–14 count, 15 destination ID, 17 status, 18 command, 19 data. Interrupt **int 66h**, enabled by F044 bit 2 (0 = unmasked). DMA through 80186 DMA 1 and F080. F030 bit 7 pulsed low, probably SCSI reset [I]. No ICON2 boot type loads scsi_admin, so it was probably for CD-ROM or tape (`_si` starts `cd_server`) [I].
+- **How 5.00 drives it, as emulated (plan B13) [C by running].** `/sys/scsi_admin` starts `scsi_admin_icon` on kind 3 only if NVRAM **w0 bits 12–15 and w1 bit 0 are all clear** (fn 2Dh, scsi_admin 0x12B–0x155); otherwise "SCSI support not installed on this machine". icon-emu clears them when the board has the I/O card and leaves w0's 2 there on the others (machine_test wants it) [I: what these bits mean on an ICON2]. The administrator resets the chip (command 00 → status 00; then writes 16h = 80h, 02h = 10h). A client (`cd_server`, `cd_label`, `scsi_config`) makes it scan IDs 0–6, LUNs 0–7, with INQUIRY: select (06h) → 11h then 8Ah; 6 command bytes by programmed I/O (20h, polling aux bit 0, writing reg 19h) → 19h; data in by DMA (01h bit 7 set, count 64h, transfer info 20h) → 1Bh with the count left in 12h–14h; status and message by single-byte transfers (A0h) → 1Fh, then 20h; 03h → 85h (disconnect). Unused IDs time out (42h); the host itself is ID 7 ("UNISYS CA 4700 4PO" in `scsi_config`). `cd_server` then issues TEST UNIT READY and READ(6) of 2048-byte blocks, and `cd_label` reads an ISO 9660 volume label.
 
 ### 10.5 machine_test 2.01 [C]
 
@@ -230,7 +231,7 @@ Machine kinds by misl file:
 
 ### 10.6 Still open
 
-CX at handoff; the cfg words (20h / 40h / FEh); the full 0060:00E0 packet; ROM fn 12h and 3Dh on an ICON2; whether any program reads `[T−4]` through `[T+n]`; F030/F040 bit names on the I/O card; whether ICON2 SCSI disks were ever mounted.
+CX at handoff; the cfg words (20h / 40h / FEh); the full 0060:00E0 packet; ROM fn 12h and 3Dh on an ICON2; whether any program reads `[T−4]` through `[T+n]`; F030/F040 bit names on the I/O card; what NVRAM w0 bits 12–15 and w1 bit 0 mean on an ICON2; whether ICON2 SCSI disks were ever mounted.
 
 ## 11. What `icon2_emul` shows: display, keyboard, trackball (plan task B1)
 
