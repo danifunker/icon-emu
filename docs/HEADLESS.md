@@ -72,7 +72,7 @@ ICON2s have their own slots (0, 1, …) on the same network and boot the bundled
 |---|---|
 | `icon2 K on [NODE [io\|video\|disk [CD.iso]]]`, `icon2 K off` | Power ICON2 K (default node 24, Video card; it boots from node 1). The graphical login appears after about 100 emulated seconds. With the I/O card, `CD.iso` becomes a CD-ROM drive at SCSI ID 1 (see below) |
 | `icon2-type K 'TEXT'` | Type (`\r` = Enter) |
-| `icon2-screenshot K FILE.ppm` | Its screen (640×240) |
+| `icon2-screenshot K FILE.ppm` | Its screen: 640×240, each line written twice (640×480), the monitor's 4:3 picture |
 
 ```
 power 0

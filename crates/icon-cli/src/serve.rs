@@ -411,10 +411,7 @@ impl Server {
                 let k = a["k"].as_u64().unwrap_or(0) as usize;
                 let path = s("path")?;
                 let m = self.rig.lan.icon2.get(k).and_then(|m| m.as_ref()).ok_or(format!("ICON2 {k} is off"))?;
-                let mut ppm = b"P6\n640 240\n255\n".to_vec();
-                for px in m.board.render_rgba().chunks(4) {
-                    ppm.extend_from_slice(&px[..3]);
-                }
+                let ppm = icon_core::icon2::ppm_line_doubled(&m.board.render_rgba());
                 std::fs::write(&path, ppm).map_err(|x| x.to_string())?;
                 Ok(json!({"path": path, "format": "ppm"}))
             }
