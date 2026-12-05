@@ -72,7 +72,7 @@ Background:
 
 Order: read what is unknown (B1), build the board (B2–B8), write the ROM (B9), boot (B10), then front ends (B11).
 
-- [ ] **B1. Read `icon2_emul`'s port handlers.**
+- [x] **B1. Read `icon2_emul`'s port handlers.** Done 2026-12-05: docs/icon2_hardware.md §11 (the five frame-buffer modes, the `0xBGR0` palette header, F700 bit 5 = video enable, F702-F728 = the I/O-trap NMI, the keyboard protocol and key map, the trackball packets). Still unknown: F700 bits 3/4/6/7, F70A, F710-F71E.
   The ICON3's ICON2 emulator (`/sys/icon2_emul`, 4.10.01 and 5.00.02) shadows the video, palette and keyboard registers; its data segment (from 0xE2C: port, shadow, in-byte, in-word, out-byte, out-word) is the best source for open questions 4 and 5 in docs/icon2_hardware.md §9.
   *Done when:* §6 (display) gives the F700 bits, F702/F706/F70A, F710–F71E, the header at F708:0000 and the 1/2/4 bpp layouts, and §3 gives the keyboard packet format, each marked [C] or [I].
 

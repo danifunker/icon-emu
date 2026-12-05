@@ -231,3 +231,31 @@ Machine kinds by misl file:
 ### 10.6 Still open
 
 CX at handoff; the cfg words (20h / 40h / FEh); the full 0060:00E0 packet; ROM fn 12h and 3Dh on an ICON2; whether any program reads `[T−4]` through `[T+n]`; F030/F040 bit names on the I/O card; whether ICON2 SCSI disks were ever mounted.
+
+## 11. What `icon2_emul` shows: display, keyboard, trackball (plan task B1)
+
+Source: `/sys/icon2_emul` (4.10.01; 5.00.02 has the same logic, port table at data 0xE6A), the ICON3's task that runs an ICON2 kernel in V86 mode. **The ICON3 is a 386 with a Paradise/WD VGA and an 8042 keyboard controller**; `icon2_emul` programs the VGA with one register set per ICON2 mode and maps the ICON2 frame-buffer pages straight onto VGA memory, so its tables describe the ICON2 layout directly. Offsets are into its 4.10 code/data ("ie") or the expanded `icon2_ws_boot` ("img").
+
+**Port table [C]** (ie data 0xE2C–0x10B4, 12-byte entries: port, shadow, in8, in16, out8, out16). Unlisted ports read FFh and ignore writes. Plain shadows: F702, F706, F70A, F710–F71E, F720, F722, F7EC. F7FC is not listed (reads FFh), so the kernel runs both int 5Dh and int 61h on every INT1.
+
+**F700 [C]** (handler ie 0x2390): bits 0–2 = mode, **bit 5 = video enable** (0 blanks to black). Modes 3, 6, 7 are not emulated. Reads return the shadow (initially E0h); bit 7's meaning is still unknown.
+
+**F708 [C]:** the frame buffer starts at (F708 + 2) · 16; the 16 bytes at F708:0000 are **16 palette words**, word *i* = the colour of pixel value *i*, format **`0xBGR0`** (bits 4–7 red, 8–11 green, 12–15 blue; ×4 for a 6-bit DAC). `icon_emul` writes the ICON's F900–F906 to words 0–3 (swapping F902/F906 in 1 bpp).
+
+| F700 & 7 | Mode | Bytes/line | Size |
+|---|---|---|---|
+| 0 | 640×240×1 | 80 | 4B00h |
+| 1 | 640×240×2 | 160 | 9600h |
+| 2 | 640×240×4 | 320 | 12C00h |
+| 4 | 320×240×2 | 80 | 4B00h |
+| 5 | 320×240×4 | 160 | 9600h |
+
+All modes are **packed and linear**: lines top-down and contiguous (no interleave), each scanned twice for 480 lines [C]. **Pixel order [I, strong]:** least significant bits leftmost (1 bpp: pixel x = bit x & 7; 2 bpp: leftmost pixel = bits 1:0; 4 bpp: low nibble = left), from the bit-reversing attribute palettes and `icon_emul` showing ICON frame buffers (LSB left) as they are. `icon_emul` uses mode 0 for the ICON's 1 bpp and **mode 4 for its 2 bpp**.
+
+**F702, F706, F704, F720–F728 are the I/O-trap NMI, not video [C]:** F702 bit 1 enables the trap NMI, F706 = 3 at start and 2 to acknowledge, F704 bit 1 = trap pending, F720 = trap control (C002h on), F722 = FFFFh re-arm, F724 = trapped port, F726 bit 6 = direction, F728 = data. F70A and F710–F71E: no behaviour known.
+
+**Keyboard [C]:** F7F0 writes: 80h reset, then 08h, 0Ch, 0Eh (0Eh = normal interrupt-driven receive, restored after each command); to send, F7F2 = 0, F7F0 = 07h, F7F2 = byte. F7F0 reads: bit 4 = byte ready, bit 5 = parity error (the kernel answers FEh), bit 0 = error. F7F4 is written 80h at init. Each command byte is answered FAh (ACK) or FEh (resend). Commands used: ED + LEDs (bit 0 Scroll, 1 Num, 2 Caps) and F0 04/05/01 (keyboard modes 1/2/3). **The byte stream: make = key number 00–76h, break = F0h + key number**; typematic repeats are filtered per key. The key map (5.00 img 0x220EB; normal, shift, ctrl, alt sub-tables of 77h entries) is in the B1 report: for example 02–0D = `1234567890-=`, 10–1B = `qwertyuiop[]`, 1C = `\`, 1E–28 = `asdfghjkl;'`, 29 = CR, 2B–34 = `zxcvbnm,./`, 38 = space, 39 = Caps Lock, 44 = Esc, 4A–53 = F1–F10, 57 = Num Lock, 5A–68 = keypad; 1D Ctrl, 2A/35 Shift, 37 Alt.
+
+**Trackball [C]:** 3-byte packets `Fn a b`: F1 = +a +b, F2 = +a −b, F3 = −a −b, F4 = −a +b; a is added to sysblock +82h and b to +80h (which is X is unknown); no scaling. The buttons are keys 56h and 49h (released with F0).
+
+**F7E0 [C]:** bit 4 = speaker; bit 0 = DMA sample enable (`icon2_emul` plays the 80186 DMA0 buffer through PC DMA when it is set); the sample format is unknown.
