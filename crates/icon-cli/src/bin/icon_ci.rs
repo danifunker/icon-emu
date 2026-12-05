@@ -25,6 +25,7 @@
 //!   icon2 K on [NODE] | icon2 K off   power ICON2 K (default node 24)
 //!   icon2-type K 'TEXT'            type (\r = Enter)
 //!   icon2-screenshot K FILE.ppm    its screen (640x240)
+//!   icon2-screen K                 its text console, decoded (mode 0)
 //!
 //! NVRAM (16 words per machine; FILE is a 32-byte image, low byte first, as
 //! `icon-cli nvram` and the web page read and write). A slot given its own
@@ -151,6 +152,7 @@ fn exec(sock: &mut UnixStream, reader: &mut BufReader<UnixStream>, words: &[Stri
         "icon2" => ("icon2".into(), json!({"k": num(1, 0), "on": w(2) != "off", "node": num(3, 24)})),
         "icon2-type" => ("icon2-type".into(), json!({"k": num(1, 0), "text": unescape(&w(2))})),
         "icon2-screenshot" => ("icon2-screenshot".into(), json!({"k": num(1, 0), "path": w(2)})),
+        "icon2-screen" => ("icon2-screen".into(), json!({"k": num(1, 0)})),
         "hd-save" | "floppy-save" => (w(0), json!({"path": w(1)})),
         "ls" | "get" | "put" | "mkdir" | "rm" | "cp" => {
             let flags: Vec<&String> = words.iter().filter(|x| x.starts_with("--")).collect();

@@ -445,98 +445,16 @@ impl Board {
             }
             top_first
         };
-        // Each table pairs a 10-line lookup (needed for '_', whose pixels
-        // are on the 10th line) with a top-9-line one, so an overlapping 10th
-        // line from the next row doesn't matter.
-        type Tables = (HashMap<[u8; 10], char>, HashMap<[u8; 9], char>);
-        use std::collections::HashMap;
-        let build = |t: Option<usize>| -> Tables {
-            let (mut t10, mut t9) = (HashMap::new(), HashMap::new());
-            for c in (0x20u8..0x7F).rev() {
-                let g = glyph_at(t, c);
-                let mut top = [0u8; 9];
-                top.copy_from_slice(&g[..9]);
-                t9.insert(top, c as char);
-                t9.entry(top.map(|b| !b)).or_insert(c as char);
-                if c != b' ' && g != [0; 10] {
-                    t10.insert(g, c as char);
-                }
-            }
-            // A blank cell is a space in either polarity (Rel 2.11 leaves the
-            // screen inverted), whatever unused glyphs the table also has.
-            t9.insert([0; 9], ' ');
-            t9.insert([0xFF; 9], ' ');
-            (t10, t9)
-        };
         // The kernel's table comes first; the ROM font is the fallback, since
         // the 4.10 workstation kernel keeps a table like the 4.01 one in RAM
         // but draws its console with the ROM's glyphs.
-        let tables: Vec<Tables> = match kernel {
-            Some(k) => vec![build(Some(k)), build(None)],
-            None => vec![build(None)],
+        let kernel_glyph = |c: u8| glyph_at(kernel, c);
+        let rom_only = |c: u8| glyph_at(None, c);
+        let fonts: Vec<&dyn Fn(u8) -> [u8; 10]> = match kernel {
+            Some(_) => vec![&kernel_glyph, &rom_only],
+            None => vec![&rom_only],
         };
-        let base = self.frame_base() as usize;
-        let raw = |line: usize, col: usize| self.ram.get(base + line * 80 + col).copied().unwrap_or(0);
-        // The 4.10 workstation kernel draws glyphs one pixel left of the cell
-        // (its leftmost column lands in the previous byte), so cells are also
-        // read shifted by one pixel; the screen decides.
-        let byte = |shift: u32, line: usize, col: usize| -> u8 {
-            match shift {
-                0 => raw(line, col),
-                _ => (raw(line, col) << 1) | if col < 79 { raw(line, col + 1) >> 7 } else { 0 },
-            }
-        };
-        let decode = |shift: u32, line: usize, col: usize| -> Option<char> {
-            let ten: [u8; 10] = std::array::from_fn(|k| byte(shift, line + k, col));
-            let mut nine = [0u8; 9];
-            nine.copy_from_slice(&ten[..9]);
-            tables.iter().find_map(|(t10, t9)| t10.get(&ten).or_else(|| t9.get(&nine)).copied())
-        };
-        // Rows are found top to bottom: wherever pixels appear, the next 9
-        // line offsets and both pixel shifts are tried, and the one decoding
-        // the most characters (less the cells it can't) is taken. Console
-        // rows sit on a fixed 9-line grid, but the workstation's login screen
-        // puts its banner and prompt on different grids.
-        let row = |shift: u32, line: usize| -> (i32, String) {
-            let mut score = 0;
-            let text = (0..80)
-                // A cell the row's shift can't read may still read at the other.
-                .map(|c| match decode(shift, line, c).or_else(|| decode(1 - shift, line, c)) {
-                    Some(ch) => {
-                        score += (ch != ' ') as i32;
-                        ch
-                    }
-                    None => {
-                        score -= 1;
-                        '?'
-                    }
-                })
-                .collect();
-            (score, text)
-        };
-        let blank = |line: usize| (0..80).all(|c| raw(line, c) == 0);
-        let mut out = String::new();
-        let mut line = 0;
-        while line <= 231 {
-            if (line..line + 9).all(blank) {
-                out.push('\n');
-                line += 9;
-                continue;
-            }
-            let (_, o, text) = (0..9usize)
-                .filter(|o| line + o <= 231)
-                .flat_map(|o| (0..2u32).map(move |s| (s, o)))
-                .map(|(s, o)| {
-                    let (score, text) = row(s, line + o);
-                    (score, o, text)
-                })
-                .max_by_key(|(score, o, _)| (*score, std::cmp::Reverse(*o)))
-                .unwrap();
-            out.push_str(text.trim_end());
-            out.push('\n');
-            line += o + 9;
-        }
-        out
+        decode_console(&self.ram, self.frame_base() as usize, &fonts)
     }
 
     /// Offset of the boot ROM's 8x10 font (characters 20h-7Eh, 10 bytes each,
@@ -930,3 +848,119 @@ mod monitor_tests {
         assert_eq!(&m.board.render_rgba()[..4], &[68, 68, 68, 255]);
     }
 }
+
+/// Decode a QNX text console back into characters: the frame buffer at
+/// `base` (80 bytes per line, 240 lines) read against glyph tables, each a
+/// lookup from a character to its 8x10 glyph (top row first), tried in order.
+/// Shared by the ICON (kernel or ROM font) and the ICON2 (kernel font).
+pub(crate) fn decode_console(ram: &[u8], base: usize, fonts: &[&dyn Fn(u8) -> [u8; 10]]) -> String {
+        // Each table pairs a 10-line lookup (needed for '_', whose pixels
+    // are on the 10th line) with a top-9-line one, so an overlapping 10th
+    // line from the next row doesn't matter.
+    type Tables = (HashMap<[u8; 10], char>, HashMap<[u8; 9], char>, HashMap<[u8; 8], char>);
+    use std::collections::HashMap;
+    let build = |t: usize| -> Tables {
+        let (mut t10, mut t9, mut t8) = (HashMap::new(), HashMap::new(), HashMap::new());
+        for c in (0x20u8..0x7F).rev() {
+            let g = fonts[t](c);
+            let mut top = [0u8; 9];
+            top.copy_from_slice(&g[..9]);
+            let mut eight = [0u8; 8];
+            eight.copy_from_slice(&g[..8]);
+            if eight != [0; 8] {
+                t8.insert(eight, c as char);
+            }
+            t9.insert(top, c as char);
+            t9.entry(top.map(|b| !b)).or_insert(c as char);
+            if c != b' ' && g != [0; 10] {
+                t10.insert(g, c as char);
+            }
+        }
+        // A blank cell is a space in either polarity (Rel 2.11 leaves the
+        // screen inverted), whatever unused glyphs the table also has.
+        t9.insert([0; 9], ' ');
+        t9.insert([0xFF; 9], ' ');
+        (t10, t9, t8)
+    };
+    // The kernel's table comes first; the ROM font is the fallback, since
+    // the 4.10 workstation kernel keeps a table like the 4.01 one in RAM
+    // but draws its console with the ROM's glyphs.
+    let tables: Vec<Tables> = (0..fonts.len()).map(build).collect();
+    
+    let raw = |line: usize, col: usize| ram.get(base + line * 80 + col).copied().unwrap_or(0);
+    // The 4.10 workstation kernel draws glyphs one pixel left of the cell
+    // (its leftmost column lands in the previous byte), so cells are also
+    // read shifted by one pixel; the screen decides.
+    let byte = |shift: u32, line: usize, col: usize| -> u8 {
+        match shift {
+            0 => raw(line, col),
+            _ => (raw(line, col) << 1) | if col < 79 { raw(line, col + 1) >> 7 } else { 0 },
+        }
+    };
+    let decode = |shift: u32, line: usize, col: usize| -> Option<char> {
+        let ten: [u8; 10] = std::array::from_fn(|k| byte(shift, line + k, col));
+        let mut nine = [0u8; 9];
+        nine.copy_from_slice(&ten[..9]);
+        if let Some(c) = tables.iter().find_map(|(t10, t9, _)| t10.get(&ten).or_else(|| t9.get(&nine)).copied()) {
+            // A blank top over a bar in the bottom two lines is '_' rather than a space:
+            // that line is shared with the next row's top, so the exact match can miss it.
+            if c == ' ' && ten[..8] == [0; 8] && (ten[8].count_ones() >= 5 || ten[9].count_ones() >= 5) {
+                return Some('_');
+            }
+            return Some(c);
+        }
+        // Fallbacks for glyphs whose lowest lines differ from the table's (the
+        // ICON2's console draws descenders and '_' with other bottom rows).
+        if ten[..8] == [0; 8] && (ten[8].count_ones() >= 5 || ten[9].count_ones() >= 5) {
+            return Some('_');
+        }
+        let mut eight = [0u8; 8];
+        eight.copy_from_slice(&ten[..8]);
+        tables.iter().find_map(|(_, _, t8)| t8.get(&eight).copied())
+    };
+    // Rows are found top to bottom: wherever pixels appear, the next 9
+    // line offsets and both pixel shifts are tried, and the one decoding
+    // the most characters (less the cells it can't) is taken. Console
+    // rows sit on a fixed 9-line grid, but the workstation's login screen
+    // puts its banner and prompt on different grids.
+    let row = |shift: u32, line: usize| -> (i32, String) {
+        let mut score = 0;
+        let text = (0..80)
+            // A cell the row's shift can't read may still read at the other.
+            .map(|c| match decode(shift, line, c).or_else(|| decode(1 - shift, line, c)) {
+                Some(ch) => {
+                    score += (ch != ' ') as i32;
+                    ch
+                }
+                None => {
+                    score -= 1;
+                    '?'
+                }
+            })
+            .collect();
+        (score, text)
+    };
+    let blank = |line: usize| (0..80).all(|c| raw(line, c) == 0);
+    let mut out = String::new();
+    let mut line = 0;
+    while line <= 231 {
+        if (line..line + 9).all(blank) {
+            out.push('\n');
+            line += 9;
+            continue;
+        }
+        let (_, o, text) = (0..9usize)
+            .filter(|o| line + o <= 231)
+            .flat_map(|o| (0..2u32).map(move |s| (s, o)))
+            .map(|(s, o)| {
+                let (score, text) = row(s, line + o);
+                (score, o, text)
+            })
+            .max_by_key(|(score, o, _)| (*score, std::cmp::Reverse(*o)))
+            .unwrap();
+        out.push_str(text.trim_end());
+        out.push('\n');
+        line += o + 9;
+    }
+    out
+    }

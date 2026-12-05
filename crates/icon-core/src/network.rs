@@ -300,6 +300,9 @@ impl Network {
     /// The text on a machine's screen, as `icon-ci screen` reads it (empty
     /// when off).
     pub fn screen_text(&self, slot: usize) -> String {
+        if let Some(m) = self.i2(slot) {
+            return m.board.screen_text();
+        }
         self.m(slot).map(|m| m.board.screen_text()).unwrap_or_default()
     }
 
