@@ -482,3 +482,4 @@ mod icon2_tests {
         assert_eq!(from_icon_key(0x3A), Some(0x34)); // /
     }
 }
+

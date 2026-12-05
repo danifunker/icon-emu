@@ -902,18 +902,12 @@ pub(crate) fn decode_console(ram: &[u8], base: usize, fonts: &[&dyn Fn(u8) -> [u
         let mut nine = [0u8; 9];
         nine.copy_from_slice(&ten[..9]);
         if let Some(c) = tables.iter().find_map(|(t10, t9, _)| t10.get(&ten).or_else(|| t9.get(&nine)).copied()) {
-            // A blank top over a bar in the bottom two lines is '_' rather than a space:
-            // that line is shared with the next row's top, so the exact match can miss it.
-            if c == ' ' && ten[..8] == [0; 8] && (ten[8].count_ones() >= 5 || ten[9].count_ones() >= 5) {
-                return Some('_');
-            }
             return Some(c);
         }
-        // Fallbacks for glyphs whose lowest lines differ from the table's (the
-        // ICON2's console draws descenders and '_' with other bottom rows).
-        if ten[..8] == [0; 8] && (ten[8].count_ones() >= 5 || ten[9].count_ones() >= 5) {
-            return Some('_');
-        }
+        // Fallback for glyphs whose lowest lines differ from the table's (the
+        // ICON2's console draws some descenders with other bottom rows). An
+        // underscore rule was tried and dropped: box borders under a row of
+        // spaces read as '_'.
         let mut eight = [0u8; 8];
         eight.copy_from_slice(&ten[..8]);
         tables.iter().find_map(|(_, _, t8)| t8.get(&eight).copied())
