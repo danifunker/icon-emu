@@ -95,7 +95,7 @@ Order: read what is unknown (B1), build the board (B2–B8), write the ROM (B9),
   *Done when:* the beep sounds and a serial port can talk to the host.
 
 - [ ] **B9. Replacement boot ROM.**
-  Our own 80186 ROM, as assembly in the repo (`tools/icon2-rom/`, committed with its assembled image, like A2). It must:
+  Our own 80186 ROM, written from scratch for this project: **MIT-licensed and shipped with the repository** (source in `rom/icon2/`, its assembled image committed beside it and bundled with the apps, the release archives and the web page, so an ICON2 works out of the box). It contains no code or data from a Unisys ROM; anything it must reproduce (the ROM data table, int 5Ch answers) is written from the documented interface in docs/icon2_hardware.md. It must:
   - relocate the PCB to F600, size RAM, set up the display (F708, F700, palette header) and the ARCNET chip;
   - netboot with the ICON protocol (request `FF FF 00 03 xx 00 's' 'e' 'g' type`, reply `'b'` at +6, type at +8, block number, last flag, load segment:offset, count, then four words: entry IP, entry CS, BX, ES), using the type from NVRAM (16 or 18 for `icon2_ws_boot`);
   - hand off with **ES:BX** from the reply, **AX = node:server** (the kernel stores AX at [ES:BX+48h]; under 5.00, AL = AH also passes CX), and the first packet the 5.00 `bootsnd` expects at 0060:00E0;
