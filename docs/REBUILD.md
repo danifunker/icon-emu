@@ -127,3 +127,17 @@ The [administrator notes](ADMIN.md#user-accounts) explain each question, and how
 Switch the workstations off first and the fileserver last, once its disk light has been off for a few seconds. Then click **Download .img**.
 
 Keep a copy after each step above. Then a mistake costs you one step rather than the whole build.
+
+## Release 5.00 on a large disk
+
+Release 5.00.02 (December 1993) is newer than any diskette set above. The only copies known are on the hard disks of PC fileservers ("Network386"), which ran it from SCSI drives. Their system can run on the emulated LEXICON from a new, larger disk:
+
+```
+scripts/make-500-disk.sh PC-FILESERVER-DISK.img lexicon-500.img 256
+```
+
+The script makes an empty 256 MB disk (`icon-cli disk IMG new`), copies the system folders (`/boot`, `/cmds`, `/config`, `/drivers`, `/sys`, `/util`, `/lib`, `/fonts`, `/icons`, `/icon_look`, `/help`, `/dos_cmds`) and the program folders (`/wpro`, `/fwpro`, `/qterm`, the toolkits and demos) with `icon-cli disk cp`, and leaves out everything personal or site-specific: `/user`, the password and user databases, network, node and printer settings, and the per-node start-up files. It installs the release's own fresh user and hardware databases (`*.n`; log in as `root` / `superuser`) and a one-fileserver `net.config`, then makes the disk boot on the LEXICON (`icon-cli disk IMG lexicon OUT`).
+
+Give the fileserver the 1 MB memory card (**Memory: 1 MB**, or `--ram-kb 1024`). Keep the result to yourself: it is still the 5.00.02 release.
+
+Two details found on the way, for anyone building such a disk by hand: release 5.00 keeps the QNX partition start as written (0-based), and it needs byte +2A of the drive record to be 3 (with 0, as release 4.10 disks have it, the start-up cannot create its system tasks: "System Initialization Error: error creating /sys/poll").

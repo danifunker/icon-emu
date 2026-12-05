@@ -222,9 +222,10 @@ pub fn make_bootable(image: &mut [u8], opts: Options) -> Result<Report, String> 
     image[0x1E..0x20].copy_from_slice(&0u16.to_le_bytes());
     image[0x02..0x04].copy_from_slice(&(LOADER_SECTOR as u16 + 1).to_le_bytes());
     image[0x04..0x06].copy_from_slice(&1u16.to_le_bytes());
-    // The PC netcard ROM reads the loader's place from +24/+28; keep them in step.
+    // The PC netcard ROM reads the loader's place from +24 (u32) and +28 (u16);
+    // keep them in step. +2A is not ours: 5.00 needs it as written (3).
     image[0x24..0x28].copy_from_slice(&(LOADER_SECTOR as u32 + 1).to_le_bytes());
-    image[0x28..0x2C].copy_from_slice(&1u32.to_le_bytes());
+    image[0x28..0x2A].copy_from_slice(&1u16.to_le_bytes());
 
     let params = LoaderParams {
         image_sector: IMAGE_SECTOR as u16,
@@ -327,6 +328,9 @@ pub fn blank_disk(megabytes: u32) -> Result<Vec<u8>, String> {
     s0[0x14..0x18].copy_from_slice(&total.to_le_bytes());
     s0[0x18..0x1C].copy_from_slice(&spc.to_le_bytes());
     s0[0x1C..0x1E].copy_from_slice(&NEW_SPT.to_le_bytes());
+    // Release 5.00 needs 3 here: with 0, as 4.10 disks have it, /sys/_si cannot
+    // start the system tasks ("System Initialization Error: error creating /sys/poll").
+    s0[0x2A] = 3;
     s0[0x2F] = 3;
     // Bad-block record: 64 spares, a 5-block table at block 2, every entry unused.
     s0[0x30] = 2;
@@ -480,6 +484,7 @@ mod tests {
         assert_eq!(crate::files::volumes(&img)[0].offset, 2048 * 512);
         assert_eq!(crate::files::start_base(&img), Some(crate::files::StartBase::Zero));
         assert!(!needs_conversion(&img));
+        assert_eq!(img[0x2A], 3, "release 5.00 needs drive record +2A = 3");
         let mut vol = crate::files::open(&mut img, 2048 * 512).unwrap();
         assert_eq!(vol.total_blocks(), 524_288 - 2048);
         assert_eq!(vol.free_blocks(), 524_288 - 2048 - 130, "block 1, a 128-block bitmap and the root directory are used");
@@ -507,6 +512,7 @@ mod tests {
         // The drive record says 8 heads, first sector 0; the partition table is untouched.
         assert_eq!((img[0x13], word(&img, 0x18), word(&img, 0x1E), word(&img, 0x02)), (8, 256, 0, 17));
         assert_eq!(img[0x1BE..0x200], before[0x1BE..0x200]);
+        assert_eq!(img[0x2A], before[0x2A], "+2A is kept");
         assert_eq!(img[2048 * 512..], before[2048 * 512..], "the volume is not touched");
         assert_eq!(crate::files::volumes(&img)[0].offset, 2048 * 512);
         // A 1-based disk is refused: 5.00 would read it one sector late.
