@@ -1,6 +1,6 @@
 # ICON2 hardware: reverse-engineering notes
 
-Status: groundwork for an ICON2 machine in icon-emu. No ICON2 boot ROM has been dumped (FW-3 in `icon_icon2_research/gaps.md`), so everything here comes from the ICON2 software on the 4.10.01 disks. Each claim is marked **[C]** (CONFIRMED: read directly from code or data) or **[I]** (INFERRED).
+Status: groundwork for an ICON2 machine in icon-emu. No ICON2 boot ROM has been dumped (FW-3 in `icon_icon2_research/gaps.md`), so everything here comes from the ICON2 software on the 4.10.01 disks and, in §10, release 5.00.02. Each claim is marked **[C]** (CONFIRMED: read directly from code or data) or **[I]** (INFERRED).
 
 ## 0. Sources and offsets
 
@@ -158,7 +158,7 @@ Which variant a stock ICON2, an ICON2 with the I/O Module, or the ICON3 running 
 
 The other options read sysblock words through fn 1Bh (sysblock = the image start, far pointer at 0:0180):
 
-- **+5Eh** (from kernel word [637h], kern:5456): bits 0–2 = base machine type (`+b`), 3–5 = keyboard type (`+k`), 6–7 = drive 1 (1 = floppy `+F1`, 2 = ST-506 `+H1`), 8–9 = drive 2 (`+F2` / `+H2`). On *k* = 3 these answers are given only if NVRAM w0 bits 12–15 = 2.
+- **+5Eh** (from kernel word [637h], kern:5456): bits 0–2 = base machine type (`+b`), 3–5 = keyboard type (`+k`), 6–7 = drive 1 (1 = floppy `+F1`, 2 = ST-506 `+H1`), 8–9 = drive 2 (`+F2` / `+H2`). *machine_test 2.01 (5.00.02) reads these differently; see §10.5.* On *k* = 3 these answers are given only if NVRAM w0 bits 12–15 = 2.
 - **+9Eh** (from kernel word [639h], kern:545D): bits 0–2 = board probe (§7). `+m` = ((v & F8h)>>3 + (v>>8)) · 64 KB.
 - **+4Ah**: must be ≥ F0h for `+f` / `+b` (unchanged from the ICON).
 - **`+s` (solo ICON2)** = *k* = 3, +9Eh bits 0–2 = 3 and own node = 1. `check_machine` uses the same test.
@@ -173,7 +173,61 @@ The other options read sysblock words through fn 1Bh (sysblock = the image start
 6. **Which board variant (§7) is a stock ICON2**, what F046 is, and the bit assignments of F042/F044 and F7FC bit 2.
 7. **Sound:** the F7E0 bits and the DMA 0 sample format (YM3014).
 8. **ARCNET details:** F7EC/F7F8 semantics and the reset sequence. The COM9026 itself can reuse `devices/arcnet.rs`.
-9. **The hard-disk base port** for `ws2_hd` (from its mount arguments in `ws2_hd_boot` or `sys.init`), and the `ws2_fd` writes to F040 bit 7 and F050 around DMA setup.
+9. ~~**The hard-disk base port**~~ answered in §10.1: 1F0. Still open: the `ws2_fd` writes to F040 bit 7 and F050 around DMA setup. (Was: the base port for `ws2_hd` (from its mount arguments in `ws2_hd_boot` or `sys.init`), and the `ws2_fd` writes to F040 bit 7 and F050 around DMA setup.
 10. **`ws2_fsys_boot` and `ws2_hd_boot`**: check that they use the same port map.
 
-A dump of the real ICON2 ROM (FW-3) would answer 1–3 at once.
+A dump of the real ICON2 ROM (FW-3) would answer 1–3 at once. Under 5.00.02 question 1 may not matter (§10.2).
+
+## 10. What release 5.00.02 adds
+
+Source: the 5.00.02 system folders (December 1993) on two PC-fileserver disks, not in this repository; docs/atp_fileserver.md describes them. "img" for a 5.00 kernel is `file[0x40:0x240]` followed by the expanded RLE stream from file 0x340, so img 0 = 0060:0000.
+
+| 5.00.02 | 4.10.01 | Notes |
+|---|---|---|
+| `boot/icon2_ws_boot` (types 16, 18) | `ws2_high_boot` | new kernel format (below) |
+| `boot/icon2_dcio_boot` (type 20) | `ws2_fsys_boot` / `ws2_hd_boot` | links disk drivers in as auxi files |
+| `boot/icon2_sm_boot` (type 17, new) | `ws2_high_boot` | old format, version field 19Ah; starts `/sys/_si` instead of `/cmds/sh`. "sm" unknown |
+| `drivers/icon2_hd`, `icon2_fd` (+ `.auxi`) | `ws2_hd`, `ws2_fd` | same port code |
+| `boot/auxi/misl.icon2` | int 5Ch code inside the 4.10 kernel | separate file (§10.3) |
+
+### 10.1 Load, handoff and ports
+
+- **Loaded low [C].** Header +02 = 0060 (load segment), +08:+0A = 0070:0000 (entry), +0C:+0E = 28D2:0000 (ES:BX). `bootsnd` 2.04 sends exactly these. A stub moves the image up, expands it, appends the auxi files that follow the kernel, then a relocating loader (img 0x180–0x2AA) moves kernel + auxi so they **end at F780:0**, just below the ARCNET RAM, patches the task table at 0060:0000 (20h bytes per entry: segment, size, name) and jumps to the kernel.
+- **Kernel entry [C]** (img 0x6E0): `[ES:BX+48h] := AX` as before. New: if AL = AH, CL → sysblock +A0h and CH → sysblock +A8h, so the ROM may pass CX [meaning I]. SS comes from the task table. **ES:BX** points at a built-in auxi block of kind 100h (the sysblock, img 0x28710), no longer the image start.
+- **First packet [C].** `bootsnd` sends a new 20h-byte packet at 0060:00E0 when the kernel header's version word (+14h) is ≥ 1F4h (5.00); otherwise the old 1Eh-byte one at 0060:0000.
+- **Hard-disk base: 1F0 [C].** The driver header word at file 0x2E is the default port: 01F0 in `ws2_hd`, `icon2_hd`, `atp_hd`, `ipcr_hd`; FAA0 in `icon1_hd`; 03F0 in the floppy drivers. The HD driver also uses 3F6, issues command 10h (restore) and masks its interrupt with F044 bit 0.
+- **Timers [C]** (img 0x8A0): all three 80186 timers are stopped first (4000h to F656/F65E/F666). Timer 0's count is now variable (AEA7h / n).
+- **Serial port by card [C]** (also in 4.10, img 0x1CEEF–0x1D011): I/O card = Z8530 with data at **F052 / F056**, int 5Fh, F044 bit 3, modem lines on F030; Video card = 8250-style UART at F050, stride 2, int 5Eh; Disk card = PC UART at 2F8.
+- **Disk-activity box [C]** (`icon2_hd` 0xD2B): frame buffer at segment [F708] + 2; bytes per line by F700 & 7: 0 → 50h, 1 → A0h, 2 → 140h, 5 → A0h, others 50h. A lead for open question 5.
+
+### 10.2 The ROM data table under 5.00 [C]
+
+The 5.00 kernel reads only `[T−6]` (int 5Ch handler, img 0x963E), `[T−4Eh]` (warm boot, img 0x1F06A) and the generic `[T+n]` call (img 0x90BC). **It no longer reads `[T−4]`:** dev admin translates scan codes through its own tables (img 0x1F13D, 0x1EB6D). So a replacement ROM for 5.00 may not need keyboard tables [I]. The kernel stores the ROM's int 5Ch handler in misl's chain pointer (img 0x9672–0x9687).
+
+### 10.3 int 5Ch and misl [C]
+
+`misl.icon2` (an auxi of kind 101h, vector 5Ch; format in docs/atp_fileserver.md §3) serves 4Ah–64h and chains everything below 4Ah to the ROM. It returns: 4Ch = sysblock +4Ah, the OS version (19Ah = 4.10, 1F4h = 5.00); 60h = 1; 61h = 1; **62h = 3**; 63h, 64h = FFFFh; 4Fh–5Fh unsupported. Programs call fn 62h for the machine kind when 4Ch ≥ 19Ah, otherwise fn 13h. The RTC code (4-bit RTC on F030–F034, serial RTC on F040/F042, registers 20h–26h) moved here from the kernel. The ROM must still provide 12h, 13h (= 3), 2Ch, 2Dh, 3Dh, 48h and the other low functions in §4.3.
+
+Machine kinds by misl file:
+
+| misl | fn 13h | fn 62h | fn 12h | fn 3Dh | fn 60h |
+|---|---|---|---|---|---|
+| icon1 | 1 | 1 | 2 | FF00h | 0 |
+| icon2 | ROM | 3 | ROM | ROM | 1 |
+| icon3, ipc | 4 | 6 | 8 | 0 | computed |
+| icon3r (IPCR) | **3** | 6 | 4 | F600h | 1 |
+| atp | 4 or 5 (386 test) | 4 or 5 | CMOS 14h | 0 | — |
+
+### 10.4 Types 17 and 20, and SCSI
+
+- **Type 20 (`icon2_dcio_boot`) [C/I]** is an ICON2 with the **Disk card** and a local disk: `machine_test +e` ("external card on an ICON2") reads sysblock +9Eh bits 0–2, the §7 probe, as **1 = I/O card, 2 = Video card, 3 = Disk card**. A solo ICON2 is kind 3 + card 3 + node 1.
+- **SCSI only with the I/O card [C].** `/sys/scsi_admin_icon` ("SCSI administrator for ICON2 with I/O card") needs kind 3. The controller is a **WD33C93-style** chip: F000 = address / auxiliary status, F002 = data; registers 00 (own ID = NVRAM w5 bits 0–2), 12–14 count, 15 destination ID, 17 status, 18 command, 19 data. Interrupt **int 66h**, enabled by F044 bit 2 (0 = unmasked). DMA through 80186 DMA 1 and F080. F030 bit 7 pulsed low, probably SCSI reset [I]. No ICON2 boot type loads scsi_admin, so it was probably for CD-ROM or tape (`_si` starts `cd_server`) [I].
+
+### 10.5 machine_test 2.01 [C]
+
+- `+t`/`+c` use fn 13h, `+b` fn 62h, `+k` fn 60h (handler table IP 0x64C).
+- Sysblock +5Eh: bits 0–2 and 3–5 are the **floppy types** (`+F1`, `+F2`), not base machine and keyboard; bits 6–7 and 8–9 are the hard disks (1 = ST-506, **2 = SCSI**; `+S1`, `+S2`); bit 10 = 8087.
+
+### 10.6 Still open
+
+CX at handoff; the cfg words (20h / 40h / FEh); the full 0060:00E0 packet; ROM fn 12h and 3Dh on an ICON2; whether any program reads `[T−4]` through `[T+n]`; F030/F040 bit names on the I/O card; whether ICON2 SCSI disks were ever mounted.
