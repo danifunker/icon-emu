@@ -73,6 +73,9 @@ impl CpuBus for Board {
         match port {
             NET_STATUS => return self.arcnet.read_status(),
             NET_NODE => return self.node_reg,
+            // Bit 7 always reads 1: the ICON2's video can show 640 x 240 x 4
+            // (ui_mgr and the ROM's fn 0Fh refuse that mode without it).
+            VIDEO_MODE => return self.ports.get(&VIDEO_MODE).copied().unwrap_or(0x20) | 0x80,
             _ => {}
         }
         let v = self.ports.get(&port).copied().unwrap_or(0xFF);
