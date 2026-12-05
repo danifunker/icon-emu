@@ -492,8 +492,8 @@ f_25:   call sysword
         mov ax, [bp + 0Eh]
         mov [es:bx + 70h], ax
         jmp out
-f_2d:   mov bx, [bp + 0Eh]      ; NVRAM word n
-        and bx, 0Fh
+f_2d:   mov bx, [bp + 0Eh]      ; NVRAM word n (the ICON2's has more than 16: 15/16 are the console colours)
+        and bx, 1Fh
         shl bx, 1
         mov ax, [cs:bx + R(NVRAM_AT)]
         jmp out
@@ -556,8 +556,8 @@ warm_boot:                      ; [T-4Eh]: far pointer to the warm-boot entry
                                 ; into ROM 7800h and sets this to F800h
         dw 0                    ; [T-2]
         times NVRAM_AT - ($ - $$) db 0FFh
-nvram:                          ; the 16-word NVRAM image (filled in by the emulator)
-        times 16 dw 0FFFFh
+nvram:                          ; the 32-word NVRAM image (filled in by the emulator)
+        times 32 dw 0FFFFh
         times 7FE2h - ($ - $$) db 0FFh
         dw TABLE_T              ; F000:FFE2
         times 7FF0h - ($ - $$) db 0FFh
