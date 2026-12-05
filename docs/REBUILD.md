@@ -141,3 +141,5 @@ The script makes an empty 256 MB disk (`icon-cli disk IMG new`), copies the syst
 Give the fileserver the 1 MB memory card (**Memory: 1 MB**, or `--ram-kb 1024`). Keep the result to yourself: it is still the 5.00.02 release.
 
 Two details found on the way, for anyone building such a disk by hand: release 5.00 keeps the QNX partition start as written (0-based), and it needs byte +2A of the drive record to be 3 (with 0, as release 4.10 disks have it, the start-up cannot create its system tasks: "System Initialization Error: error creating /sys/poll").
+
+Workstations netboot release 5.00 from it with the Rel 2.11 ROM (boot type 2, `icon1_ws_boot`). The 5.00 login is graphical (the ICONIX logo with Login and Password fields) and takes about six emulated minutes to appear; type only once it is showing.
