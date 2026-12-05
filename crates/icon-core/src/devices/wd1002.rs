@@ -81,8 +81,13 @@ impl Disk {
         data.chunks(padded).flat_map(|cyl| &cyl[..real]).copied().collect()
     }
 
+    /// A hard disk of any size: a last cylinder the image only partly fills
+    /// is kept, and its missing sectors read as "ID not found" (a 5.00 disk
+    /// rewritten to 8 x 32 has 656,365 sectors, 2,563 cylinders and 237
+    /// sectors over).
     pub fn hard_from_image(data: Vec<u8>, heads: u8, sectors: u8) -> Self {
-        let cylinders = (data.len() / (heads as usize * sectors as usize * 512)) as u16;
+        let per_cylinder = heads as usize * sectors as usize * 512;
+        let cylinders = data.len().div_ceil(per_cylinder).min(u16::MAX as usize) as u16;
         Self { data, cylinders, heads, sectors, first_sector: 0, write_protected: false, dirty: false }
     }
 
@@ -111,7 +116,7 @@ impl Disk {
             return None;
         }
         let lba = (cyl as usize * self.heads as usize + head as usize) * self.sectors as usize + s as usize;
-        Some(lba * 512)
+        (lba * 512 + 512 <= self.data.len()).then_some(lba * 512)
     }
 }
 
@@ -374,5 +379,54 @@ impl Wd1002 {
             self.irq = true;
         }
         self.xfer = Xfer::None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Read one sector through the task-file registers, as `icon1_hd` does.
+    fn read_chs(wd: &mut Wd1002, cyl: u16, head: u8, sector: u8) -> Result<Vec<u8>, u8> {
+        wd.write(3, sector);
+        wd.write(4, cyl as u8);
+        wd.write(5, (cyl >> 8) as u8);
+        wd.write(6, 0xA0 | head);
+        wd.write(2, 1);
+        wd.write(7, 0x20);
+        wd.tick(1_000);
+        let status = wd.read(7);
+        if status & ST_ERR != 0 {
+            return Err(wd.read(1));
+        }
+        assert_ne!(status & ST_DRQ, 0);
+        Ok((0..512).map(|_| wd.read(0)).collect())
+    }
+
+    #[test]
+    fn a_partial_last_cylinder_is_readable_to_the_end_of_the_image() {
+        // A 5.00 disk rewritten to 8 heads x 32 sectors: 2,563 whole cylinders and 237 sectors over.
+        let total = 656_365usize;
+        let mut img = vec![0u8; total * 512];
+        img[(total - 1) * 512..].fill(0x5A);
+        let disk = Disk::hard_from_image(img, 8, 32);
+        assert_eq!(disk.cylinders, 2564);
+        let mut wd = Wd1002::default();
+        wd.drives[0] = Some(disk);
+
+        // The last sector: LBA 656,364 = cylinder 2563, head 7, sector 12.
+        let last = read_chs(&mut wd, 2563, 7, 12).unwrap();
+        assert!(last.iter().all(|&b| b == 0x5A));
+        assert_eq!(read_chs(&mut wd, 2563, 7, 13), Err(ER_ID_NOT_FOUND));
+        assert_eq!(read_chs(&mut wd, 2564, 0, 0), Err(ER_ID_NOT_FOUND));
+        assert!(read_chs(&mut wd, 0, 0, 0).is_ok());
+    }
+
+    #[test]
+    fn whole_cylinder_images_keep_their_geometry() {
+        let disk = Disk::hard_from_image(vec![0; 306 * 4 * 17 * 512], 4, 17);
+        assert_eq!(disk.cylinders, 306);
+        let disk = Disk::hard_auto(vec![0; 1024 * 8 * 17 * 512]);
+        assert_eq!((disk.cylinders, disk.heads, disk.sectors), (1024, 8, 17));
     }
 }

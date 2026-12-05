@@ -30,7 +30,7 @@ Background:
 
 - [x] **A0. Prototype.** Done 2026-12-05 in `tools/lexicon-boot/` (`lexload.asm`, `mklex.py`).
 
-- [ ] **A1. Any disk size in the WD1002 model.**
+- [x] **A1. Any disk size in the WD1002 model.** Done 2026-12-05: cylinders round up, `offset()` stops at the image end; 10 MB, 64 MB, ST-251 and the rewritten 5.00 disk boot to `Login:`.
   `Disk::hard_from_image` drops a partial last cylinder (656,365 sectors at 8 × 32 leaves 237 unreachable). Count cylinders rounding up, and let `offset()` accept a sector in the partial cylinder when it lies inside the image.
   *Done when:* a unit test reads the last sector of a 656,365-sector 8 × 32 image, and the 10 MB, 64 MB and ST-251 disks still boot.
 
