@@ -1,0 +1,122 @@
+# Plan: a 5.00 fileserver on a large disk, then the ICON2
+
+Two goals, done in this order, because the ICON2 boots its kernel from a 5.00 fileserver:
+
+- **Goal A, a large-disk 5.00 fileserver with no 386.** Put the whole 5.00.02 release (and more software) on a new, large disk that boots on icon-emu's emulated LEXICON. The PC fileservers kept 5.00.02 on SCSI disks; the LEXICON can address the same space through its WD1002 once the drive is described as 8 heads (A1).
+- **Goal B, the ICON2 workstation.** A new machine in icon-emu: the same 80186 CPU, a new board, and a replacement boot ROM written for this project (no ICON2 ROM has been dumped).
+
+Each task is small enough for one session. A task is done when its **Done when** line holds and its result is committed. Tick the box in the same commit.
+
+Background:
+- docs/atp_fileserver.md: the PC fileservers, their disks, the drive record, the auxi format.
+- docs/icon2_hardware.md: the ICON2 hardware map, and §10 for what 5.00.02 adds.
+- `tools/lexicon-boot/`: the working prototype from A0 (loader source and converter).
+
+---
+
+## What is already known
+
+- **5.00 stores QNX partition starts 0-based on every machine** (the PC loader, `/cmds/mount`, and the 5.00.02 `icon1_hd` on a LEXICON all use the stored start as-is). 4.10 LEXICON disks are 1-based. icon-emu reads both (`files::start_base`).
+- **The 5.00.02 `icon1_hd` driver** takes all geometry from the drive record: cylinder = (block − 1) / `+18`, head = remainder / `+1C`, sector = rest + `+1E`. It ORs the head into SDH unmasked (so at most **8 heads**) and writes both cylinder bytes (16-bit cylinders). icon-emu's WD1002 keeps 16-bit cylinders, so large drives work in the emulator (a real WD1010 stops at 1024).
+- **The ICON ROM's disk boot** reads sector 0, loads `+04` sectors from 1-based block `+02` to **7000:0000**, checks that byte 0 is `E8` (a near call) and that the call's target is `58` (`POP AX`), and far-calls it with DS = SS = 7000. Error codes come back in AX (1F3h, 1F6h = "invalid loader", …).
+- **A 5.00 kernel** (`icon1_fs_boot` header): body (file +40h) at 0060:0000, then each auxi file from `boot_config` at the next 512-byte step; entry 0070:0000 with ES:BX from header +0C:+0E (32B0:0000); byte 0060:00FD = 1 for a disk boot; **AX = node:node (AL = AH) and CX = 0102h (CL = 2 hard disk, CH = partition 1)**, without which root is never mounted. The kernel and its auxi files must fit below 256 KB. The fileserver needs the 1 MB card (with 512 KB a start-up task prints "No memory").
+- **A0 is proven:** a Network386 disk rewritten to 8 × 32 × 2564, with `lexload` at block 17 and the type-0 image at sector 32, boots to `Login:` as "System Release 5.00". Real QNX `query 1` and `chkfsys 1` agree with icon-emu's own checker.
+- **The ICON2 is an 80186** (PCB relocated to F600, 186 instructions only, `machine_test +c` = 1 as on the ICON). icon-emu's CPU already supports PCB relocation (`i186.rs`, relocation register 7Fh).
+- **Under 5.00 the ICON2 kernel no longer reads the ROM keyboard tables** (`[T−4]`), so a replacement ROM can skip them for 5.00 (§10.2).
+
+---
+
+## Goal A: a large-disk 5.00 fileserver
+
+- [x] **A0. Prototype.** Done 2026-12-05 in `tools/lexicon-boot/` (`lexload.asm`, `mklex.py`).
+
+- [ ] **A1. Any disk size in the WD1002 model.**
+  `Disk::hard_from_image` drops a partial last cylinder (656,365 sectors at 8 × 32 leaves 237 unreachable). Count cylinders rounding up, and let `offset()` accept a sector in the partial cylinder when it lies inside the image.
+  *Done when:* a unit test reads the last sector of a 656,365-sector 8 × 32 image, and the 10 MB, 64 MB and ST-251 disks still boot.
+
+- [ ] **A2. `lexload` in the repo, built and tested.**
+  Commit `lexload.asm` with its assembled bytes (`include_bytes!`; CI has no nasm, so add a test that checks the bytes match the source's expected size and magic, and document `nasm -f bin`). Keep the parameter block at +0Bh. Add a CPU-level test: a small image with the loader and a fake kernel that writes a marker, run by the real ROM in `icon-core`, ends at the marker.
+  *Done when:* the test passes without nasm.
+
+- [ ] **A3. `icon-cli disk IMG lexicon OUT`.**
+  Port `mklex.py` to Rust in `icon-core` (a `lexicon` module beside `files`): read `/config/boot_config` type 0 from the volume, build the kernel + auxi image (checksums checked), rewrite the drive record (8 heads, `+18` = 8 × spt, `+1C`, `+1E` = 0, `+02`/`+04` for the loader), write the loader and image into the reserved sectors before the first partition, refuse if they do not fit. **Keep the partition starts as stored** (0-based for 5.00). Options: `--node N` (AX), `--partition N` (CH).
+  *Done when:* converting a fixture with a synthetic 5.00 layout gives a disk the emulator boots to its kernel; on the private Network386 disk the CLI result boots to `Login:` exactly as A0 did.
+
+- [ ] **A4. Correct the start-convention messages.**
+  Remove the "Fix this hard disk?" offer from Open Hard Disk (a 5.00 disk must stay 0-based), and reword `fix-starts`: 0-based is release 5.00, 1-based is release 4.10; convert only to move a volume between releases. Update `files.rs` docs, docs/atp_fileserver.md §1, and the commit history note. Tell Rusty Backup (its `docs/PLAN-qnx.md` "ICON disks with 0-based starts" and the Fix ICON Disk text): separate repo, separate change.
+  *Done when:* opening a 0-based disk attaches it with no question, and the docs say which release uses which convention.
+
+- [ ] **A5. A new blank large disk.**
+  `hd-new` / File > New Hard Disk gains a large size (for example 8 × 32 × 2048 = 256 MB, and a "size in MB" choice in the CLI): drive record with the 5.00 layout, a bad-block table, one bootable type-07 partition at a cylinder boundary with a 0-based start, the volume formatted with `qnx2fs` (`dinit` equivalent: bitmap, root directory, sized to the partition).
+  *Done when:* the new disk opens in the Files window, and real QNX 5.00 `query` and `chkfsys` on it (from A0's fileserver, mounted as a second drive, or after A6) report it clean.
+
+- [ ] **A6. A clean 5.00.02 system disk.**
+  Build a fresh system on the A5 disk by copying the system folders from a 5.00.02 volume with `icon-cli disk cp`: `/boot`, `/cmds`, `/config`, `/drivers`, `/sys`, `/util`, `/lib`, `/fonts`, `/icons`, `/icon_look`, `/help`, `/spool`, `/tmp`, `/dos_cmds` and the application folders. **Leave out everything site-specific or personal:** `/user`, `/password`, `config/user_dbase*`, `config/hw_dbase*`, `config/net.config*`, `config/u_sys.init.*`, `/site`, `.login`, `PLIST`. Give it a default `net.config` (node 1 fileserver) and a fresh user database with `root`/`superuser`: find how 5.00 creates one (`dbase_admin`, `install_dbase`, `expand_dbase` in `/util` and `/sys`) and run that inside the emulator rather than writing the format by hand. Then A3.
+  *Done when:* the disk boots to `Login:`, `root`/`superuser` logs in, `query` and `chkfsys` are clean, and no file on it came from `/user` or the excluded config files. This disk never goes into the repo (5.00.02 is not ours to ship); the steps to build it go into docs/REBUILD.md.
+
+- [ ] **A7. ICON workstations on the 5.00 fileserver.**
+  Netboot an ICON1 workstation (type 2, `icon1_ws_boot`) with the Rel 2.11 ROM: `bootsnd` 2.04 sends the new 20h-byte first packet at 0060:00E0 to 5.00 kernels. Check the window manager, `files`, printing.
+  *Done when:* a workstation logs in and runs the shell and the window manager, or the first incompatibility with the Rel 2.11 ROM is written down with evidence.
+
+- [ ] **A8. Headless and CI.**
+  `icon-ci` scripts for A5–A7 (`scripts/`), a doc page section in docs/HEADLESS.md, and a CI job that runs whatever needs no private image (A1–A5).
+  *Done when:* CI runs the large-disk tests.
+
+---
+
+## Goal B: the ICON2 workstation
+
+Order: read what is unknown (B1), build the board (B2–B8), write the ROM (B9), boot (B10), then front ends (B11).
+
+- [ ] **B1. Read `icon2_emul`'s port handlers.**
+  The ICON3's ICON2 emulator (`/sys/icon2_emul`, 4.10.01 and 5.00.02) shadows the video, palette and keyboard registers; its data segment (from 0xE2C: port, shadow, in-byte, in-word, out-byte, out-word) is the best source for open questions 4 and 5 in docs/icon2_hardware.md §9.
+  *Done when:* §6 (display) gives the F700 bits, F702/F706/F70A, F710–F71E, the header at F708:0000 and the 1/2/4 bpp layouts, and §3 gives the keyboard packet format, each marked [C] or [I].
+
+- [ ] **B2. Machine skeleton.**
+  A machine kind `Icon2` in `icon-core` beside the ICON board: 1 MB RAM map (§2), ROM at F8000–FFFFF, PCB relocated by the ROM to F600, the I/O dispatcher for F000–F7FF, and a board-variant setting (§7 probe: I/O card = 1, Video card = 2, Disk card = 3; start with the one a stock workstation reports, decided in B1 or by the kernel's probe path).
+  *Done when:* a test ROM that writes to the PCB at F600 and toggles a port runs on it.
+
+- [ ] **B3. ARCNET.** COM9026 at F7EE/F7EF, node ID at F7EC, control F7F8, packet RAM at F7800–F7FFF (512-byte pages), interrupt on 80186 INT2 (vector 0Eh). Reuse `devices/arcnet.rs`; the ICON2's buffer is byte-addressed.
+  *Done when:* an ICON2 and the LEXICON exchange a packet on the emulated network in a test.
+
+- [ ] **B4. Interrupt latches and probe.** F042 request / F044 mask (active level per variant, §5), F046 probe register, F7FC status for INT1, INT3 routing.
+  *Done when:* the 5.00 kernel's probe (kern:7988 in 4.10; find it in `icon2_ws_boot`) picks the intended variant.
+
+- [ ] **B5. RTC and NVRAM.** The serial RTC on F040/F042 (registers 20h–26h, moved to `misl.icon2` in 5.00) or the 4-bit RTC on F030–F034, by variant; the NVRAM the ROM serves through int 5Ch 2Ch/2Dh (same 16 words as the ICON, w0 bits 12–15 = 2 for an ICON2, §8).
+  *Done when:* `read_rtc` and `nv_config` give sensible answers on the booted ICON2 (checked in B10).
+
+- [ ] **B6. Keyboard and trackball.** F7F0 status/command, F7F2 data, F7F4; ACK FAh / resend FEh; packets starting F1h–F4h for the trackball (format from B1). Map host keys to the ICON2 scan codes.
+  *Done when:* typing and the trackball work in the shell and window manager (B10).
+
+- [ ] **B7. Video.** F700 mode, F708 frame-buffer segment with its 16-byte palette header, palette registers, 640×240×1, 320×240×2 and the bit-plane modes; render into the existing screen pipeline (4:3, screenshots).
+  *Done when:* the kernel's console text and the window manager draw correctly (B10).
+
+- [ ] **B8. Sound and serial (later).** F7E0 with DMA 0 (YM3014), the Z8530 at F050–F056 (I/O card) or the UART by variant. Printer on F020–F024.
+  *Done when:* the beep sounds and a serial port can talk to the host.
+
+- [ ] **B9. Replacement boot ROM.**
+  Our own 80186 ROM, as assembly in the repo (`tools/icon2-rom/`, committed with its assembled image, like A2). It must:
+  - relocate the PCB to F600, size RAM, set up the display (F708, F700, palette header) and the ARCNET chip;
+  - netboot with the ICON protocol (request `FF FF 00 03 xx 00 's' 'e' 'g' type`, reply `'b'` at +6, type at +8, block number, last flag, load segment:offset, count, then four words: entry IP, entry CS, BX, ES), using the type from NVRAM (16 or 18 for `icon2_ws_boot`);
+  - hand off with **ES:BX** from the reply, **AX = node:server** (the kernel stores AX at [ES:BX+48h]; under 5.00, AL = AH also passes CX), and the first packet the 5.00 `bootsnd` expects at 0060:00E0;
+  - provide the data table at F000:FFE2: `[T−6]` the int 5Ch handler, `[T−4Eh]` the warm-boot entry, `[T−4]` left for 4.10 (B12);
+  - serve int 5Ch below 4Ah (`misl.icon2` chains them to the ROM): 12h, 13h = 3, 15h/1Bh sysblock words, 1Ch/1Dh, 24h/25h, 2Ch/2Dh NVRAM, 33h–3Ah, 3Ch, 3Dh, 3Eh–41h, 48h = 0, 49h (§4.3). Values unknown on a real ICON2 (12h, 3Dh) are chosen to satisfy `machine_test` and `check_machine`, and are listed as guesses in the ROM source.
+  *Done when:* the ROM netboots `icon2_ws_boot` from the A7 fileserver into the kernel's first instruction with the expected registers.
+
+- [ ] **B10. Boot to the shell.** NVRAM type 16, iterate until `Login:` and a shell, then the window manager. Record every guess that turned out wrong in docs/icon2_hardware.md.
+  *Done when:* an ICON2 logs in and runs `machine_test +t` (answer 1) and the window manager.
+
+- [ ] **B11. Front ends.** ICON2 as a workstation kind in the network settings (GUI, `icon-ci add-workstation --icon2`, web page), its own screen size and key map, its NVRAM editor fields.
+  *Done when:* a network with a LEXICON and an ICON2 can be built and saved from the app.
+
+- [ ] **B12. 4.10.01 ICON2 kernels (later).** `ws2_high_boot` reads the ROM keyboard tables at `[T−4]` (§4.2, §9 question 1): rebuild them from dev admin's lookup code, or wait for a ROM dump.
+  *Done when:* a 4.10.01 LEXICON boots an ICON2 to `Login:`.
+
+- [ ] **B13. ICON2 SCSI (later).** The I/O card's WD33C93-style controller at F000/F002, int 66h, DMA 1 through F080 (§10.4), for CD-ROM/tape via `scsi_admin_icon`.
+  *Done when:* `scsi_admin_icon` finds a device.
+
+---
+
+## Open questions
+
+Tracked in docs/icon2_hardware.md §9 and §10.6 and docs/atp_fileserver.md §6. A real ICON2 boot ROM dump would settle B9's guesses at once; keep asking for one.
