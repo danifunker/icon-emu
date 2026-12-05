@@ -393,6 +393,11 @@ impl Server {
                 m.board.type_text(&s("text")?);
                 Ok(json!("ok"))
             }
+            "icon2-screen" => {
+                let k = a["k"].as_u64().unwrap_or(0) as usize;
+                let m = self.rig.lan.icon2.get(k).and_then(|m| m.as_ref()).ok_or(format!("ICON2 {k} is off"))?;
+                Ok(json!(m.board.screen_text()))
+            }
             "icon2-screenshot" => {
                 let k = a["k"].as_u64().unwrap_or(0) as usize;
                 let path = s("path")?;

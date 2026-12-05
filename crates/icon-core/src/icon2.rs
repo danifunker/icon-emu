@@ -325,6 +325,28 @@ impl Board {
         self.kbd_byte.is_some()
     }
 
+    /// The text console (mode 0) decoded back into characters, as
+    /// `icon-ci screen` reads an ICON's; empty in the graphics modes or
+    /// before the kernel's console font is in RAM. The font is the kernel's
+    /// table of 8x10 glyphs (bottom row first, from character 0), found by
+    /// its 'H'.
+    pub fn screen_text(&self) -> String {
+        if self.ports.get(&VIDEO_MODE).copied().unwrap_or(0x20) & 7 != 0 {
+            return String::new();
+        }
+        const H: [u8; 10] = [0x00, 0x00, 0x44, 0x44, 0x44, 0x7C, 0x44, 0x44, 0x44, 0x00];
+        let font = self.ram.windows(10).enumerate().filter(|(_, w)| *w == H).find_map(|(p, _)| {
+            let base = p.checked_sub(b'H' as usize * 10)?;
+            let blank = self.ram.get(base + 0x20 * 10..base + 0x21 * 10)?.iter().all(|&b| b == 0);
+            let has_letters = (b'A'..=b'Z').filter(|&c| self.ram[base + c as usize * 10..][..10].iter().any(|&b| b != 0)).count() == 26;
+            (blank && has_letters).then_some(base)
+        });
+        let Some(font) = font else { return String::new() };
+        let glyph = |c: u8| -> [u8; 10] { std::array::from_fn(|k| self.ram[font + c as usize * 10 + 9 - k]) };
+        let base = (self.port16(VIDEO_HEADER) as usize + 2) * 16;
+        crate::machine::decode_console(&self.ram, base, &[&glyph])
+    }
+
     fn port16(&self, p: u16) -> u16 {
         u16::from_le_bytes([self.ports.get(&p).copied().unwrap_or(0xFF), self.ports.get(&(p + 1)).copied().unwrap_or(0xFF)])
     }
@@ -637,6 +659,17 @@ mod tests {
         eprintln!("hot PCs: {:05X?}", &h[..h.len().min(8)]);
         eprintln!("regs {:X?}", m.cpu.regs());
         eprintln!("packets {}", lan.packets);
+        if std::env::var_os("GLYPHS").is_some() {
+            eprintln!("text:\n{}", m.board.screen_text());
+            let r = &m.board.ram;
+            const H: [u8; 10] = [0x00, 0x00, 0x44, 0x44, 0x44, 0x7C, 0x44, 0x44, 0x44, 0x00];
+            if let Some(p) = r.windows(10).position(|w| w == H) {
+                let font = p - 0x48 * 10;
+                for c in [b'g', b'p', b'_', b'c'] { eprintln!("font {:?}: {:02X?}", c as char, &r[font + c as usize * 10..][..10]); }
+            }
+            let base = (m.board.port16(0xF708) as usize + 2) * 16;
+            for col in [3usize, 4] { let v: Vec<u8> = (16..34).map(|l| r[base + l * 80 + col]).collect(); eprintln!("screen col {col} lines 16-33: {v:02X?}"); }
+        }
         if let Ok(f) = std::env::var("SHOT") {
             let rgba = m.board.render_rgba();
             let mut ppm = format!("P6\n{SCREEN_W} {SCREEN_H}\n255\n").into_bytes();
