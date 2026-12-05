@@ -92,7 +92,7 @@ Order: read what is unknown (B1), build the board (B2–B8), write the ROM (B9),
 - [ ] **B6. Keyboard and trackball.** F7F0 status/command, F7F2 data, F7F4; ACK FAh / resend FEh; packets starting F1h–F4h for the trackball (format from B1). Map host keys to the ICON2 scan codes.
   *Done when:* typing and the trackball work in the shell and window manager (B10).
 
-- [ ] **B7. Video.** F700 mode, F708 frame-buffer segment with its 16-byte palette header, palette registers, 640×240×1, 320×240×2 and the bit-plane modes; render into the existing screen pipeline (4:3, screenshots).
+- [ ] **B7. Video.** Started: `icon2::Board::render_rgba` draws the five packed modes with the F708 palette header; the 1 bpp console renders correctly (so the low-bits-leftmost order is right). Still to do: front-end wiring, and whatever graphics mode switching needs (B10). F700 mode, F708 frame-buffer segment with its 16-byte palette header, palette registers, 640×240×1, 320×240×2 and the bit-plane modes; render into the existing screen pipeline (4:3, screenshots).
   *Done when:* the kernel's console text and the window manager draw correctly (B10).
 
 - [ ] **B8. Sound and serial (later).** F7E0 with DMA 0 (YM3014), the Z8530 at F050–F056 (I/O card) or the UART by variant. Printer on F020–F024.
@@ -107,7 +107,7 @@ Order: read what is unknown (B1), build the board (B2–B8), write the ROM (B9),
   - serve int 5Ch below 4Ah (`misl.icon2` chains them to the ROM): 12h, 13h = 3, 15h/1Bh sysblock words, 1Ch/1Dh, 24h/25h, 2Ch/2Dh NVRAM, 33h–3Ah, 3Ch, 3Dh, 3Eh–41h, 48h = 0, 49h (§4.3). Values unknown on a real ICON2 (12h, 3Dh) are chosen to satisfy `machine_test` and `check_machine`, and are listed as guesses in the ROM source.
   *Done when:* the ROM netboots `icon2_ws_boot` from the A7 fileserver into the kernel's first instruction with the expected registers.
 
-- [ ] **B10. Boot to the shell.** NVRAM type 16, iterate until `Login:` and a shell, then the window manager. Record every guess that turned out wrong in docs/icon2_hardware.md.
+- [ ] **B10. Boot to the shell.** In progress 2026-12-05: with the bundled ROM the real 5.00 `icon2_ws_boot` runs, mounts over the network and starts its UI manager, which prints `UI_MGR: GL_start_graphics(4,640,240,0000) returns -1` (white text on black: the 1 bpp console). Fixed on the way: RAM runs to F7800 (the kernel lives up there), ROM int 5Ch arguments come after a near stub's return ([bp+0Eh]), the ROM starts the display in mode 0. Next: why graphics mode 4-colour 640x240 is refused (`/sys/GRAPHICS.slib`, the board-variant probe, F700 bits). Debug aid: `ICON_500_DISK=… SECS=… SHOT=out.ppm WATCH=hex,… cargo test -p icon-core -- --ignored --nocapture icon2_debug_run`. NVRAM type 16, iterate until `Login:` and a shell, then the window manager. Record every guess that turned out wrong in docs/icon2_hardware.md.
   *Done when:* an ICON2 logs in and runs `machine_test +t` (answer 1) and the window manager.
 
 - [ ] **B11. Front ends.** ICON2 as a workstation kind in the network settings (GUI, `icon-ci add-workstation --icon2`, web page), its own screen size and key map, its NVRAM editor fields.

@@ -1,7 +1,7 @@
 //! The ICON2 workstation: an 80186 board with its own memory and I/O map.
 //! See docs/icon2_hardware.md and docs/PLAN-icon2.md (goal B).
 //!
-//! What is modelled so far: RAM below F0000, the boot ROM at F8000-FFFFF,
+//! What is modelled so far: RAM below F7800, the boot ROM at F8000-FFFFF,
 //! the COM9026 ARCNET controller (B3: packet RAM at F7800-F7FFF, one byte
 //! per address; F7EC node ID, F7EE status / mask, F7EF command, F7F8
 //! control; INTR on the 80186's INT2), and an I/O space at F000-F7FF whose
@@ -17,9 +17,9 @@ use std::collections::HashMap;
 /// The ROM's size and place: 32 KB at F8000 (the reset vector is at FFFF0).
 pub const ROM_SIZE: usize = 0x8000;
 pub const ROM_BASE: u32 = 0xF8000;
-/// RAM ends below the I/O-card window; the 5.00 kernel loads itself to end
-/// at F7800 (just below the ARCNET RAM).
-pub const RAM_TOP: u32 = 0xF0000;
+/// RAM runs up to the ARCNET RAM: the 5.00 kernel moves itself to end at
+/// F7800 and runs from there (so the board has RAM above F0000 too).
+pub const RAM_TOP: u32 = ARCNET_RAM;
 /// The COM9026's 2 KB packet RAM, one byte per address.
 pub const ARCNET_RAM: u32 = 0xF7800;
 
@@ -124,6 +124,56 @@ pub fn rom_with_nvram(nvram: [u16; 16]) -> Vec<u8> {
     rom
 }
 
+/// Video registers (docs/icon2_hardware.md §11).
+pub const VIDEO_MODE: u16 = 0xF700;
+pub const VIDEO_HEADER: u16 = 0xF708;
+/// The screen is 640 x 240; 320-pixel modes are doubled horizontally.
+pub const SCREEN_W: usize = 640;
+pub const SCREEN_H: usize = 240;
+
+impl Board {
+    fn port16(&self, p: u16) -> u16 {
+        u16::from_le_bytes([self.ports.get(&p).copied().unwrap_or(0xFF), self.ports.get(&(p + 1)).copied().unwrap_or(0xFF)])
+    }
+
+    /// The screen as 640 x 240 RGBA. F700 bits 0-2 pick the mode and bit 5
+    /// enables the picture; the 16-word palette (`0xBGR0`) is at F708:0000
+    /// and the frame buffer follows it at (F708 + 2) * 16. Modes: 0 =
+    /// 640x240x1, 1 = 640x240x2, 2 = 640x240x4, 4 = 320x240x2, 5 =
+    /// 320x240x4, all packed with the leftmost pixel in the low bits [I].
+    pub fn render_rgba(&self) -> Vec<u8> {
+        let mut out = vec![0u8; SCREEN_W * SCREEN_H * 4];
+        let mode = self.ports.get(&VIDEO_MODE).copied().unwrap_or(0x20);
+        let seg = self.port16(VIDEO_HEADER) as usize;
+        let read = |a: usize| self.ram.get(a & 0xF_FFFF).copied().unwrap_or(0);
+        let palette: Vec<[u8; 3]> = (0..16)
+            .map(|i| {
+                let w = u16::from_le_bytes([read(seg * 16 + 2 * i), read(seg * 16 + 2 * i + 1)]);
+                [((w >> 4) & 15) as u8 * 17, ((w >> 8) & 15) as u8 * 17, ((w >> 12) & 15) as u8 * 17]
+            })
+            .collect();
+        let fb = (seg + 2) * 16;
+        let (bpp, width, line) = match mode & 7 {
+            0 => (1, 640, 80),
+            1 => (2, 640, 160),
+            2 => (4, 640, 320),
+            4 => (2, 320, 80),
+            5 => (4, 320, 160),
+            _ => return out,
+        };
+        for y in 0..SCREEN_H {
+            for x in 0..SCREEN_W {
+                let px = x * width / SCREEN_W;
+                let bit = px * bpp;
+                let v = (read(fb + y * line + bit / 8) >> (bit % 8)) & ((1 << bpp) - 1);
+                let c = if mode & 0x20 == 0 { [0; 3] } else { palette[v as usize] };
+                out[(y * SCREEN_W + x) * 4..][..4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+            }
+        }
+        out
+    }
+}
+
 /// An ICON2: the CPU and its board.
 pub struct Icon2 {
     pub cpu: I80186,
@@ -131,18 +181,35 @@ pub struct Icon2 {
     /// Registers at the first jump from the ROM into RAM: the hand-off to
     /// the loaded kernel.
     pub boot_entry: Option<crate::cpu::Regs>,
+    /// Debugging: linear addresses to watch, and the registers each time
+    /// the CPU reaches one (cycle, address, registers).
+    pub watch: Vec<u32>,
+    pub watch_log: Vec<(u64, u32, crate::cpu::Regs)>,
+    /// Debugging: when set, the last instructions' addresses (CS:IP), newest last.
+    pub trace: Option<std::collections::VecDeque<(u16, u16)>>,
 }
 
 impl Icon2 {
     pub fn new(rom: Vec<u8>) -> Self {
         let mut cpu = I80186::default();
         cpu.reset();
-        Self { cpu, board: Board::new(rom), boot_entry: None }
+        Self { cpu, board: Board::new(rom), boot_entry: None, watch: Vec::new(), watch_log: Vec::new(), trace: None }
     }
 
     /// One instruction; returns its clocks.
     pub fn step(&mut self) -> u32 {
-        let from_rom = self.cpu.pc() >= ROM_BASE;
+        let pc = self.cpu.pc();
+        if !self.watch.is_empty() && self.watch.contains(&pc) && self.watch_log.len() < 100_000 {
+            self.watch_log.push((self.board.cycles, pc, self.cpu.regs()));
+        }
+        if let Some(t) = self.trace.as_mut() {
+            if t.len() == 400 {
+                t.pop_front();
+            }
+            let r = self.cpu.regs();
+            t.push_back((r.cs, r.ip));
+        }
+        let from_rom = pc >= ROM_BASE;
         let c = self.cpu.step(&mut self.board);
         if from_rom && self.boot_entry.is_none() && self.cpu.pc() < RAM_TOP {
             self.boot_entry = Some(self.cpu.regs());
@@ -329,6 +396,61 @@ mod tests {
         assert_eq!((r.cs, r.ip, r.es, r.bx, r.ax), (0x0070, 0x0000, 0x28D2, 0x0000, 0x1801));
         // The kernel's entry jumps to its start-up code at 0060:0200.
         assert_eq!(&m.board.ram[0x700..0x703], &[0xEA, 0x00, 0x02]);
+    }
+
+    #[test]
+    #[ignore]
+    fn icon2_debug_run() {
+        let (Ok(disk), Ok(rom)) = (std::env::var("ICON_500_DISK"), std::fs::read("../../web/rom/icon1_rom_rel2.11_combined.bin")) else { return };
+        use crate::devices::{nvram::presets, wd1002::Disk};
+        use crate::machine::{Config, Machine, STRAPS_NORMAL};
+        let mut nv = presets::fileserver();
+        presets::set_ram_kb(&mut nv, 1024);
+        let mut fs = Machine::new(Config { rom, patch_800k_floppy: false, ram_kb: 1024, nvram: nv, straps: STRAPS_NORMAL, host_time: 0, disk_controller: true });
+        fs.board.attach_hard_disk(Some(Disk::hard_auto(std::fs::read(disk).unwrap())));
+        let mut lan = crate::lan::Lan::new(1);
+        lan.power_on(0, fs);
+        lan.run(40 * 7_159_090);
+        let mut i2 = Icon2::new(rom_with_nvram(workstation_nvram(0x18, 1)));
+        i2.watch = std::env::var("WATCH").map(|w| w.split(',').map(|x| u32::from_str_radix(x, 16).unwrap()).collect()).unwrap_or(vec![0xFF000]);
+        i2.trace = Some(Default::default());
+        lan.power_on_icon2(0, i2);
+        let secs: u64 = std::env::var("SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(30);
+        let mut hot = std::collections::HashMap::<u32, u64>::new();
+        for _ in 0..secs * 20 {
+            lan.run(7_159_090 / 20);
+            let m = lan.icon2[0].as_ref().unwrap();
+            *hot.entry(m.cpu.pc()).or_default() += 1;
+        }
+        let m = lan.icon2[0].as_mut().unwrap();
+        let mut ports = std::collections::BTreeMap::<(u16, bool), (u64, u8)>::new();
+        for &(p, v, w) in &m.board.port_log { let e = ports.entry((p, w)).or_default(); e.0 += 1; e.1 = v; }
+        for ((p, w), (n, v)) in &ports { eprintln!("port {p:04X} {} x{n} last {v:02X}", if *w { "out" } else { "in " }); }
+        let mut h: Vec<_> = hot.into_iter().collect(); h.sort_by_key(|x| std::cmp::Reverse(x.1));
+        eprintln!("hot PCs: {:05X?}", &h[..h.len().min(8)]);
+        eprintln!("regs {:X?}", m.cpu.regs());
+        eprintln!("packets {}", lan.packets);
+        if let Ok(f) = std::env::var("SHOT") {
+            let rgba = m.board.render_rgba();
+            let mut ppm = format!("P6\n{SCREEN_W} {SCREEN_H}\n255\n").into_bytes();
+            for p in rgba.chunks(4) { ppm.extend_from_slice(&p[..3]); }
+            std::fs::write(f, ppm).unwrap();
+            eprintln!("F700 {:02X?} F708 {:04X}", m.board.ports.get(&0xF700), m.board.port16(0xF708));
+        }
+        { let r = &m.board.ram; let w = |a: usize| u16::from_le_bytes([r[a], r[a + 1]]); let sys = (w(0x182) as usize) * 16 + w(0x180) as usize; eprintln!("sysblock ptr {:04X}:{:04X} (+48h = {:04X}); boot ES:BX {:X?}", w(0x182), w(0x180), w(sys + 0x48), m.boot_entry.map(|b| (b.es, b.bx, b.ax))); }
+        { let mut c = std::collections::BTreeMap::<u32, usize>::new(); for (_, a, _) in &m.watch_log { *c.entry(*a).or_default() += 1; } eprintln!("watch hits {c:X?}"); eprintln!("arcnet status {:02X} mask {:02X} rx {:?} tx {:?}", m.board.arcnet.status, m.board.arcnet.mask, m.board.arcnet.rx_page, m.board.arcnet.tx_page); }
+        if let Some(t) = &m.trace {
+            let mut last = (0, 0);
+            let mut out = Vec::new();
+            for &(cs, ip) in t { if cs != last.0 || ip.wrapping_sub(last.1) > 6 { out.push(format!("{cs:04X}:{ip:04X}")); } last = (cs, ip); }
+            eprintln!("trace (jumps): {}", out[out.len().saturating_sub(60)..].join(" "));
+        }
+        for (c, _, r) in &m.watch_log {
+            let sp = (r.ss as usize) * 16 + r.sp as usize;
+            let arg = |o: usize| u16::from_le_bytes([m.board.ram[sp + o], m.board.ram[sp + o + 1]]);
+            eprintln!("int5C t={:.3} fn {:02X} stack+6.. {:04X} {:04X} {:04X} {:04X}", *c as f64 / 7_159_090.0, r.ax, arg(6), arg(8), arg(0x0A), arg(0x0C));
+        }
+        if let Ok(f) = std::env::var("DUMP") { std::fs::write(f, &m.board.ram).unwrap(); }
     }
 
     #[test]

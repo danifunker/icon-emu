@@ -60,6 +60,9 @@ start:
         mov dx, PCB_MASK
         mov ax, 00FFh           ; every interrupt source masked
         out dx, ax
+        mov dx, 0F700h          ; display: mode 0 (640 x 240 x 1), picture on
+        mov al, 20h
+        out dx, al
         mov ax, WORK_SEG
         mov ss, ax
         mov sp, 0FFFEh
@@ -264,45 +267,130 @@ take_reply:
         clc
         ret
 
-; ---- int 5Ch: the low functions (below 4Ah) the kernel's misl passes on.
-; Called as `mov ax,fn ; int 5Ch` from a near stub: after the three pushes
-; below, the C arguments are at [bp+10h] and [bp+12h]. Answers are AX.
+; ---- int 5Ch: the low functions (below 4Ah, and a few above) that the
+; kernel's misl passes on to the ROM. The kernel calls them through near
+; stubs (`mov ax,fn ; int 5Ch ; ret`), and misl.icon2 far-jumps here with the
+; stack as the int left it (IP, CS, flags, the stub's return, the C
+; arguments): after the three pushes below the arguments are at [bp+0Eh]
+; and [bp+10h]. Answers are in AX (DX:AX for the 32-bit serial numbers).
+; Meanings from the ICON kernel's own handlers (docs/nvram_rtc_disk_install.md
+; §1.2); the NVRAM is the read-only image at ROM 7F60, so writes are ignored.
+; This code runs with CS = FF00: addresses below are taken relative to INT5C_AT.
         times INT5C_AT - ($ - $$) db 0FFh
+%define R(x) ((x) - INT5C_AT)
+%define NV(n) [cs:R(NVRAM_AT) + (n) * 2]
 int5c:
         push es
         push bx
         push bp
         mov bp, sp
-        cmp ax, 13h
-        je .kind
-        cmp ax, 12h
-        je .two
-        cmp ax, 48h
-        je .zero
-        cmp ax, 2Dh
-        je .nvram
-        cmp ax, 3Dh
-        je .ff00
-        xor ax, ax              ; everything else: 0 for now (B10 fills these in)
-        jmp .out
-.kind:
-        mov ax, 3               ; machine kind: ICON2
-        jmp .out
-.two:
-        mov ax, 2               ; as the ICON answers (unknown on an ICON2)
-        jmp .out
-.zero:
-        xor ax, ax              ; NVRAM healthy
-        jmp .out
-.ff00:
-        mov ax, 0FF00h          ; as the ICON answers (unknown on an ICON2)
-        jmp .out
-.nvram:
-        mov bx, [bp + 10h]      ; word n of the NVRAM image
+        push si
+        mov si, ax
+        sub si, 0Ah
+        cmp si, 4Dh - 0Ah
+        ja f_zero
+        shl si, 1
+        jmp [cs:si + R(fn_table)]
+
+fn_table:
+        dw R(f_zero), R(f_zero), R(f_zero), R(f_zero), R(f_zero), R(f_zero)  ; 0A-0F
+        dw R(f_zero), R(f_zero), R(f_12),   R(f_13),   R(f_zero), R(f_15)    ; 10-15
+        dw R(f_zero), R(f_zero), R(f_zero), R(f_zero), R(f_zero), R(f_1b)    ; 16-1B
+        dw R(f_1c),   R(f_1d),   R(f_zero), R(f_zero), R(f_zero), R(f_zero)  ; 1C-21
+        dw R(f_zero), R(f_zero), R(f_24),   R(f_25),   R(f_zero), R(f_zero)  ; 22-27
+        dw R(f_zero), R(f_zero), R(f_zero), R(f_zero), R(f_zero), R(f_2d)    ; 28-2D
+        dw R(f_zero), R(f_zero), R(f_zero), R(f_zero), R(f_zero), R(f_33)    ; 2E-33
+        dw R(f_34),   R(f_35),   R(f_zero), R(f_zero), R(f_zero), R(f_39)    ; 34-39
+        dw R(f_zero), R(f_3b),   R(f_3c),   R(f_3d),   R(f_3e),   R(f_zero)  ; 3A-3F
+        dw R(f_40),   R(f_zero), R(f_42),   R(f_zero), R(f_44),   R(f_zero)  ; 40-45
+        dw R(f_zero), R(f_zero), R(f_zero), R(f_zero), R(f_zero), R(f_zero)  ; 46-4B
+        dw R(f_zero), R(f_4d)                                                ; 4C-4D
+
+; ES:BX = the sysblock (far pointer at 0000:0180), plus the first argument.
+sysword:
+        push ds
+        xor bx, bx
+        mov ds, bx
+        les bx, [180h]
+        pop ds
+        ret
+
+f_zero: xor ax, ax
+        jmp out
+f_12:   mov ax, 2               ; as the ICON answers (unknown on an ICON2)
+        jmp out
+f_13:   mov ax, 3               ; machine kind: ICON2
+        jmp out
+f_15:   call sysword            ; [sys + a] := b
+        add bx, [bp + 0Eh]
+        mov ax, [bp + 10h]
+        mov [es:bx], ax
+        xor ax, ax
+        jmp out
+f_1b:   call sysword            ; [sys + a]
+        add bx, [bp + 0Eh]
+        mov ax, [es:bx]
+        jmp out
+f_1c:   call sysword
+        mov ax, [es:bx + 6Eh]
+        jmp out
+f_1d:   call sysword
+        mov ax, [bp + 0Eh]
+        mov [es:bx + 6Eh], ax
+        jmp out
+f_24:   call sysword
+        mov ax, [es:bx + 70h]
+        jmp out
+f_25:   call sysword
+        mov ax, [bp + 0Eh]
+        mov [es:bx + 70h], ax
+        jmp out
+f_2d:   mov bx, [bp + 0Eh]      ; NVRAM word n
         and bx, 0Fh
         shl bx, 1
-        mov ax, [cs:bx + NVRAM_AT - INT5C_AT]
-.out:
+        mov ax, [cs:bx + R(NVRAM_AT)]
+        jmp out
+f_33:   mov ax, NV(12)          ; boot-file selector
+        and ax, 0Fh
+        jmp out
+f_34:   mov ax, NV(10)          ; boot server node
+        xor ah, ah
+        jmp out
+f_35:   mov ax, NV(10)          ; own node
+        mov al, ah
+        xor ah, ah
+        jmp out
+f_39:   mov ax, NV(0)           ; loader-disable nibble
+        shr ax, 12
+        jmp out
+f_3b:   mov ax, NV(4)           ; software serial number
+        mov dx, NV(3)
+        jmp out
+f_3c:   mov ax, NV(2)           ; hardware serial number
+        mov dx, NV(1)
+        jmp out
+f_3d:   mov ax, 0FF00h          ; as the ICON answers (unknown on an ICON2)
+        jmp out
+f_3e:   mov ax, NV(0)
+        jmp out
+f_40:   mov ax, NV(13)          ; monitor type
+        shr ax, 2
+        and ax, 3
+        jmp out
+f_42:   mov ax, NV(13)
+        shr ax, 6
+        and ax, 3
+        mov cl, al
+        mov ax, 8
+        shr ax, cl
+        jmp out
+f_44:   mov ax, NV(11)
+        jmp out
+f_4d:   mov ax, NV(0)
+        shr ax, 2
+        and ax, 1
+out:
+        pop si
         pop bp
         pop bx
         pop es
