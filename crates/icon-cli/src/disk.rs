@@ -25,8 +25,9 @@ const USAGE: &str = "icon-cli disk IMAGE [--part N] COMMAND
                                      partition; --node is the fileserver's node (default 1)
   fix-starts OUT [--to one-based|zero-based] [--replace]
                                      write a copy of a hard disk with its QNX partition
-                                     starts in the other convention (default: 1-based,
-                                     as the LEXICON wants, for a disk stored 0-based)
+                                     starts in the other convention: 0-based is release
+                                     5.00, 1-based is release 4.10. Only to move a volume
+                                     between releases; a 5.00 disk boots as it is
   fix-watcom                         fix Watcom Pascal 3.00 programs (wedit, pascal_m) that
                                      blank the screen on system 4.10 (keeps dates, permissions)
 

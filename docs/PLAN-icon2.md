@@ -42,7 +42,7 @@ Background:
   Port `mklex.py` to Rust in `icon-core` (a `lexicon` module beside `files`): read `/config/boot_config` type 0 from the volume, build the kernel + auxi image (checksums checked), rewrite the drive record (8 heads, `+18` = 8 × spt, `+1C`, `+1E` = 0, `+02`/`+04` for the loader), write the loader and image into the reserved sectors before the first partition, refuse if they do not fit. **Keep the partition starts as stored** (0-based for 5.00). Options: `--node N` (AX), `--partition N` (CH).
   *Done when:* converting a fixture with a synthetic 5.00 layout gives a disk the emulator boots to its kernel; on the private Network386 disk the CLI result boots to `Login:` exactly as A0 did.
 
-- [ ] **A4. Correct the start-convention messages.**
+- [x] **A4. Correct the start-convention messages.** Done 2026-12-05: Open Hard Disk now offers a LEXICON copy (A3) for a disk with more than 8 heads or sectors from 1, and opens every other disk without a question; `fix-starts`, `files.rs` and docs/atp_fileserver.md describe 0-based as release 5.00. The Rusty Backup note is still to do there (its Fix ICON Disk converts to 1-based, which 5.00 cannot read).
   Remove the "Fix this hard disk?" offer from Open Hard Disk (a 5.00 disk must stay 0-based), and reword `fix-starts`: 0-based is release 5.00, 1-based is release 4.10; convert only to move a volume between releases. Update `files.rs` docs, docs/atp_fileserver.md §1, and the commit history note. Tell Rusty Backup (its `docs/PLAN-qnx.md` "ICON disks with 0-based starts" and the Fix ICON Disk text): separate repo, separate change.
   *Done when:* opening a 0-based disk attaches it with no question, and the docs say which release uses which convention.
 

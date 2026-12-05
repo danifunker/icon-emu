@@ -20,9 +20,9 @@ pub struct VolumeInfo {
 
 /// The QNX 2 volumes in a disk image. A diskette is one volume at offset 0.
 /// An ICON hard disk has a PC-style partition table in its first sector;
-/// types 07, 08 and 09 are QNX 2. LEXICON drives store their starts as 1-based
-/// block numbers; the PC-hosted ICON disks with a 64 x 32 geometry store them
-/// 0-based (see [`start_base`]), and both are read here.
+/// types 07, 08 and 09 are QNX 2. Release 4.10 stores their starts as 1-based
+/// block numbers; release 5.00 stores them 0-based on every machine, LEXICON
+/// and PC fileservers alike (see [`start_base`]). Both are read here.
 pub fn volumes(image: &[u8]) -> Vec<VolumeInfo> {
     if is_qnx(image, 0) {
         return vec![VolumeInfo { label: "whole disk".into(), offset: 0 }];
@@ -47,9 +47,9 @@ fn is_qnx(image: &[u8], offset: u64) -> bool {
 /// How a hard disk's QNX 2 entries (types 07-09) count their starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartBase {
-    /// The entry names the volume's first sector, as a PC's fdisk writes it.
+    /// The entry names the volume's first sector: release 5.00 (its fdisk, `mount` and disk drivers).
     Zero,
-    /// The entry names the sector after it, as the LEXICON's fdisk writes it.
+    /// The entry names the sector after it: release 4.10.
     One,
 }
 
