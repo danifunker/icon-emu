@@ -210,6 +210,8 @@ const PICK_HD_OPEN: &str = "hd-open";
 const PICK_HD_NEW_10: &str = "hd-new-10";
 const PICK_HD_NEW_64: &str = "hd-new-64";
 const PICK_HD_COPY: &str = "hd-copy";
+const PICK_HD_FIXED: &str = "hd-fixed";
+const CONFIRM_HD_FIX: &str = "hd-fix-starts";
 const PICK_FD_INSERT: &str = "fd-insert";
 const PICK_FD_NEW: &str = "fd-new";
 const PICK_FD_COPY: &str = "fd-copy";
@@ -247,6 +249,9 @@ pub struct AppController {
     selected: usize,
     /// The fileserver's hard disk; attached at its power-on.
     hard_disk: Option<DiskFile>,
+    /// A hard disk just opened with 0-based partition starts, waiting on
+    /// whether to save a fixed copy (`CONFIRM_HD_FIX`).
+    hd_to_fix: Option<DiskFile>,
     floppy: Option<DiskFile>,
     /// The boot ROM in use and what to call it: [fileserver, workstations].
     roms: [Option<(Vec<u8>, String)>; 2],
@@ -412,6 +417,7 @@ impl AppController {
             collapsed: prefs.collapsed.iter().cloned().collect(),
             selected: FILESERVER,
             hard_disk: None,
+            hd_to_fix: None,
             floppy: None,
             roms: [None, None],
             host_held: HashMap::new(),
@@ -1221,6 +1227,40 @@ impl AppController {
         self.save_settings();
     }
 
+    /// Open Hard Disk: a disk whose QNX partition starts are stored 0-based
+    /// (a PC's fdisk; the LEXICON counts them from 1) is offered a fixed copy
+    /// first, as Rusty Backup's Fix ICON Disk does. The original is never changed.
+    fn open_hard_disk(&mut self, disk: DiskFile, fx: &mut Vec<Effect>) {
+        let laid_out = icon_core::devices::wd1002::Disk::hard_auto(disk.data.clone()).data;
+        if icon_core::files::start_base(&laid_out) != Some(icon_core::files::StartBase::Zero) {
+            return self.set_hard_disk(disk, fx);
+        }
+        fx.push(Effect::Confirm(ConfirmSpec {
+            purpose: CONFIRM_HD_FIX,
+            title: "Fix this hard disk?".into(),
+            message: format!(
+                "{} stores its QNX partition starts 0-based, the way a PC's fdisk writes them. \
+                 The LEXICON's fdisk and drivers count them from 1.\n\n\
+                 Save a fixed copy with 1-based starts and use that? Only the partition table \
+                 changes, and the original file is not touched. Cancel uses the disk as it is.",
+                disk.name()
+            ),
+            yes: "Save Fixed Copy…".into(),
+            destructive: false,
+        }));
+        self.hd_to_fix = Some(disk);
+    }
+
+    /// `data` with its QNX partition starts stored 1-based. Only sector 0
+    /// changes, so an image stored with padding heads keeps them.
+    fn fixed_copy(data: &[u8]) -> Result<Vec<u8>, String> {
+        let mut laid_out = icon_core::devices::wd1002::Disk::hard_auto(data.to_vec()).data;
+        icon_core::files::rebase_starts(&mut laid_out, icon_core::files::StartBase::One)?;
+        let mut out = data.to_vec();
+        out[..512].copy_from_slice(&laid_out[..512]);
+        Ok(out)
+    }
+
     fn set_floppy(&mut self, disk: Option<DiskFile>, fx: &mut Vec<Effect>) {
         if self.net.is_on(FILESERVER) {
             match &disk {
@@ -1253,9 +1293,24 @@ impl AppController {
                 let Some(path) = paths.into_iter().next() else { return };
                 match purpose {
                     PICK_HD_OPEN => match DiskFile::read(&path) {
-                        Ok(d) => self.set_hard_disk(d, fx),
+                        Ok(d) => self.open_hard_disk(d, fx),
                         Err(e) => fx.push(alert("The hard disk image could not be opened", e)),
                     },
+                    PICK_HD_FIXED => {
+                        let Some(d) = self.hd_to_fix.take() else { return };
+                        if std::fs::canonicalize(&path).ok() == std::fs::canonicalize(&d.path).ok() {
+                            self.hd_to_fix = Some(d);
+                            fx.push(alert("Pick another file", "Save the fixed copy as a new file; the original is never changed."));
+                            return;
+                        }
+                        match Self::fixed_copy(&d.data) {
+                            Ok(data) => match Self::create_image(&path, data) {
+                                Ok(fixed) => self.set_hard_disk(fixed, fx),
+                                Err(e) => fx.push(alert("The fixed copy could not be saved", e)),
+                            },
+                            Err(e) => fx.push(alert("The hard disk could not be fixed", e)),
+                        }
+                    }
                     PICK_HD_NEW_10 | PICK_HD_NEW_64 => {
                         let data = if purpose == PICK_HD_NEW_64 { disks::factory_hard_disk_64mb() } else { disks::blank_hard_disk_10mb() };
                         match Self::create_image(&path, data) {
@@ -1323,6 +1378,14 @@ impl AppController {
                         }
                     }
                     _ => {}
+                }
+            }
+            Answer::Confirmed { purpose: CONFIRM_HD_FIX, yes } => {
+                if yes {
+                    let name = self.hd_to_fix.as_ref().map(|d| d.path.file_stem().unwrap_or_default().to_string_lossy().into_owned()).unwrap_or_default();
+                    fx.push(Effect::PickFile(PickSpec::save(PICK_HD_FIXED, "Save the Fixed Hard Disk (1-based partition starts)", format!("{name}-fixed.img"))));
+                } else if let Some(d) = self.hd_to_fix.take() {
+                    self.set_hard_disk(d, fx);
                 }
             }
             Answer::Confirmed { purpose: CONFIRM_CAPTURE, yes } => {
@@ -1791,6 +1854,45 @@ mod tests {
         }
         assert_eq!(a.action_for("machine.1"), Some(AppAction::Select(1)));
         assert_eq!(a.action_for("power.0"), Some(AppAction::Power(0)));
+    }
+
+    #[test]
+    fn a_zero_based_hard_disk_is_offered_a_fixed_copy() {
+        let dir = std::env::temp_dir().join(format!("icon-gui-fix-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mut a, _) = AppController::with_settings_file(dir.join("settings.json"));
+        // A PC-partitioned disk: the QNX volume starts at sector 40 and its entry says 40.
+        let fd = icon_core::devices::wd1002::Disk::formatted_floppy_640k();
+        let mut img = vec![0u8; 40 * 512 + fd.len()];
+        img[40 * 512..].copy_from_slice(&fd);
+        img[0x1BE + 4] = 0x07;
+        img[0x1BE + 8..0x1BE + 12].copy_from_slice(&40u32.to_le_bytes());
+        img[510..512].copy_from_slice(&[0x55, 0xAA]);
+        let (orig, fixed) = (dir.join("pc.img"), dir.join("pc-fixed.img"));
+        std::fs::write(&orig, &img).unwrap();
+
+        let fx = a.apply(AppAction::Answer(Answer::Picked { purpose: PICK_HD_OPEN, paths: vec![orig.clone()] }));
+        assert!(matches!(fx.as_slice(), [Effect::Confirm(c)] if c.purpose == CONFIRM_HD_FIX), "{fx:?}");
+        assert!(a.hard_disk.is_none());
+        let fx = a.apply(AppAction::Answer(Answer::Confirmed { purpose: CONFIRM_HD_FIX, yes: true }));
+        assert!(matches!(fx.as_slice(), [Effect::PickFile(p)] if p.file_name == "pc-fixed.img"), "{fx:?}");
+        a.apply(AppAction::Answer(Answer::Picked { purpose: PICK_HD_FIXED, paths: vec![fixed.clone()] }));
+        assert_eq!(a.hard_disk.as_ref().map(|d| d.path.clone()), Some(fixed.clone()));
+        let out = std::fs::read(&fixed).unwrap();
+        assert_eq!(&out[0x1BE + 8..0x1BE + 12], &41u32.to_le_bytes());
+        assert_eq!(out[512..], img[512..]);
+        assert_eq!(std::fs::read(&orig).unwrap(), img, "the original is never changed");
+
+        // Declining uses the disk as it is; a LEXICON disk is never asked about.
+        a.apply(AppAction::Answer(Answer::Picked { purpose: PICK_HD_OPEN, paths: vec![orig.clone()] }));
+        a.apply(AppAction::Answer(Answer::Confirmed { purpose: CONFIRM_HD_FIX, yes: false }));
+        assert_eq!(a.hard_disk.as_ref().map(|d| d.path.clone()), Some(orig));
+        let lex = dir.join("lex.img");
+        std::fs::write(&lex, disks::factory_hard_disk_64mb()).unwrap();
+        let fx = a.apply(AppAction::Answer(Answer::Picked { purpose: PICK_HD_OPEN, paths: vec![lex.clone()] }));
+        assert!(!fx.iter().any(|e| matches!(e, Effect::Confirm(_))), "{fx:?}");
+        assert_eq!(a.hard_disk.as_ref().map(|d| d.path.clone()), Some(lex));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -17,12 +17,41 @@ const USAGE: &str = "icon-cli disk IMAGE [--part N] COMMAND
                                      copy a file or folder into DIR on another (or
                                      the same) image, keeping permissions, owners, dates
   check                              check the filesystem
+  fix-starts OUT [--to one-based|zero-based] [--replace]
+                                     write a copy of a hard disk with its QNX partition
+                                     starts in the other convention (default: 1-based,
+                                     as the LEXICON wants, for a disk stored 0-based)
   fix-watcom                         fix Watcom Pascal 3.00 programs (wedit, pascal_m) that
                                      blank the screen on system 4.10 (keeps dates, permissions)
 
 IMAGE is a diskette or hard-disk image; --part picks a hard-disk partition
 (default the first QNX one). Changes are written back to IMAGE. --text converts
 text: UTF-8 with LF line ends here, RS line ends and the ICON's accents there.";
+
+/// `fix-starts`: a copy of the disk with its QNX 2 starts rebased. Only
+/// sector 0 changes, so a padded image keeps its padding.
+fn fix_starts(path: &str, raw: &[u8], img: &[u8], out: &str, to: Option<files::StartBase>, replace: bool) -> Result<(), String> {
+    let from = files::start_base(img).ok_or("not a hard disk with a formatted QNX partition")?;
+    let to = to.unwrap_or(from.other());
+    if std::fs::canonicalize(out).ok() == std::fs::canonicalize(path).ok() {
+        return Err("the output is the input; pick another file (the original is never changed)".into());
+    }
+    if std::path::Path::new(out).exists() && !replace {
+        return Err(format!("{out} already exists; pass --replace to overwrite it"));
+    }
+    let mut fixed = img.to_vec();
+    let moved = files::rebase_starts(&mut fixed, to)?;
+    let mut copy = raw.to_vec();
+    copy[..512].copy_from_slice(&fixed[..512]);
+    let tmp = format!("{out}.tmp");
+    std::fs::write(&tmp, &copy).map_err(|x| format!("{tmp}: {x}"))?;
+    std::fs::rename(&tmp, out).map_err(|x| format!("{out}: {x}"))?;
+    println!("{path} ({}) -> {out} ({})", from.label(), to.label());
+    for r in moved {
+        println!("partition {}: start {} -> {}", r.slot + 1, r.from, r.to);
+    }
+    Ok(())
+}
 
 /// An ICON date (local wall-clock seconds) as a host time, in this machine's time zone.
 fn local_to_system_time(t: i64) -> Option<std::time::SystemTime> {
@@ -49,10 +78,15 @@ fn run(argv: Vec<String>) -> Result<(), String> {
     let mut pos: Vec<String> = Vec::new();
     let mut part = 0usize;
     let mut to_part = 0usize;
+    let mut to_base = None;
     let mut it = argv.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--part" => part = it.next().and_then(|n| n.parse().ok()).ok_or("--part needs a number")?,
+            "--to" => {
+                let v = it.next().ok_or("--to needs one-based or zero-based")?;
+                to_base = Some(files::StartBase::parse(v).ok_or_else(|| format!("--to takes one-based or zero-based, not {v:?}"))?);
+            }
             "--to-part" => to_part = it.next().and_then(|n| n.parse().ok()).ok_or("--to-part needs a number")?,
             "-h" | "--help" => {
                 println!("{USAGE}");
@@ -72,6 +106,9 @@ fn run(argv: Vec<String>) -> Result<(), String> {
     // Hard disks read with padding heads are laid out as the emulator sees them.
     let mut img = Disk::hard_auto(raw.clone()).data;
     let padded = img.len() != raw.len();
+    if cmd == "fix-starts" {
+        return fix_starts(&path, &raw, &img, &arg(2)?, to_base, replace);
+    }
     let off = files::select(&img, part)?;
     if padded && matches!(cmd.as_str(), "put" | "mkdir" | "rm" | "fix-watcom") {
         return Err("this image stores padding heads; save a plain copy first (the web page's Download image does), then edit that".into());
