@@ -265,9 +265,64 @@ pub fn workstation_nvram(node: u8, server: u8) -> [u16; 16] {
     nv
 }
 
-/// The bundled ROM with `nvram` in place.
+/// Where the bundled ROM keeps the keyboard tables release 4.10 reads
+/// through `[F000:T−4]` (T = FF40h), and the size the kernel expects.
+pub const ROM_KEYTABLES_AT: usize = 0x7800;
+pub const KEYTABLES_LEN: usize = 0x5DE;
+const ROM_T_MINUS_4: usize = 0x7F3C;
+
+/// The 4.10.01 kernel's keyboard tables, built from our own key map: 14
+/// contiguous sub-tables whose sizes the kernel's dev admin knows (18h, then
+/// 6Ah x 5, D0h, 68h, 6Ah x 5). P0 = special keys (`{key, type, mask,
+/// action}`; Alt 37h is type 2 action 2), P1 = per-key flags (08h repeat,
+/// 04h Caps Lock shifts), then one byte per key number (FFh = nothing):
+/// P2 Alt/break, P3 normal, P4 shift, P5 ctrl, P6/P7 compose pairs, P8
+/// break codes, P9-P13 the normal/shift/ctrl tables of the other tty
+/// modes. Shift, Ctrl, Caps and Num Lock are handled in the kernel itself.
+/// Release 5.00 does not read these. Format: docs/icon2_hardware.md §11.
+pub fn keyboard_tables() -> [u8; KEYTABLES_LEN] {
+    const P: [usize; 14] = [0, 0x18, 0x82, 0xEC, 0x156, 0x1C0, 0x22A, 0x2FA, 0x362, 0x3CC, 0x436, 0x4A0, 0x50A, 0x574];
+    let mut t = [0xFFu8; KEYTABLES_LEN];
+    t[..0x18].fill(0);
+    t[0..4].copy_from_slice(&[0x37, 0x02, 0x00, 0x02]); // Alt
+    for e in 1..6 {
+        t[e * 4] = 0xFF;
+    }
+    t[P[1]..P[2]].fill(0x08); // every key repeats
+    t[P[7]..P[8]].fill(0x00); // no compose results
+    let mut set = |tables: &[usize], key: u8, c: u8| {
+        for &p in tables {
+            t[P[p] + key as usize] = c;
+        }
+    };
+    for c in 0x20u8..0x7F {
+        if let Some((k, shifted)) = key_for(c as char) {
+            if k >= 0x6A {
+                continue;
+            }
+            set(if shifted { &[4, 10, 12] } else { &[3, 9, 11] }, k, c);
+            if c.is_ascii_lowercase() {
+                set(&[5, 13], k, c & 0x1F);
+            }
+        }
+    }
+    for (k, c) in [(keys::ENTER, 0x0D), (keys::BACKSPACE, 0x08), (keys::TAB, 0x09), (keys::ESC, 0x1B), (keys::SPACE, 0x20)] {
+        set(&[3, 4, 9, 10, 11, 12], k, c);
+    }
+    for c in b'a'..=b'z' {
+        if let Some((k, _)) = key_for(c as char) {
+            t[P[1] + k as usize] = 0x0C; // repeat, and Caps Lock shifts letters
+        }
+    }
+    t
+}
+
+/// The bundled ROM with `nvram` in place (and the 4.10 keyboard tables).
 pub fn rom_with_nvram(nvram: [u16; 16]) -> Vec<u8> {
     let mut rom = BUNDLED_ROM.to_vec();
+    rom[ROM_KEYTABLES_AT..ROM_KEYTABLES_AT + KEYTABLES_LEN].copy_from_slice(&keyboard_tables());
+    let at = (0x8000 + ROM_KEYTABLES_AT) as u16; // F000-relative offset
+    rom[ROM_T_MINUS_4..ROM_T_MINUS_4 + 2].copy_from_slice(&at.to_le_bytes());
     for (i, w) in nvram.iter().enumerate() {
         rom[ROM_NVRAM_AT + 2 * i..ROM_NVRAM_AT + 2 * i + 2].copy_from_slice(&w.to_le_bytes());
     }

@@ -551,7 +551,9 @@ warm_boot:                      ; [T-4Eh]: far pointer to the warm-boot entry
         dw start, 0F800h
         times (TABLE_T - 8000h) - 6 - ($ - $$) db 0FFh
         dw INT5C_AT + 8000h     ; [T-6]: int 5Ch handler, F000-relative paragraph offset
-        dw 0                    ; [T-4]: keyboard tables (not used by release 5.00)
+        dw 0                    ; [T-4]: keyboard tables for release 4.10; the emulator
+                                ; builds them from its key map (icon2::keyboard_tables)
+                                ; into ROM 7800h and sets this to F800h
         dw 0                    ; [T-2]
         times NVRAM_AT - ($ - $$) db 0FFh
 nvram:                          ; the 16-word NVRAM image (filled in by the emulator)
