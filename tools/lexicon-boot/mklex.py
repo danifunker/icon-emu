@@ -6,7 +6,7 @@ See docs/PLAN-icon2.md, task A2.
 
 mklex.py IN OUT LOADER.bin SYSDIR [--ax N] [--cx N] [--heads 8] [--spt 32]
 SYSDIR holds boot/icon1_fs_boot and boot/auxi/* extracted from the volume.
-Assemble the loader with: nasm -f bin -o lexload.bin lexload.asm
+The loader is crates/icon-core/src/lexload.asm (assembled: lexload.bin).
 """
 import shutil, struct, sys
 

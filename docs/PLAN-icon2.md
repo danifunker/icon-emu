@@ -34,7 +34,7 @@ Background:
   `Disk::hard_from_image` drops a partial last cylinder (656,365 sectors at 8 × 32 leaves 237 unreachable). Count cylinders rounding up, and let `offset()` accept a sector in the partial cylinder when it lies inside the image.
   *Done when:* a unit test reads the last sector of a 656,365-sector 8 × 32 image, and the 10 MB, 64 MB and ST-251 disks still boot.
 
-- [ ] **A2. `lexload` in the repo, built and tested.**
+- [x] **A2. `lexload` in the repo, built and tested.** Done 2026-12-05: `icon-core::lexicon` (`lexload.asm` + `lexload.bin`); a test boots the real ROM from a synthetic 8-head disk into a fake kernel and checks AX, CX, ES:BX.
   Commit `lexload.asm` with its assembled bytes (`include_bytes!`; CI has no nasm, so add a test that checks the bytes match the source's expected size and magic, and document `nasm -f bin`). Keep the parameter block at +0Bh. Add a CPU-level test: a small image with the loader and a fake kernel that writes a marker, run by the real ROM in `icon-core`, ends at the marker.
   *Done when:* the test passes without nasm.
 
