@@ -4,6 +4,7 @@ pub mod config;
 pub mod cpu;
 pub mod devices;
 pub mod files;
+pub mod icon2;
 pub mod lexicon;
 pub mod text;
 mod text_tables;
