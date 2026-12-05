@@ -7,6 +7,8 @@
 //! - unicast to a node that is not receiving yet: NAK, retried later;
 //! - unicast to an absent node: TA without TMA.
 
+use crate::devices::arcnet::Com9026;
+use crate::icon2::Icon2;
 use crate::machine::Machine;
 
 /// CPU cycles between a transmit being queued and its delivery (~140 us).
@@ -16,6 +18,10 @@ const SLICE: u64 = 500;
 
 pub struct Lan {
     pub nodes: Vec<Option<Machine>>,
+    /// ICON2 workstations, on the same segment. Network bookkeeping
+    /// (`tx_seen`, `activity`) counts them after `nodes`: station
+    /// `nodes.len() + k` is `icon2[k]`.
+    pub icon2: Vec<Option<Icon2>>,
     /// Per node: when its current transmit was first seen.
     tx_seen: Vec<Option<u64>>,
     pub packets: u64,
@@ -25,13 +31,40 @@ pub struct Lan {
 
 impl Lan {
     pub fn new(slots: usize) -> Self {
-        Self { nodes: (0..slots).map(|_| None).collect(), tx_seen: vec![None; slots], packets: 0, activity: vec![0; slots] }
+        Self { nodes: (0..slots).map(|_| None).collect(), icon2: Vec::new(), tx_seen: vec![None; slots], packets: 0, activity: vec![0; slots] }
     }
 
     /// Keep internal per-slot state in step after `nodes` grows.
     pub fn grow(&mut self) {
-        self.tx_seen.resize(self.nodes.len(), None);
-        self.activity.resize(self.nodes.len(), 0);
+        let n = self.nodes.len() + self.icon2.len();
+        self.tx_seen.resize(n, None);
+        self.activity.resize(n, 0);
+    }
+
+    /// Power on an ICON2 in its own slot `k` (slots grow as needed).
+    pub fn power_on_icon2(&mut self, k: usize, mut m: Icon2) {
+        m.board.arcnet.networked = true;
+        m.board.cycles = self.now();
+        if self.icon2.len() <= k {
+            self.icon2.resize_with(k + 1, || None);
+        }
+        self.icon2[k] = Some(m);
+        self.grow();
+        self.tx_seen[self.nodes.len() + k] = None;
+    }
+
+    /// The ARCNET chip and clock of station `i` (ICONs, then ICON2s).
+    fn station(&mut self, i: usize) -> Option<(&mut Com9026, u64)> {
+        let n = self.nodes.len();
+        if i < n {
+            self.nodes[i].as_mut().map(|m| (&mut m.board.arcnet, m.board.cycles))
+        } else {
+            self.icon2.get_mut(i - n).and_then(|m| m.as_mut()).map(|m| (&mut m.board.arcnet, m.board.cycles))
+        }
+    }
+
+    fn stations(&self) -> usize {
+        self.nodes.len() + self.icon2.len()
     }
 
     pub fn power_on(&mut self, slot: usize, mut m: Machine) {
@@ -49,7 +82,8 @@ impl Lan {
     }
 
     fn now(&self) -> u64 {
-        self.nodes.iter().flatten().map(|m| m.board.cycles).max().unwrap_or(0)
+        let icons = self.nodes.iter().flatten().map(|m| m.board.cycles);
+        icons.chain(self.icon2.iter().flatten().map(|m| m.board.cycles)).max().unwrap_or(0)
     }
 
     /// Run every powered machine for `cycles` CPU clocks.
@@ -60,28 +94,37 @@ impl Lan {
             for m in self.nodes.iter_mut().flatten() {
                 m.run(n);
             }
+            for m in self.icon2.iter_mut().flatten() {
+                m.run(n);
+            }
             self.network();
             left -= n;
         }
     }
 
     fn network(&mut self) {
+        if self.tx_seen.len() < self.stations() {
+            self.grow();
+        }
         // A node that came out of reset makes everyone reconfigure.
         let mut joined = false;
-        for m in self.nodes.iter_mut().flatten() {
-            joined |= std::mem::take(&mut m.board.arcnet.joined);
-        }
-        if joined {
-            for m in self.nodes.iter_mut().flatten() {
-                m.board.arcnet.network_reconfigured();
+        for i in 0..self.stations() {
+            if let Some((c, _)) = self.station(i) {
+                joined |= std::mem::take(&mut c.joined);
             }
         }
-        for i in 0..self.nodes.len() {
-            let Some((did, packet)) = self.nodes[i].as_ref().and_then(|m| m.board.arcnet.pending_tx()) else {
+        if joined {
+            for i in 0..self.stations() {
+                if let Some((c, _)) = self.station(i) {
+                    c.network_reconfigured();
+                }
+            }
+        }
+        for i in 0..self.stations() {
+            let Some((did, packet, now)) = self.station(i).and_then(|(c, now)| c.pending_tx().map(|(d, p)| (d, p, now))) else {
                 self.tx_seen[i] = None;
                 continue;
             };
-            let now = self.nodes[i].as_ref().unwrap().board.cycles;
             let seen = *self.tx_seen[i].get_or_insert(now);
             if now < seen + DELIVERY_DELAY {
                 continue;
@@ -95,10 +138,10 @@ impl Lan {
                 eprintln!("NET t={:.3}s {sid:>3} -> {did:>3} len {:>3}: {hex}", now as f64 / crate::machine::CPU_HZ as f64, d.len());
             }
             if did == 0 {
-                for (j, m) in self.nodes.iter_mut().enumerate() {
-                    if let Some(m) = m.as_mut().filter(|_| j != i) {
-                        if m.board.arcnet.rx_ready(true) {
-                            m.board.arcnet.deliver(&packet);
+                for j in (0..self.stations()).filter(|&j| j != i) {
+                    if let Some((c, _)) = self.station(j) {
+                        if c.rx_ready(true) {
+                            c.deliver(&packet);
                             self.activity[j] += 1;
                         }
                     }
@@ -106,12 +149,12 @@ impl Lan {
                 self.finish(i, false);
                 continue;
             }
-            let target = self.nodes.iter().position(|m| {
-                m.as_ref().is_some_and(|m| m.board.arcnet.node_id == did && m.board.arcnet.node_id != sid)
-            });
+            let target = (0..self.stations()).find(|&j| self.station(j).is_some_and(|(c, _)| c.node_id == did && c.node_id != sid));
             match target {
-                Some(j) if self.nodes[j].as_ref().unwrap().board.arcnet.rx_ready(false) => {
-                    self.nodes[j].as_mut().unwrap().board.arcnet.deliver(&packet);
+                Some(j) if self.station(j).is_some_and(|(c, _)| c.rx_ready(false)) => {
+                    if let Some((c, _)) = self.station(j) {
+                        c.deliver(&packet);
+                    }
                     self.activity[j] += 1;
                     self.finish(i, true);
                 }
@@ -122,8 +165,8 @@ impl Lan {
     }
 
     fn finish(&mut self, i: usize, acked: bool) {
-        if let Some(m) = self.nodes[i].as_mut() {
-            m.board.arcnet.complete_tx(acked);
+        if let Some((c, _)) = self.station(i) {
+            c.complete_tx(acked);
         }
         self.tx_seen[i] = None;
         self.packets += 1;
