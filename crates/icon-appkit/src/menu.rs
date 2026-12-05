@@ -185,6 +185,7 @@ pub fn install(mtm: MainThreadMarker, target: &Target) {
             Cmd("Properties…", cmd::PROPERTIES, "i"),
             Sep,
             Cmd("Add Workstation", cmd::ADD_WORKSTATION, ""),
+            Cmd("Add ICON2 Workstation (release 5.00)", cmd::ADD_ICON2_WORKSTATION, ""),
             Cmd("Remove Last Workstation", cmd::REMOVE_WORKSTATION, ""),
             Sep,
             Cmd("Choose Boot ROM…", cmd::CHOOSE_ROM, ""),

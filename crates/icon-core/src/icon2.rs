@@ -70,6 +70,27 @@ pub mod keys {
     pub const BREAK: u8 = 0xF0;
 }
 
+/// The ICON2 key for an ICON key number (what the front ends send), by
+/// pairing the two keyboards' layouts character by character; modifiers
+/// and editing keys directly. `None` for keys the ICON2 has no match for.
+pub fn from_icon_key(code: u8) -> Option<u8> {
+    use crate::devices::keyboard as k;
+    match code {
+        k::SHIFT => return Some(keys::SHIFT),
+        k::CTRL => return Some(0x1D),
+        0x2D => return Some(keys::ENTER),
+        0x0F => return Some(keys::BACKSPACE),
+        0x11 => return Some(keys::TAB),
+        0x01 => return Some(keys::ESC),
+        0x40 => return Some(keys::SPACE),
+        _ => {}
+    }
+    (0x21u8..0x7F).find_map(|c| match (k::ascii_to_key(c), key_for(c as char)) {
+        (Some((ic, s1)), Some((i2, s2))) if ic == code && s1 == s2 => Some(i2),
+        _ => None,
+    })
+}
+
 /// The key number (and whether Shift is needed) for a typed character.
 pub fn key_for(c: char) -> Option<(u8, bool)> {
     const ROWS: [(u8, &str, &str); 5] = [
@@ -241,6 +262,18 @@ impl Board {
 
     fn rtc_secs(&self) -> i64 {
         (self.cycles / crate::machine::CPU_HZ as u64) as i64
+    }
+
+    /// An ICON key event (key number, bit 7 = release), as the front ends
+    /// send them: pressed and released through `from_icon_key`.
+    pub fn icon_key(&mut self, code: u8) {
+        if let Some(k) = from_icon_key(code & 0x7F) {
+            if code & 0x80 != 0 {
+                self.kbd_queue.extend([keys::BREAK, k]);
+            } else {
+                self.kbd_queue.push_back(k);
+            }
+        }
     }
 
     /// Press and release a key (key number).

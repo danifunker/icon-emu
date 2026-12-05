@@ -240,6 +240,7 @@ impl Settings {
             ws_rom: c.network.workstation_rom.as_ref().map(PathBuf::from),
             ram_kb: if c.network.ram_kb == 1024 { 1024 } else { 512 },
             workstations: if c.network.solo { 0 } else { c.workstations.len().clamp(1, settings::MAX_WORKSTATIONS) },
+            kinds: c.workstations.iter().map(|w| w.kind.clone()).collect(),
             solo: c.network.solo,
             sound: prefs.sound,
             hard_disk: c.fileserver.hard_disk.as_ref().map(PathBuf::from),
@@ -267,6 +268,9 @@ impl Settings {
         c.workstations.resize_with(self.workstations, Machine::workstation);
         for (i, w) in c.workstations.iter_mut().enumerate() {
             w.nvram = self.nvram.get(&(i + 1)).cloned();
+            if let Some(k) = self.kinds.get(i) {
+                w.kind = k.clone();
+            }
         }
     }
 

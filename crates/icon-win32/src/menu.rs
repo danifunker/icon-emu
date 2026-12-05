@@ -91,6 +91,7 @@ fn menus() -> Vec<(&'static str, Vec<Item>)> {
                 Cmd("P&roperties…", cmd::PROPERTIES, ctrl(b'I')),
                 Sep,
                 Cmd("&Add Workstation", cmd::ADD_WORKSTATION, None),
+                Cmd("Add ICON&2 Workstation (release 5.00)", cmd::ADD_ICON2_WORKSTATION, None),
                 Cmd("&Remove Last Workstation", cmd::REMOVE_WORKSTATION, None),
                 Sep,
                 Cmd("Choose &Boot ROM…", cmd::CHOOSE_ROM, None),

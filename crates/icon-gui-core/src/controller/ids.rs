@@ -61,6 +61,7 @@ pub fn power(slot: usize) -> String {
 pub mod cmd {
     pub const POWER: &str = "cmd.power";
     pub const ADD_WORKSTATION: &str = "cmd.add-workstation";
+    pub const ADD_ICON2_WORKSTATION: &str = "cmd.add-icon2-workstation";
     pub const REMOVE_WORKSTATION: &str = "cmd.remove-workstation";
     pub const CAPTURE: &str = "cmd.capture";
     pub const OPEN_HARD_DISK: &str = "cmd.hd-open";

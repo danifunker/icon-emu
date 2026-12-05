@@ -170,6 +170,12 @@ impl AppController {
                 enabled: self.enabled(&AppAction::AddWorkstation),
                 checked: false,
             });
+            add.push(MenuEntry {
+                id: cmd::ADD_ICON2_WORKSTATION.into(),
+                label: "Add an ICON2 Workstation".into(),
+                enabled: self.enabled(&AppAction::AddIcon2Workstation),
+                checked: false,
+            });
         }
         m.sections.push(add);
         m

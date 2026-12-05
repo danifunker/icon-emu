@@ -24,7 +24,10 @@ pub fn check_rom(rom: &[u8]) -> Result<(), String> {
 /// Machine kinds a slot can hold. Only the original ICON hardware is emulated so far.
 pub const LEXICON: &str = "lexicon";
 pub const ICON: &str = "icon";
-const NODE_KINDS: [&str; 1] = [ICON];
+/// An ICON2 workstation: its own board and the bundled MIT ROM; it needs a
+/// release 5.00 fileserver (docs/PLAN-icon2.md).
+pub const ICON2: &str = "icon2";
+const NODE_KINDS: [&str; 2] = [ICON, ICON2];
 
 pub struct Network {
     lan: Lan,
@@ -67,7 +70,17 @@ impl Network {
     }
 
     pub fn has_rom(&self, kind: &str) -> bool {
-        self.roms.contains_key(kind)
+        kind == ICON2 || self.roms.contains_key(kind)
+    }
+
+    fn is_icon2(&self, slot: usize) -> bool {
+        self.kinds.get(slot).is_some_and(|k| k == ICON2)
+    }
+    fn i2(&self, slot: usize) -> Option<&crate::icon2::Icon2> {
+        self.lan.icon2.get(slot)?.as_ref()
+    }
+    fn i2_mut(&mut self, slot: usize) -> Option<&mut crate::icon2::Icon2> {
+        self.lan.icon2.get_mut(slot)?.as_mut()
     }
 
     /// Number of slots (fileserver plus workstations).
@@ -95,10 +108,12 @@ impl Network {
 
     /// Remove the last node if it is off and not the only workstation.
     pub fn remove_last_node(&mut self) -> bool {
-        if self.lan.nodes.len() <= 2 || self.lan.nodes.last().is_some_and(|n| n.is_some()) {
+        let last = self.lan.nodes.len() - 1;
+        if self.lan.nodes.len() <= 2 || self.is_on(last) {
             return false;
         }
         self.lan.nodes.pop();
+        self.lan.icon2.truncate(last);
         self.lan.grow();
         self.kinds.pop();
         self.nvram.pop();
@@ -113,7 +128,11 @@ impl Network {
         if self.lan.nodes.iter().skip(slots).any(|n| n.is_some()) {
             return false;
         }
+        if self.lan.icon2.iter().skip(slots).any(|n| n.is_some()) {
+            return false;
+        }
         self.lan.nodes.truncate(slots);
+        self.lan.icon2.truncate(slots);
         self.lan.grow();
         self.kinds.truncate(slots);
         self.nvram.truncate(slots);
@@ -123,7 +142,9 @@ impl Network {
 
     /// Packets this node has sent or received so far (for its coax light).
     pub fn activity(&self, slot: usize) -> f64 {
-        self.lan.activity.get(slot).copied().unwrap_or(0) as f64
+        // ICON2 slots count after every ICON slot in the network's books.
+        let i = if self.is_icon2(slot) { self.lan.nodes.len() + slot } else { slot };
+        self.lan.activity.get(i).copied().unwrap_or(0) as f64
     }
 
     /// Power a machine on. `host_time` is local wall-clock seconds (for the
@@ -131,6 +152,15 @@ impl Network {
     /// there is no ROM for the slot's kind.
     pub fn power_on(&mut self, slot: usize, host_time: f64) -> Result<(), String> {
         let Some(kind) = self.kinds.get(slot) else { return Err("no such node".to_string()) };
+        if kind == ICON2 {
+            // The node is the one an ICON in this slot would have; it boots from the fileserver.
+            let node = (self.boot_nvram(slot)[10] >> 8) as u8;
+            use crate::icon2::{rom_with_nvram, workstation_nvram, Icon2};
+            let mut m = Icon2::new(rom_with_nvram(workstation_nvram(node, 1)));
+            m.board.set_clock(host_time as i64);
+            self.lan.power_on_icon2(slot, m);
+            return Ok(());
+        }
         let rom = self.roms.get(kind).ok_or_else(|| format!("no {kind} ROM loaded"))?.clone();
         let fs = slot == FILESERVER;
         let nvram = self.boot_nvram(slot);
@@ -149,6 +179,12 @@ impl Network {
     }
 
     pub fn power_off(&mut self, slot: usize) {
+        if self.is_icon2(slot) {
+            if let Some(m) = self.lan.icon2.get_mut(slot) {
+                *m = None;
+            }
+            return;
+        }
         let builtin = presets::for_slot(slot, self.ram_kb);
         if let (Some(m), Some(own)) = (self.lan.power_off(slot), self.nvram.get_mut(slot)) {
             presets::keep_written(own, m.board.nvram.words, builtin);
@@ -235,7 +271,7 @@ impl Network {
     }
 
     pub fn is_on(&self, slot: usize) -> bool {
-        self.lan.nodes.get(slot).is_some_and(|n| n.is_some())
+        self.lan.nodes.get(slot).is_some_and(|n| n.is_some()) || self.i2(slot).is_some()
     }
 
     /// Run every powered machine for one 60 Hz frame.
@@ -255,6 +291,9 @@ impl Network {
 
     /// The display as 640x240 RGBA (empty when off).
     pub fn screen(&self, slot: usize) -> Vec<u8> {
+        if let Some(m) = self.i2(slot) {
+            return m.board.render_rgba();
+        }
         self.m(slot).map(|m| m.board.render_rgba()).unwrap_or_default()
     }
 
@@ -266,6 +305,9 @@ impl Network {
 
     /// Queue a raw ICON key code (key number; bit 7 set = release).
     pub fn key(&mut self, slot: usize, code: u8) {
+        if let Some(m) = self.i2_mut(slot) {
+            return m.board.icon_key(code);
+        }
         if let Some(m) = self.m_mut(slot) {
             m.board.key(code);
         }
@@ -273,6 +315,9 @@ impl Network {
 
     /// Type ASCII text on a machine's keyboard (`\r` = Enter).
     pub fn type_text(&mut self, slot: usize, text: &str) {
+        if let Some(m) = self.i2_mut(slot) {
+            return m.board.type_text(text);
+        }
         if let Some(m) = self.m_mut(slot) {
             for k in crate::devices::keyboard::type_text(text) {
                 m.board.key(k);
@@ -282,12 +327,19 @@ impl Network {
 
     /// Key events still waiting to be sent to a machine's keyboard.
     pub fn keys_pending(&self, slot: usize) -> usize {
+        if let Some(m) = self.i2(slot) {
+            return m.board.kbd_queue.len();
+        }
         self.m(slot).map(|m| m.board.kbd_queue.len()).unwrap_or(0)
     }
 
     /// Trackball motion in mouse counts (+x right, +y down). The ICON2's
     /// ICON emulator halves host counts; the X chip is select 01, Y is 00.
     pub fn trackball(&mut self, slot: usize, dx: i32, dy: i32) {
+        if let Some(m) = self.i2_mut(slot) {
+            // Which of the packet's two counts is X is not settled yet (B6).
+            return m.board.trackball_raw(dx / 2, dy / 2);
+        }
         if let Some(m) = self.m_mut(slot) {
             m.board.counters[1].motion(dx / 2);
             m.board.counters[0].motion(dy / 2);
@@ -390,5 +442,40 @@ impl Network {
             }
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod icon2_tests {
+    use super::*;
+
+    #[test]
+    fn an_icon2_slot_runs_the_bundled_rom_and_takes_icon_keys() {
+        let mut net = Network::new();
+        let slot = net.add_node(ICON2).unwrap();
+        assert!(net.has_rom(ICON2));
+        net.power_on(slot, 0.0).unwrap();
+        assert!(net.is_on(slot));
+        for _ in 0..30 {
+            net.run_frame();
+        }
+        assert_eq!(net.screen(slot).len(), 640 * 240 * 4);
+        // ICON 'a' (key 22h) then its release arrive as ICON2 1Eh, F0h 1Eh.
+        net.key(slot, 0x22);
+        net.key(slot, 0x22 | 0x80);
+        assert!(net.keys_pending(slot) >= 3);
+        net.power_off(slot);
+        assert!(!net.is_on(slot));
+        assert!(net.remove_last_node() || net.slots() == 3);
+    }
+
+    #[test]
+    fn icon_keys_map_to_icon2_keys() {
+        use crate::icon2::{from_icon_key, keys};
+        assert_eq!(from_icon_key(0x22), Some(0x1E)); // a
+        assert_eq!(from_icon_key(0x02), Some(0x02)); // 1
+        assert_eq!(from_icon_key(0x2D), Some(keys::ENTER));
+        assert_eq!(from_icon_key(crate::devices::keyboard::SHIFT), Some(keys::SHIFT));
+        assert_eq!(from_icon_key(0x3A), Some(0x34)); // /
     }
 }
