@@ -37,6 +37,7 @@ pub struct LoaderParams {
 impl LoaderParams {
     /// The loader with these parameters filled in, padded to a sector.
     pub fn loader_sector(&self) -> [u8; 512] {
+        debug_assert_eq!(&LOADER[3..PARM], MAGIC, "lexload.bin does not match the parameter layout");
         let mut out = [0u8; 512];
         out[..LOADER.len()].copy_from_slice(LOADER);
         let words = [
@@ -58,6 +59,181 @@ impl LoaderParams {
         }
         out
     }
+}
+
+/// Heads the LEXICON's 5.00 disk driver can address: it ORs the head into
+/// the WD1002's SDH register unmasked, so bits above 2 would change the drive.
+pub const MAX_HEADS: u8 = 8;
+/// Sector of the loader (1-based block 17): after the bad-block table
+/// (blocks 2-6) and a PC fileserver's own loader (blocks 7-16).
+pub const LOADER_SECTOR: usize = 16;
+/// First sector of the kernel + auxi image.
+pub const IMAGE_SECTOR: usize = 32;
+/// The kernel's start-up code moves everything below this up by 128 KB.
+const IMAGE_LIMIT: usize = 0x40000;
+
+/// How to make a disk boot on a LEXICON.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Options {
+    /// The fileserver's node: AX = node:node at the kernel entry.
+    pub node: u8,
+    /// The partition (1-4) holding the system; 0 = the first QNX one.
+    pub partition: usize,
+    /// The `/config/boot_config` machine type to boot (0 = ICON1 fileserver).
+    pub boot_type: u32,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self { node: 1, partition: 0, boot_type: 0 }
+    }
+}
+
+/// What `make_bootable` did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Report {
+    pub kernel: String,
+    pub auxi: Vec<String>,
+    pub image_sectors: usize,
+    pub heads: u8,
+    pub sectors_per_track: u16,
+    pub cylinders: usize,
+    pub partition: usize,
+}
+
+/// A 16-bit byte sum, as the kernel and auxi headers store it.
+fn byte_sum(b: &[u8]) -> u16 {
+    b.iter().fold(0u16, |s, &x| s.wrapping_add(x as u16))
+}
+
+fn word(b: &[u8], at: usize) -> u16 {
+    u16::from_le_bytes([b[at], b[at + 1]])
+}
+
+/// The files `/config/boot_config` names for `boot_type`: the kernel, then
+/// its auxi files. Lines are `type KB path…` (RS or newline line ends); a
+/// path may carry an `N:` drive prefix, which names the boot volume here.
+pub fn boot_config_entry(text: &[u8], boot_type: u32) -> Option<Vec<String>> {
+    let text = String::from_utf8_lossy(text);
+    text.split(['\x1e', '\n', '\r']).find_map(|line| {
+        let mut f = line.split_whitespace();
+        (f.next()?.parse::<u32>().ok()? == boot_type).then(|| {
+            f.skip(1)
+                .map(|p| p.split_once(':').filter(|(d, _)| d.chars().all(|c| c.is_ascii_digit())).map_or(p, |(_, rest)| rest).to_string())
+                .collect::<Vec<_>>()
+        })
+    })
+    .filter(|files| !files.is_empty())
+}
+
+/// The kernel + auxi image as a 5.00 loader leaves it in memory, from the
+/// destination segment up: the kernel body (file +40h), then each auxi file
+/// at the next 512-byte step. Byte FDh = 1 marks a disk boot, as the PC
+/// fileservers' loader sets it. Checks both kinds of checksum.
+pub fn build_image(kernel: &[u8], auxi: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
+    if kernel.len() <= 0x40 {
+        return Err("the kernel file is too short".into());
+    }
+    if word(kernel, 0x12) != byte_sum(&kernel[0x40..]) {
+        return Err("the kernel's checksum (header +12h) does not match".into());
+    }
+    let pad = |v: &mut Vec<u8>| v.resize(v.len().div_ceil(512) * 512, 0);
+    let mut image = kernel[0x40..].to_vec();
+    pad(&mut image);
+    if image.len() > 0xFD {
+        image[0xFD] = 1;
+    }
+    for (name, a) in auxi {
+        if a.len() < 16 || &a[..4] != b"auxi" {
+            return Err(format!("{name} is not an auxi file"));
+        }
+        if word(a, 0x0E) != byte_sum(&a[16..]) {
+            return Err(format!("{name}: its checksum (header +0Eh) does not match"));
+        }
+        image.extend_from_slice(a);
+        pad(&mut image);
+    }
+    let dest = word(kernel, 2) as usize * 16;
+    if dest + image.len() > IMAGE_LIMIT {
+        return Err(format!("the kernel and its auxi files ({} KB) do not fit below 256 KB", image.len() / 1024));
+    }
+    Ok(image)
+}
+
+/// Make a release 5.00 disk boot on a LEXICON, in place: describe the drive
+/// with at most 8 heads (the same sectors, so nothing moves), install
+/// `lexload` at block 17 and the kernel + auxi image named by
+/// `/config/boot_config` from sector 32. The partition starts stay as
+/// stored (0-based, as 5.00 reads them). The image must already be laid
+/// out plainly (no padding heads).
+pub fn make_bootable(image: &mut [u8], opts: Options) -> Result<Report, String> {
+    if image.len() < 512 || image[0x10] != 2 || image[0x2F] != 3 || image[0x1FE..0x200] != [0x55, 0xAA] {
+        return Err("not an ICON hard disk (no drive record and partition table in sector 0)".into());
+    }
+    let offset = crate::files::select(image, opts.partition)?;
+    let partition = crate::files::volumes(image).iter().find(|v| v.offset == offset).map(|v| v.label.clone()).unwrap_or_default();
+    let partition: usize = partition.strip_prefix("partition ").and_then(|n| n.parse().ok()).ok_or("the system must be on a partition, not the whole disk")?;
+    if crate::files::start_base(image) == Some(crate::files::StartBase::One) {
+        return Err("its partition starts are 1-based (release 4.10); 5.00 needs them as written by its fdisk, 0-based (icon-cli disk IMG fix-starts OUT --to zero-based)".into());
+    }
+
+    // Read the boot files from the volume.
+    let mut buf = image.to_vec();
+    let mut vol = crate::files::open(&mut buf, offset).map_err(|e| e.to_string())?;
+    let config = vol.get("/config/boot_config").map_err(|e| format!("/config/boot_config: {e}"))?;
+    let files = boot_config_entry(&config, opts.boot_type).ok_or_else(|| format!("/config/boot_config has no line for type {}", opts.boot_type))?;
+    let mut read = |p: &str| vol.get(p).map_err(|e| format!("{p}: {e}"));
+    let kernel = read(&files[0])?;
+    let auxi = files[1..].iter().map(|p| read(p).map(|b| (p.clone(), b))).collect::<Result<Vec<_>, _>>()?;
+    let boot = build_image(&kernel, &auxi)?;
+
+    // The reserved sectors must hold it all, before the first partition.
+    let first_partition = (0..4)
+        .filter(|i| image[0x1BE + 16 * i + 4] != 0)
+        .map(|i| u32::from_le_bytes(image[0x1BE + 16 * i + 8..0x1BE + 16 * i + 12].try_into().unwrap()) as usize)
+        .min()
+        .unwrap_or(0);
+    let sectors = boot.len() / 512;
+    if IMAGE_SECTOR + sectors > first_partition {
+        return Err(format!("the boot image needs sectors {IMAGE_SECTOR}-{}, but the first partition starts at {first_partition}", IMAGE_SECTOR + sectors - 1));
+    }
+    if sectors > u16::MAX as usize {
+        return Err("the boot image is too large".into());
+    }
+
+    // Geometry the WD1002 can address: the same total, at most 8 heads, first sector 0.
+    let (heads, spt) = (image[0x13].clamp(1, MAX_HEADS), word(image, 0x1C).clamp(1, 255));
+    let spc = heads as u32 * spt as u32;
+    image[0x13] = heads;
+    image[0x18..0x1C].copy_from_slice(&spc.to_le_bytes());
+    image[0x1C..0x1E].copy_from_slice(&spt.to_le_bytes());
+    image[0x1E..0x20].copy_from_slice(&0u16.to_le_bytes());
+    image[0x02..0x04].copy_from_slice(&(LOADER_SECTOR as u16 + 1).to_le_bytes());
+    image[0x04..0x06].copy_from_slice(&1u16.to_le_bytes());
+
+    let params = LoaderParams {
+        image_sector: IMAGE_SECTOR as u16,
+        image_sectors: sectors as u16,
+        dest_segment: word(&kernel, 2),
+        sectors_per_cylinder: spc as u16,
+        sectors_per_track: spt,
+        first_sector: 0,
+        entry: (word(&kernel, 0x0A), word(&kernel, 0x08)),
+        es_bx: (word(&kernel, 0x0E), word(&kernel, 0x0C)),
+        ax: u16::from_le_bytes([opts.node, opts.node]),
+        cx: u16::from_le_bytes([2, partition as u8]),
+    };
+    image[LOADER_SECTOR * 512..(LOADER_SECTOR + 1) * 512].copy_from_slice(&params.loader_sector());
+    image[IMAGE_SECTOR * 512..IMAGE_SECTOR * 512 + boot.len()].copy_from_slice(&boot);
+    Ok(Report {
+        kernel: files[0].clone(),
+        auxi: files[1..].to_vec(),
+        image_sectors: sectors,
+        heads,
+        sectors_per_track: spt,
+        cylinders: image.len().div_ceil(spc as usize * 512),
+        partition,
+    })
 }
 
 #[cfg(test)]
@@ -114,6 +290,117 @@ mod tests {
         ];
         img[300 * 512..300 * 512 + kernel.len()].copy_from_slice(kernel);
         img
+    }
+
+    /// A release 5.00 disk as a PC fileserver's fdisk leaves it: 16 heads x
+    /// 32 sectors (first sector 1), a 0-based QNX partition at sector 2048
+    /// holding /config/boot_config, a kernel and one auxi file. The kernel
+    /// stores AX, CX, ES and BX at 0060:0100 and stops.
+    fn pc_disk() -> Vec<u8> {
+        let fd = crate::devices::wd1002::Disk::formatted_floppy_640k();
+        let start = 2048usize;
+        let total = start + fd.len() / 512;
+        let mut img = vec![0u8; total * 512];
+        img[start * 512..].copy_from_slice(&fd);
+        let s0 = &mut img[..512];
+        s0[0x10] = 2;
+        s0[0x11] = 1;
+        s0[0x13] = 16;
+        s0[0x14..0x18].copy_from_slice(&(total as u32).to_le_bytes());
+        s0[0x18..0x1C].copy_from_slice(&512u32.to_le_bytes());
+        s0[0x1C..0x1E].copy_from_slice(&32u16.to_le_bytes());
+        s0[0x1E..0x20].copy_from_slice(&1u16.to_le_bytes());
+        s0[0x2F] = 3;
+        s0[0x1BE] = 0x80;
+        s0[0x1BE + 4] = 0x07;
+        s0[0x1BE + 8..0x1BE + 12].copy_from_slice(&(start as u32).to_le_bytes());
+        s0[0x1BE + 12..0x1BE + 16].copy_from_slice(&((total - start) as u32).to_le_bytes());
+        s0[0x1FE] = 0x55;
+        s0[0x1FF] = 0xAA;
+
+        let mut kernel = vec![0u8; 0x40 + 0x300];
+        kernel[2..4].copy_from_slice(&0x0060u16.to_le_bytes()); // load segment
+        kernel[0x0A..0x0C].copy_from_slice(&0x0060u16.to_le_bytes()); // entry 0060:0000
+        kernel[0x0C..0x0E].copy_from_slice(&0x0456u16.to_le_bytes()); // BX
+        kernel[0x0E..0x10].copy_from_slice(&0x0123u16.to_le_bytes()); // ES
+        let code: &[u8] = &[0x2E, 0xA3, 0x00, 0x01, 0x2E, 0x89, 0x0E, 0x02, 0x01, 0x2E, 0x8C, 0x06, 0x04, 0x01, 0x2E, 0x89, 0x1E, 0x06, 0x01, 0xEB, 0xFE];
+        kernel[0x40..0x40 + code.len()].copy_from_slice(code);
+        let sum = byte_sum(&kernel[0x40..]);
+        kernel[0x12..0x14].copy_from_slice(&sum.to_le_bytes());
+        let mut auxi = b"auxi".to_vec();
+        auxi.resize(16, 0);
+        auxi.extend_from_slice(b"the first auxi body");
+        let sum = byte_sum(&auxi[16..]);
+        auxi[0x0E..0x10].copy_from_slice(&sum.to_le_bytes());
+
+        let off = (start * 512) as u64;
+        let mut vol = crate::files::open(&mut img, off).unwrap();
+        let new = qnx2fs::NewEntry::default();
+        for d in ["/config", "/boot", "/boot/auxi"] {
+            vol.mkdir(d, &new).unwrap();
+        }
+        vol.put("/config/boot_config", b"0   256 /boot/k1   1:/boot/auxi/a1\x1e2   256 /boot/other\x1e", &new).unwrap();
+        vol.put("/boot/k1", &kernel, &new).unwrap();
+        vol.put("/boot/auxi/a1", &auxi, &new).unwrap();
+        img
+    }
+
+    #[test]
+    fn boot_config_lines_name_the_kernel_and_its_auxi_files() {
+        let text = b"0   256 /boot/icon1_fs_boot   /boot/auxi/fs_icon.cfg\x1e16  512 1:/boot/icon2_ws_boot\x1e";
+        assert_eq!(boot_config_entry(text, 0).unwrap(), ["/boot/icon1_fs_boot", "/boot/auxi/fs_icon.cfg"]);
+        assert_eq!(boot_config_entry(text, 16).unwrap(), ["/boot/icon2_ws_boot"]);
+        assert_eq!(boot_config_entry(text, 1), None);
+    }
+
+    #[test]
+    fn a_pc_fileserver_disk_is_made_bootable_on_a_lexicon() {
+        let mut img = pc_disk();
+        let before = img.clone();
+        let r = make_bootable(&mut img, Options::default()).unwrap();
+        assert_eq!((r.heads, r.sectors_per_track, r.partition), (8, 32, 1));
+        assert_eq!(r.auxi, ["/boot/auxi/a1"]);
+        // The drive record says 8 heads, first sector 0; the partition table is untouched.
+        assert_eq!((img[0x13], word(&img, 0x18), word(&img, 0x1E), word(&img, 0x02)), (8, 256, 0, 17));
+        assert_eq!(img[0x1BE..0x200], before[0x1BE..0x200]);
+        assert_eq!(img[2048 * 512..], before[2048 * 512..], "the volume is not touched");
+        assert_eq!(crate::files::volumes(&img)[0].offset, 2048 * 512);
+        // A 1-based disk is refused: 5.00 would read it one sector late.
+        let mut one = pc_disk();
+        crate::files::rebase_starts(&mut one, crate::files::StartBase::One).unwrap();
+        assert!(make_bootable(&mut one, Options::default()).unwrap_err().contains("1-based"));
+
+        let Some(mut m) = fileserver() else { return };
+        m.board.attach_hard_disk(Some(crate::devices::wd1002::Disk::hard_auto(img)));
+        assert_eq!(run_to_marker(&mut m, [0x0101, 0x0102, 0x0123, 0x0456]), [0x0101, 0x0102, 0x0123, 0x0456]);
+        assert_eq!(m.board.ram[0x600 + 0xFD], 1, "disk-boot flag at 0060:00FD");
+        assert_eq!(&m.board.ram[0x600 + 0x400..0x600 + 0x404], b"auxi", "the auxi file at the next 512-byte step after the 300h-byte body");
+    }
+
+    fn fileserver() -> Option<crate::machine::Machine> {
+        let rom = std::fs::read("../../web/rom/icon1_rom_rel2.11_combined.bin").ok()?;
+        use crate::machine::{Config, Machine, STRAPS_NORMAL};
+        Some(Machine::new(Config {
+            rom,
+            patch_800k_floppy: false,
+            ram_kb: 512,
+            nvram: crate::devices::nvram::presets::fileserver(),
+            straps: STRAPS_NORMAL,
+            host_time: 0,
+            disk_controller: true,
+        }))
+    }
+
+    /// Run up to a minute until the fake kernel's marker at 0060:0100 reads `want`.
+    fn run_to_marker(m: &mut crate::machine::Machine, want: [u16; 4]) -> [u16; 4] {
+        let marker = |m: &crate::machine::Machine| -> [u16; 4] { std::array::from_fn(|i| u16::from_le_bytes([m.board.ram[0x700 + 2 * i], m.board.ram[0x701 + 2 * i]])) };
+        for _ in 0..60 {
+            m.run(7_159_090);
+            if marker(m) == want {
+                break;
+            }
+        }
+        marker(m)
     }
 
     #[test]
