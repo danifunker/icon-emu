@@ -8,6 +8,8 @@ It emulates the ICON's 80186 main board well enough to run the original boot ROM
 
 **Or as a desktop app**, "ICON Emulator", for macOS, Windows and Linux (an AppImage, and .deb, .rpm and Arch packages; x64, arm64 and riscv64): see [the nightly release](https://github.com/danifunker/icon-emu/releases/tag/nightly). It runs a whole network in one window, with the boot ROM included.
 
+The desktop app keeps its networks and preferences in `~/Library/Application Support/ICON Emulator` (macOS), `%APPDATA%\ICON Emulator` (Windows) or `~/.local/share/icon-emu` (Linux). **File > Delete This Network…** removes the open network and its machines; any network can also be deleted from its right-click menu in the sidebar. **File > Reset All Settings…** deletes every network and preference and starts again with one empty Default network. Neither one deletes your disk images, boot ROM files or printouts.
+
 **The boot ROM:** the page's **Download ROM** button loads the ICON's **Rel 2.11** boot ROM, generously donated by [vintagecomputer.ca](https://vintagecomputer.ca/the-burroughs-icon-computer/). It is kept in the [rom-rel2.11 release](https://github.com/danifunker/icon-emu/releases/tag/rom-rel2.11), not in the source. You can also load your own.
 
 **No system software is included.** You need the ICON system diskettes, as disk images. The York University Computer Museum's set is the one these instructions follow.

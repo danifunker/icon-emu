@@ -92,7 +92,13 @@ QDOS runs MS-DOS on the ICON.
 4. When it asks for the MS-DOS 3.2 boot diskette, insert the **MS-DOS 3.2 diskette** and press Enter. It copies the whole diskette.
 5. At the end you'll see **`GETC: Read Error`** and a box saying integrity can't be guaranteed. This is harmless: the install script tries to read its last lines from the QDOS diskette, which is no longer in the drive. Click **OK**.
 
-Type `qdos` on a workstation to start MS-DOS ⚠. On an original ICON it is black and white and runs only simple DOS programs.
+To start MS-DOS, tell `qdos` which pseudo-disk is drive A, read-only (`,r`):
+
+```
+qdos a=[1]/dos/MSDOS.pf,r
+```
+
+Plain `qdos` stops with "QDOS: Unable to access disk: 1"; press Enter to get back to QNX. Type `qnx` at the DOS prompt to leave MS-DOS. On an original ICON, QDOS runs only simple DOS programs; the [administrator notes](ADMIN.md#qdos-ms-dos) have more.
 
 ## 6. Prepare for user accounts
 

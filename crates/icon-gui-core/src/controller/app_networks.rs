@@ -18,6 +18,7 @@ const PICK_EXISTING: &str = "newnet-existing-disk";
 const PICK_NEW_DISK: &str = "newnet-new-disk";
 const ASK_RENAME: &str = "network-rename";
 const CONFIRM_DELETE: &str = "network-delete";
+const CONFIRM_RESET: &str = "reset-settings";
 
 /// What a new network is.
 pub const KINDS: &[&str] = &["A network: a LEXICON fileserver and ICON workstations", "A solo ICON: one machine on its own"];
@@ -157,7 +158,7 @@ impl AppController {
             MenuEntry {
                 id: ids::network_delete(id),
                 label: "Delete…".into(),
-                enabled: Enabled::when(!current, || "Open another network first".into()),
+                enabled: self.enabled(&AppAction::DeleteNetwork(id.to_string())),
                 checked: false,
             },
         ]);
@@ -321,15 +322,29 @@ impl AppController {
             }
             AppAction::DeleteNetwork(id) => {
                 let name = self.networks().into_iter().find(|n| n.id == id).map(|n| n.name).unwrap_or_default();
+                let then = if id != self.network_id {
+                    ""
+                } else if self.networks().len() > 1 {
+                    "\n\nIt is open: another network opens in its place."
+                } else {
+                    "\n\nIt is the only network: a new, empty Default network takes its place."
+                };
                 self.pending_network = Some(id);
                 fx.push(Effect::Confirm(ConfirmSpec {
                     purpose: CONFIRM_DELETE,
                     title: format!("Delete the network \"{name}\"?"),
-                    message: "Its settings and NVRAM are deleted. Its disk images are not: they stay where they are.".into(),
+                    message: format!("Its machines, settings and NVRAM are deleted. Its disk images are not: they stay where they are.{then}"),
                     yes: "Delete".into(),
                     destructive: true,
                 }));
             }
+            AppAction::ResetSettings => fx.push(Effect::Confirm(ConfirmSpec {
+                purpose: CONFIRM_RESET,
+                title: "Reset all settings?".into(),
+                message: "Every network, with its machines, settings and NVRAM, is deleted, and so are the app's preferences. The app starts again with one new, empty Default network.\n\nDisk images, boot ROM files and printouts are not deleted.".into(),
+                yes: "Reset".into(),
+                destructive: true,
+            })),
             _ => {}
         }
     }
@@ -398,10 +413,33 @@ impl AppController {
             }
             Answer::Confirmed { purpose: CONFIRM_DELETE, yes } => {
                 let Some(id) = self.pending_network.take() else { return true };
-                if *yes && id != self.network_id {
-                    if let Err(e) = self.lib().delete(&id) {
-                        fx.push(alert("The network could not be deleted", e));
+                if !*yes || !self.enabled(&AppAction::DeleteNetwork(id.clone())).is_yes() {
+                    return true;
+                }
+                if let Err(e) = self.lib().delete(&id) {
+                    fx.push(alert("The network could not be deleted", e));
+                    return true;
+                }
+                let _ = std::fs::remove_dir_all(self.data_dir().join("screens").join(&id));
+                if id == self.network_id {
+                    // Not switch_network: saving first would write the file back.
+                    let (next, more) = Self::open(self.data_dir(), None);
+                    *self = next;
+                    fx.extend(more);
+                    fx.push(Effect::Toast(format!("Opened {}", self.network_name())));
+                }
+                true
+            }
+            Answer::Confirmed { purpose: CONFIRM_RESET, yes } => {
+                if *yes && self.enabled(&AppAction::ResetSettings).is_yes() {
+                    let dir = self.data_dir();
+                    if let Err(e) = Library::new(&dir).reset() {
+                        fx.push(alert("The settings could not all be reset", e));
                     }
+                    let (next, more) = Self::open(dir, None);
+                    *self = next;
+                    fx.extend(more);
+                    fx.push(Effect::Toast("Settings reset".into()));
                 }
                 true
             }

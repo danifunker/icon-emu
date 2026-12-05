@@ -123,6 +123,29 @@ impl Library {
         std::fs::remove_file(self.file(id)).map_err(|e| e.to_string())
     }
 
+    /// Forget every network and the app's preferences: the network files,
+    /// `gui.json`, the older `settings.json` (else it would come back as the
+    /// first network) and the saved last screens. Printouts stay, and disk
+    /// images and ROMs are never in this folder.
+    pub fn reset(&self) -> Result<(), String> {
+        let mut failed = Vec::new();
+        for d in [self.networks(), self.dir.join("screens")] {
+            if let Err(e) = std::fs::remove_dir_all(&d) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    failed.push(format!("{}: {e}", d.display()));
+                }
+            }
+        }
+        for f in [self.prefs_file(), self.dir.join("settings.json")] {
+            if let Err(e) = std::fs::remove_file(&f) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    failed.push(format!("{}: {e}", f.display()));
+                }
+            }
+        }
+        if failed.is_empty() { Ok(()) } else { Err(failed.join("\n")) }
+    }
+
     /// A file name for a new network called `name`, not yet taken.
     pub fn new_id(&self, name: &str) -> String {
         let base: String = name

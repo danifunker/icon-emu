@@ -136,6 +136,7 @@ pub fn install(mtm: MainThreadMarker, target: &Target) {
         "File",
         &[
             Cmd("New Network…", cmd::NEW_NETWORK, "n"),
+            Cmd("Delete This Network…", cmd::DELETE_NETWORK, ""),
             Sep,
             Cmd("Open Hard Disk Image…", cmd::OPEN_HARD_DISK, "o"),
             Cmd("New 10 MB Hard Disk (blank)…", cmd::NEW_HARD_DISK_10, ""),
@@ -150,6 +151,8 @@ pub fn install(mtm: MainThreadMarker, target: &Target) {
             Sep,
             Cmd("Files on the Disks…", cmd::FILES, "F"),
             Cmd("Printer and Printouts…", cmd::PRINTER, "P"),
+            Sep,
+            Cmd("Reset All Settings…", cmd::RESET_SETTINGS, ""),
             Sep,
             Std("Close Window", sel!(performClose:), "w"),
         ],

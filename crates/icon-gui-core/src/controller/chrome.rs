@@ -276,6 +276,7 @@ pub fn menu_bar() -> Vec<MenuBarMenu> {
             title: "File",
             items: vec![
                 c("New Network…", cmd::NEW_NETWORK, Shortcut::ctrl('N')),
+                c("Delete This Network…", cmd::DELETE_NETWORK, None),
                 Sep,
                 c("Open Hard Disk Image…", cmd::OPEN_HARD_DISK, Shortcut::ctrl('O')),
                 c("New 10 MB Hard Disk (blank)…", cmd::NEW_HARD_DISK_10, None),
@@ -290,6 +291,8 @@ pub fn menu_bar() -> Vec<MenuBarMenu> {
                 Sep,
                 c("Files on the Disks…", cmd::FILES, Shortcut::ctrl_shift('F')),
                 c("Printer and Printouts…", cmd::PRINTER, Shortcut::ctrl_shift('P')),
+                Sep,
+                c("Reset All Settings…", cmd::RESET_SETTINGS, None),
                 Sep,
                 c("Close Window", app_menu::CLOSE_WINDOW, Shortcut::ctrl('W')),
                 c("Quit", app_menu::QUIT, Shortcut::ctrl('Q')),
