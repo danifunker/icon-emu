@@ -34,6 +34,58 @@ pub struct Board {
     pub cycles: u64,
     /// F7EC: the node ID the COM9026 latches while F7F8 holds it in reset.
     pub node_reg: u8,
+    /// The keyboard: bytes on their way to the board (key numbers, F0h
+    /// before a release, FAh acknowledgements) and the one waiting in F7F2.
+    pub kbd_queue: std::collections::VecDeque<u8>,
+    pub kbd_byte: Option<u8>,
+    kbd_next_at: u64,
+    /// The kernel is sending a byte to the keyboard (F7F0 = 07h was written).
+    kbd_sending: bool,
+}
+
+/// Keyboard ports (docs/icon2_hardware.md §11).
+pub const KBD_STATUS: u16 = 0xF7F0;
+pub const KBD_DATA: u16 = 0xF7F2;
+/// The keyboard sends a byte at most every ~2 ms.
+const KBD_GAP: u64 = 15_000;
+/// ICON2 key numbers (docs/icon2_hardware.md §11).
+pub mod keys {
+    pub const SHIFT: u8 = 0x2A;
+    pub const ENTER: u8 = 0x29;
+    pub const BACKSPACE: u8 = 0x0E;
+    pub const TAB: u8 = 0x0F;
+    pub const SPACE: u8 = 0x38;
+    pub const ESC: u8 = 0x44;
+    pub const BREAK: u8 = 0xF0;
+}
+
+/// The key number (and whether Shift is needed) for a typed character.
+pub fn key_for(c: char) -> Option<(u8, bool)> {
+    const ROWS: [(u8, &str, &str); 5] = [
+        (0x02, "1234567890-=", "!@#$%^&*()_+"),
+        (0x10, "qwertyuiop[]", "QWERTYUIOP{}"),
+        (0x1E, "asdfghjkl;'", "ASDFGHJKL:\""),
+        (0x2B, "zxcvbnm,./", "ZXCVBNM<>?"),
+        (0x01, "`", "~"),
+    ];
+    for (first, plain, shifted) in ROWS {
+        if let Some(i) = plain.chars().position(|x| x == c) {
+            return Some((first + i as u8, false));
+        }
+        if let Some(i) = shifted.chars().position(|x| x == c) {
+            return Some((first + i as u8, true));
+        }
+    }
+    match c {
+        '\\' => Some((0x1C, false)),
+        '|' => Some((0x1C, true)),
+        '\r' | '\n' => Some((keys::ENTER, false)),
+        ' ' => Some((keys::SPACE, false)),
+        '\t' => Some((keys::TAB, false)),
+        '\u{8}' => Some((keys::BACKSPACE, false)),
+        '\u{1b}' => Some((keys::ESC, false)),
+        _ => None,
+    }
 }
 
 /// ARCNET ports (docs/icon2_hardware.md §3).
@@ -45,7 +97,7 @@ pub const NET_CONTROL: u16 = 0xF7F8;
 impl Board {
     pub fn new(rom: Vec<u8>) -> Self {
         assert_eq!(rom.len(), ROM_SIZE, "an ICON2 ROM is 32 KB");
-        Self { ram: vec![0; RAM_TOP as usize], rom, arcnet: Com9026::default(), ports: HashMap::new(), port_log: Vec::new(), cycles: 0, node_reg: 0 }
+        Self { ram: vec![0; RAM_TOP as usize], rom, arcnet: Com9026::default(), ports: HashMap::new(), port_log: Vec::new(), cycles: 0, node_reg: 0, kbd_queue: Default::default(), kbd_byte: None, kbd_next_at: 0, kbd_sending: false }
     }
 }
 
@@ -76,6 +128,13 @@ impl CpuBus for Board {
             // Bit 7 always reads 1: the ICON2's video can show 640 x 240 x 4
             // (ui_mgr and the ROM's fn 0Fh refuse that mode without it).
             VIDEO_MODE => return self.ports.get(&VIDEO_MODE).copied().unwrap_or(0x20) | 0x80,
+            // Bit 4: a byte is waiting in F7F2.
+            KBD_STATUS => return if self.kbd_byte.is_some() { 0x10 } else { 0 },
+            KBD_DATA => {
+                let b = self.kbd_byte.take().unwrap_or(0);
+                self.kbd_next_at = self.cycles + KBD_GAP;
+                return b;
+            }
             _ => {}
         }
         let v = self.ports.get(&port).copied().unwrap_or(0xFF);
@@ -86,6 +145,16 @@ impl CpuBus for Board {
     fn io_write8(&mut self, port: u16, val: u8) {
         match port {
             NET_STATUS => return self.arcnet.write_mask(val),
+            KBD_STATUS => self.kbd_sending = val & 7 == 7,
+            // A byte for the keyboard (after F7F0 = 07h): it answers FAh (ACK),
+            // and the two ID bytes after F2h.
+            KBD_DATA if self.kbd_sending => {
+                self.kbd_sending = false;
+                self.kbd_queue.push_front(0xFA);
+                if val == 0xF2 {
+                    self.kbd_queue.extend([0xAB, 0x83]);
+                }
+            }
             NET_COMMAND => return self.arcnet.command(val),
             NET_NODE => {
                 self.node_reg = val;
@@ -135,6 +204,36 @@ pub const SCREEN_W: usize = 640;
 pub const SCREEN_H: usize = 240;
 
 impl Board {
+    /// Press and release a key (key number).
+    pub fn tap(&mut self, key: u8) {
+        self.kbd_queue.extend([key, keys::BREAK, key]);
+    }
+
+    /// Type text as key presses (Shift where needed); unknown characters are skipped.
+    pub fn type_text(&mut self, text: &str) {
+        for c in text.chars() {
+            match key_for(c) {
+                Some((k, true)) => self.kbd_queue.extend([keys::SHIFT, k, keys::BREAK, k, keys::BREAK, keys::SHIFT]),
+                Some((k, false)) => self.tap(k),
+                None => {}
+            }
+        }
+    }
+
+    /// Move the next keyboard byte into F7F2 once the last one was read.
+    fn service_keyboard(&mut self) {
+        if self.kbd_byte.is_none() && self.cycles >= self.kbd_next_at {
+            if let Some(b) = self.kbd_queue.pop_front() {
+                self.kbd_byte = Some(b);
+            }
+        }
+    }
+
+    /// INT1: a keyboard byte is waiting.
+    fn int1(&self) -> bool {
+        self.kbd_byte.is_some()
+    }
+
     fn port16(&self, p: u16) -> u16 {
         u16::from_le_bytes([self.ports.get(&p).copied().unwrap_or(0xFF), self.ports.get(&(p + 1)).copied().unwrap_or(0xFF)])
     }
@@ -219,6 +318,8 @@ impl Icon2 {
         }
         self.board.cycles += c as u64;
         self.board.arcnet.tick(self.board.cycles);
+        self.board.service_keyboard();
+        self.cpu.set_int_line(1, self.board.int1());
         self.cpu.set_int_line(2, self.board.arcnet.irq());
         c
     }
@@ -420,7 +521,17 @@ mod tests {
         lan.power_on_icon2(0, i2);
         let secs: u64 = std::env::var("SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(30);
         let mut hot = std::collections::HashMap::<u32, u64>::new();
-        for _ in 0..secs * 20 {
+        // TYPE="text|text2" with TYPE_AT="s1|s2": type each at that many seconds (\r = Enter).
+        let typing: Vec<(u64, String)> = std::env::var("TYPE").map(|t| {
+            let at: Vec<u64> = std::env::var("TYPE_AT").unwrap_or_default().split('|').filter_map(|x| x.parse().ok()).collect();
+            t.split('|').zip(at).map(|(x, a)| (a * 20, x.replace("\\r", "\r"))).collect()
+        }).unwrap_or_default();
+        for tick in 0..secs * 20 {
+            for (at, text) in &typing {
+                if *at == tick {
+                    lan.icon2[0].as_mut().unwrap().board.type_text(text);
+                }
+            }
             lan.run(7_159_090 / 20);
             let m = lan.icon2[0].as_ref().unwrap();
             *hot.entry(m.cpu.pc()).or_default() += 1;
@@ -454,6 +565,27 @@ mod tests {
             eprintln!("int5C t={:.3} fn {:02X} stack+6.. {:04X} {:04X} {:04X} {:04X}", *c as f64 / 7_159_090.0, r.ax, arg(6), arg(8), arg(0x0A), arg(0x0C));
         }
         if let Ok(f) = std::env::var("DUMP") { std::fs::write(f, &m.board.ram).unwrap(); }
+    }
+
+    #[test]
+    fn typed_text_reaches_f7f2_as_key_numbers_and_commands_are_acknowledged() {
+        let mut b = Board::new(vec![0; ROM_SIZE]);
+        b.type_text("aA");
+        let mut got = Vec::new();
+        for _ in 0..20 {
+            b.service_keyboard();
+            if b.io_read8(KBD_STATUS) & 0x10 != 0 {
+                got.push(b.io_read8(KBD_DATA));
+                b.cycles += KBD_GAP;
+            }
+        }
+        assert_eq!(got, [0x1E, 0xF0, 0x1E, 0x2A, 0x1E, 0xF0, 0x1E, 0xF0, 0x2A]);
+        // The kernel sends ED (set LEDs): F7F2 = 0, F7F0 = 07h, F7F2 = EDh; the keyboard answers FAh.
+        b.io_write8(KBD_DATA, 0);
+        b.io_write8(KBD_STATUS, 0x07);
+        b.io_write8(KBD_DATA, 0xED);
+        b.service_keyboard();
+        assert_eq!(b.io_read8(KBD_DATA), 0xFA);
     }
 
     #[test]
