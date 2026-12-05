@@ -40,7 +40,7 @@ icon-ci script FILE [--keep-going]     # one command per line, '#' comments
 | Command | What it does |
 |---|---|
 | `ping`, `status` | Liveness check; slots, which are powered, packets, emulated seconds |
-| `hd-load IMG`, `hd-new [10mb\|64mb]` | Disk used at the next fileserver power-on (`hd-new 64mb` is a blank drive; use `disks/hd64-factory.bin` + `hd-load` for a prepared one) |
+| `hd-load IMG`, `hd-new [10mb\|64mb\|NNNmb]` | Disk used at the next fileserver power-on (`hd-new 64mb` is a blank drive; use `disks/hd64-factory.bin` + `hd-load` for a prepared one; a larger size such as `256mb` is an empty release 5.00 disk, see docs/REBUILD.md) |
 | `floppy IMG`, `eject` | Insert or eject the fileserver's diskette (takes effect immediately if it is on) |
 | `floppy-new` | Insert a blank 640K diskette, already formatted for QNX |
 | `power SLOT [off] [--no-wait]` | Power a node on and wait for `Login:` (or turn it off) |
@@ -99,11 +99,16 @@ icon-cli disk IMAGE [--part N] rm PATH
 icon-cli disk IMAGE [--part N] check
 icon-cli disk IMAGE [--part N] cp PATH TO_IMAGE DIR [--to-part N] [--replace]
 icon-cli disk IMAGE [--part N] fix-watcom
+icon-cli disk IMAGE new [--mb N]
+icon-cli disk IMAGE [--part N] lexicon OUT [--node N] [--type N] [--replace]
+icon-cli disk IMAGE fix-starts OUT [--to one-based|zero-based] [--replace]
 ```
 
 `fix-watcom` patches Watcom Pascal 3.00's `wedit` and `pascal_m`, which show a blank screen on system 4.10 (see the administrator notes).
 
 `cp` copies between two images (or within one), keeping permissions, owners and dates. `get` gives the saved file the ICON file's date.
+
+`new` creates an empty release 5.00 hard disk (default 256 MB, up to 1024): 8 heads x 32 sectors, one QNX partition. `lexicon` writes a copy of a release 5.00 disk (a PC fileserver's, or one built on `new`) that boots on the emulated LEXICON; give the fileserver `--ram-kb 1024`. `fix-starts` moves a volume's partition starts between release 4.10 (1-based) and release 5.00 (0-based); a 5.00 disk boots as it is. `scripts/make-500-disk.sh` combines them into a clean 5.00.02 system disk (docs/REBUILD.md).
 
 `--part` picks a hard-disk partition (default the first). `cat` prints a text file decoded (accents, line ends). `check` checks the filesystem and exits with 1 if it finds errors. It is handy in CI to prepare a disk before `icon-cli serve --hd`, or to inspect one afterwards.
 

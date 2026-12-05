@@ -487,6 +487,22 @@ jobs:
       - name: Build and check
         run: scripts/dist/web-check.sh
 
+  tests:
+    # The unit tests, including those that boot the Rel 2.11 ROM (the large-disk
+    # loader, a disk made bootable for the LEXICON): the ROM is fetched from its
+    # release, as the web page's job does, and is never in git.
+    name: Unit tests
+    runs-on: *ubuntu
+    steps:
+      - uses: actions/checkout@v5
+      - name: Fetch the Rel 2.11 boot ROM
+        run: |
+          mkdir -p web/rom
+          curl -fsSL -o web/rom/icon1_rom_rel2.11_combined.bin https://github.com/danifunker/icon-emu/releases/download/rom-rel2.11/icon1_rom_rel2.11_combined.bin
+          echo "3750cf6f203fe1a167b853e36d30114701b039eb  web/rom/icon1_rom_rel2.11_combined.bin" | sha1sum -c -
+      - name: Test
+        run: cargo test -p icon-core -p icon-cli -p icon-gui-core --no-default-features
+
   check:
     name: Check the release files
     needs: [version, windows, macos, linux, appimage, riscv64]
