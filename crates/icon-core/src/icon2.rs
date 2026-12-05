@@ -48,7 +48,27 @@ pub struct Board {
     pub rtc: crate::devices::rtc::Msm5832,
     rtc_reg: u8,
     rtc_data: u8,
+    pub variant: Variant,
 }
+
+/// Which expansion card the ICON2 has; the kernel's probe (docs/icon2_hardware.md
+/// §7) tells them apart by F046 and the PC printer port 378h, and the
+/// result (sysblock +9Eh bits 0-2) picks its RTC, serial port, interrupt
+/// routing and, with the I/O card, the SCSI controller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Variant {
+    /// Probe result 1: the I/O card (Z8530 serial, WD33C93 SCSI).
+    Io,
+    /// Probe result 2: the Video card. The default, and the one tested most.
+    #[default]
+    Video,
+    /// Probe result 3: the Disk card (PC FDC, AT disk, serial RTC).
+    Disk,
+}
+
+/// The board-probe register and the PC printer port the probe writes.
+pub const PROBE: u16 = 0xF046;
+pub const PC_LPT: u16 = 0x378;
 
 /// The real-time clock's ports.
 pub const RTC_ADDR: u16 = 0xF032;
@@ -129,7 +149,7 @@ pub const NET_CONTROL: u16 = 0xF7F8;
 impl Board {
     pub fn new(rom: Vec<u8>) -> Self {
         assert_eq!(rom.len(), ROM_SIZE, "an ICON2 ROM is 32 KB");
-        Self { ram: vec![0; RAM_TOP as usize], rom, arcnet: Com9026::default(), ports: HashMap::new(), port_log: Vec::new(), cycles: 0, node_reg: 0, kbd_queue: Default::default(), kbd_byte: None, kbd_next_at: 0, kbd_sending: false, rtc: crate::devices::rtc::Msm5832::new(0), rtc_reg: 0, rtc_data: 0 }
+        Self { ram: vec![0; RAM_TOP as usize], rom, arcnet: Com9026::default(), ports: HashMap::new(), port_log: Vec::new(), cycles: 0, node_reg: 0, kbd_queue: Default::default(), kbd_byte: None, kbd_next_at: 0, kbd_sending: false, rtc: crate::devices::rtc::Msm5832::new(0), rtc_reg: 0, rtc_data: 0, variant: Variant::default() }
     }
 }
 
@@ -160,6 +180,13 @@ impl CpuBus for Board {
             // Bit 7 always reads 1: the ICON2's video can show 640 x 240 x 4
             // (ui_mgr and the ROM's fn 0Fh refuse that mode without it).
             VIDEO_MODE => return self.ports.get(&VIDEO_MODE).copied().unwrap_or(0x20) | 0x80,
+            // The probe: F046 reads FEh/FFh only on the Video-card board, and
+            // only the Disk card has a PC printer port that echoes.
+            PROBE => return if self.variant == Variant::Video { 0xFF } else { 0x00 },
+            PC_LPT => {
+                let v = self.ports.get(&PC_LPT).copied().unwrap_or(0xFF);
+                return if self.variant == Variant::Disk { v } else { !v };
+            }
             RTC_CTRL => {
                 let latch = self.ports.get(&RTC_CTRL).copied().unwrap_or(0);
                 if latch & 0x10 != 0 {
@@ -712,6 +739,24 @@ mod tests {
         b.io_write8(KBD_DATA, 0xED);
         b.service_keyboard();
         assert_eq!(b.io_read8(KBD_DATA), 0xFA);
+    }
+
+    #[test]
+    fn the_board_probe_sees_the_configured_card() {
+        // As the kernel's probe (kern:7988): F046 & FEh == FEh means nothing
+        // there (then the PPI echo test gives 2); otherwise 378h echoing ABh gives 3, else 1.
+        let probe = |v: Variant| {
+            let mut b = Board::new(vec![0; ROM_SIZE]);
+            b.variant = v;
+            if b.io_read8(PROBE) & 0xFE == 0xFE {
+                b.io_write8(0xF036, 0x80);
+                b.io_write8(RTC_CTRL, 0x0C);
+                return if b.io_read8(RTC_CTRL) == 0x0C { 2 } else { 0 };
+            }
+            b.io_write8(PC_LPT, 0xAB);
+            if b.io_read8(PC_LPT) == 0xAB { 3 } else { 1 }
+        };
+        assert_eq!((probe(Variant::Io), probe(Variant::Video), probe(Variant::Disk)), (1, 2, 3));
     }
 
     #[test]
