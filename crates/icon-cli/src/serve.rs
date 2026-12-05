@@ -376,7 +376,9 @@ impl Server {
                 if a["on"].as_bool().unwrap_or(true) {
                     let node = a["node"].as_u64().unwrap_or(24) as u8;
                     use icon_core::icon2::{rom_with_nvram, workstation_nvram, Icon2};
-                    self.rig.lan.power_on_icon2(k, Icon2::new(rom_with_nvram(workstation_nvram(node, 1))));
+                    let mut m = Icon2::new(rom_with_nvram(workstation_nvram(node, 1)));
+                    m.board.set_clock(icon_core::devices::rtc::icon_time(crate::local_now()));
+                    self.rig.lan.power_on_icon2(k, m);
                     Ok(json!(format!("ICON2 {k} on as node {node}, booting from node 1")))
                 } else {
                     if let Some(m) = self.rig.lan.icon2.get_mut(k) {

@@ -41,7 +41,18 @@ pub struct Board {
     kbd_next_at: u64,
     /// The kernel is sending a byte to the keyboard (F7F0 = 07h was written).
     kbd_sending: bool,
+    /// The 4-bit real-time clock (an MSM5832, as on the ICON) on PPI #1:
+    /// F032 = (data << 4) | register, F034 bit 4 = read (the value comes
+    /// back in F034's low nibble), bit 5 = write strobe. `misl.icon2` drives
+    /// it on every board but the Disk-card one (which has the serial RTC).
+    pub rtc: crate::devices::rtc::Msm5832,
+    rtc_reg: u8,
+    rtc_data: u8,
 }
+
+/// The real-time clock's ports.
+pub const RTC_ADDR: u16 = 0xF032;
+pub const RTC_CTRL: u16 = 0xF034;
 
 /// Keyboard ports (docs/icon2_hardware.md §11).
 pub const KBD_STATUS: u16 = 0xF7F0;
@@ -97,7 +108,7 @@ pub const NET_CONTROL: u16 = 0xF7F8;
 impl Board {
     pub fn new(rom: Vec<u8>) -> Self {
         assert_eq!(rom.len(), ROM_SIZE, "an ICON2 ROM is 32 KB");
-        Self { ram: vec![0; RAM_TOP as usize], rom, arcnet: Com9026::default(), ports: HashMap::new(), port_log: Vec::new(), cycles: 0, node_reg: 0, kbd_queue: Default::default(), kbd_byte: None, kbd_next_at: 0, kbd_sending: false }
+        Self { ram: vec![0; RAM_TOP as usize], rom, arcnet: Com9026::default(), ports: HashMap::new(), port_log: Vec::new(), cycles: 0, node_reg: 0, kbd_queue: Default::default(), kbd_byte: None, kbd_next_at: 0, kbd_sending: false, rtc: crate::devices::rtc::Msm5832::new(0), rtc_reg: 0, rtc_data: 0 }
     }
 }
 
@@ -128,6 +139,14 @@ impl CpuBus for Board {
             // Bit 7 always reads 1: the ICON2's video can show 640 x 240 x 4
             // (ui_mgr and the ROM's fn 0Fh refuse that mode without it).
             VIDEO_MODE => return self.ports.get(&VIDEO_MODE).copied().unwrap_or(0x20) | 0x80,
+            RTC_CTRL => {
+                let latch = self.ports.get(&RTC_CTRL).copied().unwrap_or(0);
+                if latch & 0x10 != 0 {
+                    let secs = self.rtc_secs();
+                    return (latch & 0xF0) | (self.rtc.read(self.rtc_reg, secs) & 0x0F);
+                }
+                return latch;
+            }
             // Bit 4: a byte is waiting in F7F2.
             KBD_STATUS => return if self.kbd_byte.is_some() { 0x10 } else { 0 },
             KBD_DATA => {
@@ -146,6 +165,17 @@ impl CpuBus for Board {
         match port {
             NET_STATUS => return self.arcnet.write_mask(val),
             KBD_STATUS => self.kbd_sending = val & 7 == 7,
+            RTC_ADDR => {
+                self.rtc_reg = val & 0x0F;
+                self.rtc_data = val >> 4;
+            }
+            RTC_CTRL => {
+                let before = self.ports.get(&RTC_CTRL).copied().unwrap_or(0);
+                if val & 0x20 != 0 && before & 0x20 == 0 {
+                    let secs = self.rtc_secs();
+                    self.rtc.write(self.rtc_reg, self.rtc_data, secs);
+                }
+            }
             // A byte for the keyboard (after F7F0 = 07h): it answers FAh (ACK),
             // and the two ID bytes after F2h.
             KBD_DATA if self.kbd_sending => {
@@ -204,6 +234,15 @@ pub const SCREEN_W: usize = 640;
 pub const SCREEN_H: usize = 240;
 
 impl Board {
+    /// Set the clock to the host's time (Unix seconds, local wall-clock time).
+    pub fn set_clock(&mut self, host_time: i64) {
+        self.rtc = crate::devices::rtc::Msm5832::new(host_time);
+    }
+
+    fn rtc_secs(&self) -> i64 {
+        (self.cycles / crate::machine::CPU_HZ as u64) as i64
+    }
+
     /// Press and release a key (key number).
     pub fn tap(&mut self, key: u8) {
         self.kbd_queue.extend([key, keys::BREAK, key]);
@@ -586,6 +625,25 @@ mod tests {
         b.io_write8(KBD_DATA, 0xED);
         b.service_keyboard();
         assert_eq!(b.io_read8(KBD_DATA), 0xFA);
+    }
+
+    #[test]
+    fn the_clock_reads_and_sets_through_f032_and_f034() {
+        let mut b = Board::new(vec![0; ROM_SIZE]);
+        b.set_clock(crate::devices::rtc::icon_time(0) + 3 * 3600 + 25 * 60); // 03:25
+        let read = |b: &mut Board, r: u8| {
+            b.io_write8(RTC_CTRL, 0x80 | 0x10);
+            b.io_write8(RTC_ADDR, r);
+            b.io_read8(RTC_CTRL) & 0x0F
+        };
+        assert_eq!((read(&mut b, 2), read(&mut b, 3)), (5, 2), "minutes 25");
+        assert_eq!(read(&mut b, 4), 3, "hour 3");
+        // Write the minutes' units: F032 = (data << 4) | register, then pulse bit 5.
+        b.io_write8(RTC_CTRL, 0x00);
+        b.io_write8(RTC_ADDR, (9 << 4) | 2);
+        b.io_write8(RTC_CTRL, 0x20);
+        b.io_write8(RTC_CTRL, 0x80);
+        assert_eq!(read(&mut b, 2), 9);
     }
 
     #[test]
