@@ -97,22 +97,56 @@ impl CpuBus for Board {
     }
 }
 
+/// The replacement boot ROM (MIT, written for icon-emu; source in
+/// icon2rom/icon2rom.asm). It netboots with the ICON protocol and provides
+/// the ROM data table and the low int 5Ch functions.
+pub const BUNDLED_ROM: &[u8] = include_bytes!("icon2rom/icon2rom.bin");
+/// Where the bundled ROM keeps its 16-word NVRAM image.
+pub const ROM_NVRAM_AT: usize = 0x7F60;
+
+/// An ICON2 workstation's NVRAM: w10 = own node (high) / boot server (low),
+/// w12 = boot type (16 = `icon2_ws_boot`), w0 bits 12-15 = 2 as
+/// `machine_test` expects on an ICON2. The rest as the ICON workstation's.
+pub fn workstation_nvram(node: u8, server: u8) -> [u16; 16] {
+    let mut nv = crate::devices::nvram::presets::workstation();
+    nv[0] = (nv[0] & 0x0FFF) | 0x2000;
+    nv[10] = (node as u16) << 8 | server as u16;
+    nv[12] = 16;
+    nv
+}
+
+/// The bundled ROM with `nvram` in place.
+pub fn rom_with_nvram(nvram: [u16; 16]) -> Vec<u8> {
+    let mut rom = BUNDLED_ROM.to_vec();
+    for (i, w) in nvram.iter().enumerate() {
+        rom[ROM_NVRAM_AT + 2 * i..ROM_NVRAM_AT + 2 * i + 2].copy_from_slice(&w.to_le_bytes());
+    }
+    rom
+}
+
 /// An ICON2: the CPU and its board.
 pub struct Icon2 {
     pub cpu: I80186,
     pub board: Board,
+    /// Registers at the first jump from the ROM into RAM: the hand-off to
+    /// the loaded kernel.
+    pub boot_entry: Option<crate::cpu::Regs>,
 }
 
 impl Icon2 {
     pub fn new(rom: Vec<u8>) -> Self {
         let mut cpu = I80186::default();
         cpu.reset();
-        Self { cpu, board: Board::new(rom) }
+        Self { cpu, board: Board::new(rom), boot_entry: None }
     }
 
     /// One instruction; returns its clocks.
     pub fn step(&mut self) -> u32 {
+        let from_rom = self.cpu.pc() >= ROM_BASE;
         let c = self.cpu.step(&mut self.board);
+        if from_rom && self.boot_entry.is_none() && self.cpu.pc() < RAM_TOP {
+            self.boot_entry = Some(self.cpu.regs());
+        }
         self.board.cycles += c as u64;
         self.board.arcnet.tick(self.board.cycles);
         self.cpu.set_int_line(2, self.board.arcnet.irq());
@@ -206,6 +240,95 @@ mod tests {
         }
         let ws_node = lan.nodes[0].as_ref().unwrap().board.arcnet.node_id;
         assert_eq!(got(&lan), (ws_node, 1), "a packet from the workstation (node {ws_node}) to node 1");
+    }
+
+    /// A boot reply as bootsnd sends it (short packet, broadcast).
+    fn reply(server: u8, ty: u8, block: u16, last: bool, load: (u16, u16), data: &[u8], entry: [u16; 4]) -> [u8; 512] {
+        let mut d = vec![0xDC, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, b'b', b'b', ty];
+        for w in [block, last as u16, load.0, load.1, data.len() as u16, entry[0], entry[1], entry[2], entry[3], 0] {
+            d.extend_from_slice(&w.to_le_bytes());
+        }
+        d.extend_from_slice(data);
+        let mut p = [0u8; 512];
+        p[0] = server;
+        p[1] = 0;
+        let count = 256 - d.len();
+        p[2] = count as u8;
+        p[count..256].copy_from_slice(&d);
+        p
+    }
+
+    #[test]
+    fn the_bundled_rom_netboots_and_hands_over_as_the_kernel_expects() {
+        // A "kernel" in two blocks at 0060:0000: it stores AX, BX and ES at 0000:0700 and stops.
+        let code: Vec<u8> = vec![
+            0x31, 0xC9, 0x8E, 0xD9, // xor cx,cx ; mov ds,cx
+            0xA3, 0x00, 0x07, // mov [0700],ax
+            0x89, 0x1E, 0x02, 0x07, // mov [0702],bx
+            0x8C, 0x06, 0x04, 0x07, // mov [0704],es
+            0xEB, 0xFE,
+        ];
+        let (first, second) = code.split_at(8);
+        let entry = [0x0000, 0x0060, 0x0456, 0x0123]; // IP, CS, BX, ES
+        let mut m = Icon2::new(rom_with_nvram(workstation_nvram(0x18, 1)));
+        let replies = [
+            reply(1, 16, 1, false, (0x0060, 8), second, [0; 4]),
+            reply(1, 16, 0, false, (0x0060, 0), first, [0; 4]),
+            reply(1, 16, 2, true, (0x0060, 0x200), &[0xAA; 30], entry),
+        ];
+        let (mut sent, mut asked) = (0, None);
+        for _ in 0..4000 {
+            m.run(5_000);
+            if let Some((did, p)) = m.board.arcnet.pending_tx() {
+                asked = Some((did, p[0], p[0xF6..0x100].to_vec()));
+                m.board.arcnet.complete_tx(true);
+            }
+            if asked.is_some() && sent < replies.len() && m.board.arcnet.rx_ready(true) {
+                m.board.arcnet.deliver(&replies[sent]);
+                sent += 1;
+            }
+            if m.board.ram[0x704] == 0x23 {
+                break;
+            }
+        }
+        let (did, sid, req) = asked.expect("a boot request");
+        assert_eq!((did, sid), (1, 0x18), "to the server, from our node");
+        assert_eq!(req, [0xFF, 0xFF, 0x00, 0x03, 0x05, 0x00, b's', b'e', b'g', 16]);
+        let w = |a: usize| u16::from_le_bytes([m.board.ram[a], m.board.ram[a + 1]]);
+        assert_eq!((w(0x700), w(0x702), w(0x704)), (0x1801, 0x0456, 0x0123), "AX = node:server, ES:BX from the reply");
+        assert_eq!(m.board.ram[0x600 + 0x200..0x600 + 0x200 + 30], [0xAA; 30], "every block loaded where its reply says");
+    }
+
+    /// The bundled ROM netboots the real `icon2_ws_boot` from a release 5.00
+    /// fileserver. Needs a 5.00 LEXICON disk (`icon-cli disk … lexicon`,
+    /// scripts/make-500-disk.sh), which is not in the repository:
+    /// `ICON_500_DISK=lexicon-500.img cargo test -p icon-core -- --ignored icon2_netboots`.
+    #[test]
+    #[ignore]
+    fn icon2_netboots_its_kernel_from_a_release_5_fileserver() {
+        let (Ok(disk), Ok(rom)) = (std::env::var("ICON_500_DISK"), std::fs::read("../../web/rom/icon1_rom_rel2.11_combined.bin")) else { return };
+        use crate::devices::{nvram::presets, wd1002::Disk};
+        use crate::machine::{Config, Machine, STRAPS_NORMAL};
+        let mut nv = presets::fileserver();
+        presets::set_ram_kb(&mut nv, 1024);
+        let mut fs = Machine::new(Config { rom, patch_800k_floppy: false, ram_kb: 1024, nvram: nv, straps: STRAPS_NORMAL, host_time: 0, disk_controller: true });
+        fs.board.attach_hard_disk(Some(Disk::hard_auto(std::fs::read(disk).unwrap())));
+        let mut lan = crate::lan::Lan::new(1);
+        lan.power_on(0, fs);
+        lan.run(40 * 7_159_090);
+        lan.power_on_icon2(0, Icon2::new(rom_with_nvram(workstation_nvram(0x18, 1))));
+        for _ in 0..120 {
+            lan.run(7_159_090);
+            if lan.icon2[0].as_ref().unwrap().boot_entry.is_some() {
+                break;
+            }
+        }
+        let m = lan.icon2[0].as_ref().unwrap();
+        let r = m.boot_entry.expect("the ROM handed over to a loaded kernel");
+        // icon2_ws_boot's header: entry 0070:0000, ES:BX 28D2:0000; AX = node:server.
+        assert_eq!((r.cs, r.ip, r.es, r.bx, r.ax), (0x0070, 0x0000, 0x28D2, 0x0000, 0x1801));
+        // The kernel's entry jumps to its start-up code at 0060:0200.
+        assert_eq!(&m.board.ram[0x700..0x703], &[0xEA, 0x00, 0x02]);
     }
 
     #[test]
