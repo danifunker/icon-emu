@@ -268,7 +268,7 @@ pub fn format_volume(image: &mut [u8], offset: usize, blocks: u32) -> Result<(),
         return Err("the volume does not fit in the image".into());
     }
     let vol = &mut image[offset..offset + blocks as usize * 512];
-    vol[..(root + 1) * 512].fill(0);
+    vol[..root * 512].fill(0);
     let put32 = |b: &mut [u8], at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
     // An entry's first block (+1), last extent's block (+5) and blocks - 1 (+9).
     let point = |b: &mut [u8], entry: usize, first: u32, len: u32| {
