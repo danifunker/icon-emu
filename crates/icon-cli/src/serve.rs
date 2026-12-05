@@ -371,6 +371,37 @@ impl Server {
                 std::fs::write(&path, wav).map_err(|x| x.to_string())?;
                 Ok(json!({"path": path, "samples": pcm.len(), "peak": peak}))
             }
+            "icon2" => {
+                let k = a["k"].as_u64().unwrap_or(0) as usize;
+                if a["on"].as_bool().unwrap_or(true) {
+                    let node = a["node"].as_u64().unwrap_or(24) as u8;
+                    use icon_core::icon2::{rom_with_nvram, workstation_nvram, Icon2};
+                    self.rig.lan.power_on_icon2(k, Icon2::new(rom_with_nvram(workstation_nvram(node, 1))));
+                    Ok(json!(format!("ICON2 {k} on as node {node}, booting from node 1")))
+                } else {
+                    if let Some(m) = self.rig.lan.icon2.get_mut(k) {
+                        *m = None;
+                    }
+                    Ok(json!(format!("ICON2 {k} off")))
+                }
+            }
+            "icon2-type" => {
+                let k = a["k"].as_u64().unwrap_or(0) as usize;
+                let m = self.rig.lan.icon2.get_mut(k).and_then(|m| m.as_mut()).ok_or(format!("ICON2 {k} is off"))?;
+                m.board.type_text(&s("text")?);
+                Ok(json!("ok"))
+            }
+            "icon2-screenshot" => {
+                let k = a["k"].as_u64().unwrap_or(0) as usize;
+                let path = s("path")?;
+                let m = self.rig.lan.icon2.get(k).and_then(|m| m.as_ref()).ok_or(format!("ICON2 {k} is off"))?;
+                let mut ppm = b"P6\n640 240\n255\n".to_vec();
+                for px in m.board.render_rgba().chunks(4) {
+                    ppm.extend_from_slice(&px[..3]);
+                }
+                std::fs::write(&path, ppm).map_err(|x| x.to_string())?;
+                Ok(json!({"path": path, "format": "ppm"}))
+            }
             "screenshot" => {
                 let path = s("path")?;
                 let rgba = self.rig.machine(slot()).map_err(e)?.board.render_rgba();

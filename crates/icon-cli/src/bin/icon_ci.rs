@@ -20,6 +20,12 @@
 //!   speech-wav SLOT FILE.wav   (the speech chip's recent output, 8 kHz)
 //!   hd-save FILE | floppy-save FILE
 //!
+//! ICON2 workstations (their own slots, 0.., on the same network; the bundled
+//! MIT ROM; the fileserver needs release 5.00, see docs/PLAN-icon2.md):
+//!   icon2 K on [NODE] | icon2 K off   power ICON2 K (default node 24)
+//!   icon2-type K 'TEXT'            type (\r = Enter)
+//!   icon2-screenshot K FILE.ppm    its screen (640x240)
+//!
 //! NVRAM (16 words per machine; FILE is a 32-byte image, low byte first, as
 //! `icon-cli nvram` and the web page read and write). A slot given its own
 //! NVRAM keeps it, and what the ICON writes to it, across power cycles;
@@ -142,6 +148,9 @@ fn exec(sock: &mut UnixStream, reader: &mut BufReader<UnixStream>, words: &[Stri
         "idle" => ("idle".into(), json!({"seconds": w(1).parse::<f64>().unwrap_or(1.0)})),
         "screen" | "transcript" => (w(0), json!({"slot": num(1, 0)})),
         "screenshot" => ("screenshot".into(), json!({"slot": num(1, 0), "path": w(2)})),
+        "icon2" => ("icon2".into(), json!({"k": num(1, 0), "on": w(2) != "off", "node": num(3, 24)})),
+        "icon2-type" => ("icon2-type".into(), json!({"k": num(1, 0), "text": unescape(&w(2))})),
+        "icon2-screenshot" => ("icon2-screenshot".into(), json!({"k": num(1, 0), "path": w(2)})),
         "hd-save" | "floppy-save" => (w(0), json!({"path": w(1)})),
         "ls" | "get" | "put" | "mkdir" | "rm" | "cp" => {
             let flags: Vec<&String> = words.iter().filter(|x| x.starts_with("--")).collect();
