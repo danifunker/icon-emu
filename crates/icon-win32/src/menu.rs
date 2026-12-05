@@ -53,6 +53,7 @@ fn menus() -> Vec<(&'static str, Vec<Item>)> {
                 Cmd("&Open Hard Disk Image…", cmd::OPEN_HARD_DISK, ctrl(b'O')),
                 Cmd("New 10 MB Hard Disk (blank)…", cmd::NEW_HARD_DISK_10, None),
                 Cmd("New 64 MB Hard Disk (factory-formatted)…", cmd::NEW_HARD_DISK_64, None),
+                Cmd("New 256 MB Hard Disk (release 5.00, empty)…", cmd::NEW_HARD_DISK_LARGE, None),
                 Cmd("Save a Copy of the Hard Disk…", cmd::SAVE_HARD_DISK_AS, None),
                 Cmd("Detach Hard Disk", cmd::DETACH_HARD_DISK, None),
                 Sep,

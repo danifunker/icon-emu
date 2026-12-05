@@ -66,6 +66,7 @@ pub mod cmd {
     pub const OPEN_HARD_DISK: &str = "cmd.hd-open";
     pub const NEW_HARD_DISK_10: &str = "cmd.hd-new-10";
     pub const NEW_HARD_DISK_64: &str = "cmd.hd-new-64";
+    pub const NEW_HARD_DISK_LARGE: &str = "cmd.hd-new-large";
     pub const SAVE_HARD_DISK_AS: &str = "cmd.hd-save-as";
     pub const DETACH_HARD_DISK: &str = "cmd.hd-detach";
     pub const INSERT_FLOPPY: &str = "cmd.fd-insert";

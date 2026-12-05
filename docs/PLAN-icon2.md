@@ -46,7 +46,7 @@ Background:
   Remove the "Fix this hard disk?" offer from Open Hard Disk (a 5.00 disk must stay 0-based), and reword `fix-starts`: 0-based is release 5.00, 1-based is release 4.10; convert only to move a volume between releases. Update `files.rs` docs, docs/atp_fileserver.md §1, and the commit history note. Tell Rusty Backup (its `docs/PLAN-qnx.md` "ICON disks with 0-based starts" and the Fix ICON Disk text): separate repo, separate change.
   *Done when:* opening a 0-based disk attaches it with no question, and the docs say which release uses which convention.
 
-- [ ] **A5. A new blank large disk.**
+- [x] **A5. A new blank large disk.** Done 2026-12-05: `lexicon::blank_disk` / `format_volume` (the 640K case matches `dinit` byte for byte); `icon-cli disk IMG new [--mb N]`, `icon-ci hd-new 256mb`, File > New 256 MB Hard Disk. Real QNX `chkfsys` on it is checked in A6, when it boots.
   `hd-new` / File > New Hard Disk gains a large size (for example 8 × 32 × 2048 = 256 MB, and a "size in MB" choice in the CLI): drive record with the 5.00 layout, a bad-block table, one bootable type-07 partition at a cylinder boundary with a 0-based start, the volume formatted with `qnx2fs` (`dinit` equivalent: bitmap, root directory, sized to the partition).
   *Done when:* the new disk opens in the Files window, and real QNX 5.00 `query` and `chkfsys` on it (from A0's fileserver, mounted as a second drive, or after A6) report it clean.
 

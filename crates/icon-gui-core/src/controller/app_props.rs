@@ -217,6 +217,7 @@ impl AppController {
                                 ("Open…".into(), cmd::OPEN_HARD_DISK.into()),
                                 ("New 10 MB…".into(), cmd::NEW_HARD_DISK_10.into()),
                                 ("New 64 MB…".into(), cmd::NEW_HARD_DISK_64.into()),
+                                (format!("New {} MB…", icon_core::lexicon::NEW_MB), cmd::NEW_HARD_DISK_LARGE.into()),
                                 ("Save a Copy…".into(), cmd::SAVE_HARD_DISK_AS.into()),
                                 ("Detach".into(), cmd::DETACH_HARD_DISK.into()),
                             ],

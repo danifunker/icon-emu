@@ -182,9 +182,16 @@ impl Server {
                 Ok(json!("hard disk will be attached at the next fileserver power-on"))
             }
             "hd-new" => {
-                let (c, h, sec) = match a["size"].as_str().unwrap_or("10mb") {
+                let size = a["size"].as_str().unwrap_or("10mb").to_ascii_lowercase();
+                let (c, h, sec) = match size.as_str() {
                     "64mb" => HD_64MB,
-                    _ => HD_10MB,
+                    "10mb" => HD_10MB,
+                    other => {
+                        // Larger: a release 5.00 disk, partitioned and formatted, with nothing on it.
+                        let mb: u32 = other.trim_end_matches("mb").parse().map_err(|_| format!("hd-new takes 10mb, 64mb or a size such as 256mb, not {other}"))?;
+                        self.hd = Some(icon_core::lexicon::blank_disk(mb)?);
+                        return Ok(json!(format!("empty {mb} MB release 5.00 disk (8 heads x 32 sectors) will be attached at the next fileserver power-on")));
+                    }
                 };
                 self.hd = Some(Disk::blank_hard(c, h, sec).data);
                 Ok(json!(format!("blank {c}x{h}x{sec} disk will be attached at the next fileserver power-on")))

@@ -281,6 +281,7 @@ pub fn menu_bar() -> Vec<MenuBarMenu> {
                 c("Open Hard Disk Image…", cmd::OPEN_HARD_DISK, Shortcut::ctrl('O')),
                 c("New 10 MB Hard Disk (blank)…", cmd::NEW_HARD_DISK_10, None),
                 c("New 64 MB Hard Disk (factory-formatted)…", cmd::NEW_HARD_DISK_64, None),
+                c("New 256 MB Hard Disk (release 5.00, empty)…", cmd::NEW_HARD_DISK_LARGE, None),
                 c("Save a Copy of the Hard Disk…", cmd::SAVE_HARD_DISK_AS, None),
                 c("Detach Hard Disk", cmd::DETACH_HARD_DISK, None),
                 Sep,

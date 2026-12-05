@@ -4,7 +4,7 @@
 //!
 //! Commands (slot 0 = fileserver, 1.. = workstations):
 //!   status                         machines, emulated time, packets
-//!   hd-load IMG | hd-new [10mb|64mb]   disk for the next fileserver power-on
+//!   hd-load IMG | hd-new [10mb|64mb|NNNmb]   disk for the next fileserver power-on (NNNmb: an empty release 5.00 disk, 4-1024 MB)
 //!   floppy IMG | eject             change the fileserver's diskette
 //!   floppy-new                     insert a blank pre-formatted 640K diskette
 //!   power SLOT [on|off] [--no-wait]    power a machine (waits for Login:)
