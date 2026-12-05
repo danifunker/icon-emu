@@ -36,7 +36,11 @@ printerlist print_errors dos_license.cfg user_fs_sys.init"
 
 disk() { "$ICON_CLI" disk "$@"; }
 
-disk "$TMP" new --mb "$MB" --replace >/dev/null
+if [ -n "${BLANK:-}" ]; then
+    cp "$BLANK" "$TMP"          # an empty disk made elsewhere (BLANK=...), e.g. by rb-cli new hd icon
+else
+    disk "$TMP" new --mb "$MB" --replace >/dev/null
+fi
 for d in $SYSTEM $APPS; do
     if disk "$SRC" ls "/$d" >/dev/null 2>&1; then
         disk "$SRC" cp "/$d" "$TMP" / >/dev/null
