@@ -7,6 +7,8 @@ use icon_core::devices::wd1002::Disk;
 use icon_core::files::{self, qnx2fs};
 
 const USAGE: &str = "icon-cli disk IMAGE [--part N] COMMAND
+  new [--mb N]                       create IMAGE: an empty release 5.00 hard disk of N MB
+                                     (default 256; 8 heads x 32 sectors, one QNX partition)
   ls [PATH]                          list a folder (default /)
   cat PATH                           print a text file (accents and line ends decoded)
   get PATH HOSTFILE [--text]         copy a file to this computer
@@ -105,11 +107,13 @@ fn run(argv: Vec<String>) -> Result<(), String> {
     let mut to_part = 0usize;
     let mut to_base = None;
     let mut node = 1u8;
+    let mut mb = icon_core::lexicon::NEW_MB;
     let mut boot_type = 0u32;
     let mut it = argv.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--part" => part = it.next().and_then(|n| n.parse().ok()).ok_or("--part needs a number")?,
+            "--mb" => mb = it.next().and_then(|n| n.parse().ok()).ok_or("--mb needs a size in MB")?,
             "--node" => node = it.next().and_then(|n| n.parse().ok()).filter(|&n| n > 0).ok_or("--node needs a node number, 1-255")?,
             "--type" => boot_type = it.next().and_then(|n| n.parse().ok()).ok_or("--type needs a boot_config machine type")?,
             "--to" => {
@@ -131,6 +135,15 @@ fn run(argv: Vec<String>) -> Result<(), String> {
     let arg = |i: usize| pos.get(i).cloned().ok_or_else(|| format!("missing argument\n\n{USAGE}"));
     let path = arg(0)?;
     let cmd = arg(1)?;
+    if cmd == "new" {
+        if std::path::Path::new(&path).exists() && !replace {
+            return Err(format!("{path} already exists; pass --replace to overwrite it"));
+        }
+        let img = icon_core::lexicon::blank_disk(mb)?;
+        std::fs::write(&path, &img).map_err(|e| format!("{path}: {e}"))?;
+        println!("{path}: empty {mb} MB release 5.00 hard disk, 8 heads x 32 sectors, partition 1 from sector {}", icon_core::lexicon::NEW_PARTITION);
+        return Ok(());
+    }
     let raw = std::fs::read(&path).map_err(|e| format!("{path}: {e}"))?;
     // Hard disks read with padding heads are laid out as the emulator sees them.
     let mut img = Disk::hard_auto(raw.clone()).data;

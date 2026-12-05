@@ -141,6 +141,7 @@ pub fn install(mtm: MainThreadMarker, target: &Target) {
             Cmd("Open Hard Disk Image…", cmd::OPEN_HARD_DISK, "o"),
             Cmd("New 10 MB Hard Disk (blank)…", cmd::NEW_HARD_DISK_10, ""),
             Cmd("New 64 MB Hard Disk (factory-formatted)…", cmd::NEW_HARD_DISK_64, ""),
+            Cmd("New 256 MB Hard Disk (release 5.00, empty)…", cmd::NEW_HARD_DISK_LARGE, ""),
             Cmd("Save a Copy of the Hard Disk…", cmd::SAVE_HARD_DISK_AS, ""),
             Cmd("Detach Hard Disk", cmd::DETACH_HARD_DISK, ""),
             Sep,

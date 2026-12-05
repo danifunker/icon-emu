@@ -222,6 +222,9 @@ pub fn make_bootable(image: &mut [u8], opts: Options) -> Result<Report, String> 
     image[0x1E..0x20].copy_from_slice(&0u16.to_le_bytes());
     image[0x02..0x04].copy_from_slice(&(LOADER_SECTOR as u16 + 1).to_le_bytes());
     image[0x04..0x06].copy_from_slice(&1u16.to_le_bytes());
+    // The PC netcard ROM reads the loader's place from +24/+28; keep them in step.
+    image[0x24..0x28].copy_from_slice(&(LOADER_SECTOR as u32 + 1).to_le_bytes());
+    image[0x28..0x2C].copy_from_slice(&1u32.to_le_bytes());
 
     let params = LoaderParams {
         image_sector: IMAGE_SECTOR as u16,
@@ -246,6 +249,110 @@ pub fn make_bootable(image: &mut [u8], opts: Options) -> Result<Report, String> 
         cylinders: image.len().div_ceil(spc as usize * 512),
         partition,
     })
+}
+
+/// Format a QNX 2 volume of `blocks` blocks at `offset`, as `dinit` does:
+/// block 1 holds the root directory's entry, the `bitmap` file (one bit per
+/// block) starts at block 2, and the one-block root directory follows it.
+/// Built by scaling the 640K diskette `dinit` leaves (devices/fd640_blank.bin).
+pub fn format_volume(image: &mut [u8], offset: usize, blocks: u32) -> Result<(), String> {
+    let template = crate::devices::wd1002::Disk::formatted_floppy_640k();
+    let bm_bytes = blocks.div_ceil(8) as usize;
+    let bm_blocks = (bm_bytes + 16).div_ceil(512);
+    let root = 2 + bm_blocks;
+    if blocks < root as u32 + 1 || root >= 65536 {
+        return Err(format!("a QNX volume of {blocks} blocks is too small or too large"));
+    }
+    if offset + blocks as usize * 512 > image.len() {
+        return Err("the volume does not fit in the image".into());
+    }
+    let vol = &mut image[offset..offset + blocks as usize * 512];
+    vol[..(root + 1) * 512].fill(0);
+    let put32 = |b: &mut [u8], at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    // An entry's first block (+1), last extent's block (+5) and blocks - 1 (+9).
+    let point = |b: &mut [u8], entry: usize, first: u32, len: u32| {
+        put32(b, entry + 1, first);
+        put32(b, entry + 5, first);
+        put32(b, entry + 9, len - 1);
+    };
+    // Block 1: the volume's own entries, the root's at +44h.
+    vol[..512].copy_from_slice(&template[..512]);
+    point(&mut vol[..512], 0x44, root as u32, 1);
+    // The bitmap: one extent of bm_blocks blocks; blocks 1..=root are in use.
+    let bm = &mut vol[512..(1 + bm_blocks) * 512];
+    put32(bm, 8, bm_bytes as u32);
+    put32(bm, 12, bm_blocks as u32 - 1);
+    bm[16 + bm_bytes..].fill(0xFF);
+    for b in 0..root {
+        bm[16 + b / 8] |= 1 << (b % 8);
+    }
+    // The root directory, holding the bitmap's entry.
+    let r = &mut vol[(root - 1) * 512..root * 512];
+    r.copy_from_slice(&template[2 * 512..3 * 512]);
+    point(r, 20, 2, bm_blocks as u32);
+    Ok(())
+}
+
+/// Sectors per track and heads of a new large disk: the 8-head limit of the
+/// LEXICON's 5.00 driver, with 32 sectors (as the PC fileservers' SCSI drives).
+pub const NEW_HEADS: u8 = 8;
+pub const NEW_SPT: u16 = 32;
+/// First sector of the partition on a new disk: room for the loader and a
+/// 5.00 kernel + auxi image (about 300 sectors) before it, cylinder-aligned.
+pub const NEW_PARTITION: u32 = 2048;
+/// The size the app's New Hard Disk offers, in MB.
+pub const NEW_MB: u32 = 256;
+/// The largest new disk, in MB (QNX 2 has not been tried beyond).
+pub const MAX_NEW_MB: u32 = 1024;
+
+/// A blank hard disk of `megabytes` for a release 5.00 LEXICON: a drive
+/// record for 8 heads x 32 sectors (first sector 0), an empty bad-block
+/// table, and one bootable QNX partition (type 07) from sector 2048 to the
+/// end, its start 0-based as 5.00 writes it, formatted and empty. Copy a
+/// system onto it, then `make_bootable` it.
+pub fn blank_disk(megabytes: u32) -> Result<Vec<u8>, String> {
+    if !(4..=MAX_NEW_MB).contains(&megabytes) {
+        return Err(format!("a new disk is 4 to {MAX_NEW_MB} MB"));
+    }
+    let spc = NEW_HEADS as u32 * NEW_SPT as u32;
+    let cylinders = megabytes * 2048 / spc;
+    let total = cylinders * spc;
+    let mut img = vec![0u8; total as usize * 512];
+    let s0 = &mut img[..512];
+    s0[0x06..0x08].copy_from_slice(&NEW_SPT.to_le_bytes());
+    s0[0x10] = 2;
+    s0[0x11] = 1;
+    s0[0x12] = 1;
+    s0[0x13] = NEW_HEADS;
+    s0[0x14..0x18].copy_from_slice(&total.to_le_bytes());
+    s0[0x18..0x1C].copy_from_slice(&spc.to_le_bytes());
+    s0[0x1C..0x1E].copy_from_slice(&NEW_SPT.to_le_bytes());
+    s0[0x2F] = 3;
+    // Bad-block record: 64 spares, a 5-block table at block 2, every entry unused.
+    s0[0x30] = 2;
+    s0[0x33] = 64;
+    s0[0x34] = 1;
+    s0[0x35..0x37].copy_from_slice(&2u16.to_le_bytes());
+    s0[0x39..0x3B].copy_from_slice(&5u16.to_le_bytes());
+    s0[0x3F] = 3;
+    // The partition, with standard CHS bytes for its geometry.
+    let chs = |lba: u32| -> [u8; 3] {
+        let c = (lba / spc).min(1023);
+        let h = lba % spc / NEW_SPT as u32;
+        let sct = lba % NEW_SPT as u32 + 1;
+        [h as u8, ((c >> 2) & 0xC0) as u8 | sct as u8, c as u8]
+    };
+    let e = 0x1BE;
+    s0[e] = 0x80;
+    s0[e + 1..e + 4].copy_from_slice(&chs(NEW_PARTITION));
+    s0[e + 4] = 0x07;
+    s0[e + 5..e + 8].copy_from_slice(&chs(total - 1));
+    s0[e + 8..e + 12].copy_from_slice(&NEW_PARTITION.to_le_bytes());
+    s0[e + 12..e + 16].copy_from_slice(&(total - NEW_PARTITION).to_le_bytes());
+    s0[0x1FE] = 0x55;
+    s0[0x1FF] = 0xAA;
+    format_volume(&mut img, NEW_PARTITION as usize * 512, total - NEW_PARTITION)?;
+    Ok(img)
 }
 
 /// A release 5.00 disk as a PC fileserver's fdisk leaves it: 16 heads x
@@ -356,6 +463,30 @@ mod tests {
         ];
         img[300 * 512..300 * 512 + kernel.len()].copy_from_slice(kernel);
         img
+    }
+
+    #[test]
+    fn a_formatted_volume_matches_dinit_and_scales() {
+        // At 1,280 blocks the result is the 640K diskette dinit leaves.
+        let fd = crate::devices::wd1002::Disk::formatted_floppy_640k();
+        let mut v = vec![0u8; fd.len()];
+        format_volume(&mut v, 0, 1280).unwrap();
+        let differ: Vec<usize> = (0..3 * 512).filter(|&i| v[i] != fd[i]).collect();
+        assert!(differ.is_empty(), "differs at {differ:x?}");
+
+        // A 256 MB disk: 524,288 sectors, the volume from 2048, 160 bitmap blocks.
+        let mut img = blank_disk(256).unwrap();
+        assert_eq!(img.len(), 256 << 20);
+        assert_eq!(crate::files::volumes(&img)[0].offset, 2048 * 512);
+        assert_eq!(crate::files::start_base(&img), Some(crate::files::StartBase::Zero));
+        assert!(!needs_conversion(&img));
+        let mut vol = crate::files::open(&mut img, 2048 * 512).unwrap();
+        assert_eq!(vol.total_blocks(), 524_288 - 2048);
+        assert_eq!(vol.free_blocks(), 524_288 - 2048 - 130, "block 1, a 128-block bitmap and the root directory are used");
+        assert!(vol.list("/").unwrap().iter().any(|e| e.name == "bitmap"));
+        vol.mkdir("/boot", &qnx2fs::NewEntry::default()).unwrap();
+        vol.put("/boot/x", &vec![7u8; 100_000], &qnx2fs::NewEntry::default()).unwrap();
+        assert!(vol.check().unwrap().is_clean(), "{:?}", vol.check().unwrap());
     }
 
     #[test]

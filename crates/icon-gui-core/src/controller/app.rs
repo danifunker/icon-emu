@@ -47,7 +47,8 @@ pub enum AppAction {
     RemoveWorkstation,
     OpenHardDisk,
     /// Create a hard disk image file: blank 10 MB, or factory-formatted 64 MB.
-    NewHardDisk { mb64: bool },
+    /// A new disk of 10, 64 or `lexicon::NEW_MB` MB.
+    NewHardDisk { mb: u32 },
     SaveHardDiskCopy,
     DetachHardDisk,
     InsertFloppy,
@@ -209,6 +210,7 @@ pub struct Lights {
 const PICK_HD_OPEN: &str = "hd-open";
 const PICK_HD_NEW_10: &str = "hd-new-10";
 const PICK_HD_NEW_64: &str = "hd-new-64";
+const PICK_HD_NEW_LARGE: &str = "hd-new-large";
 const PICK_HD_COPY: &str = "hd-copy";
 const PICK_HD_LEXICON: &str = "hd-lexicon";
 const CONFIRM_HD_LEXICON: &str = "hd-lexicon-copy";
@@ -822,8 +824,9 @@ impl AppController {
                 }
             }
             cmd::OPEN_HARD_DISK => AppAction::OpenHardDisk,
-            cmd::NEW_HARD_DISK_10 => AppAction::NewHardDisk { mb64: false },
-            cmd::NEW_HARD_DISK_64 => AppAction::NewHardDisk { mb64: true },
+            cmd::NEW_HARD_DISK_10 => AppAction::NewHardDisk { mb: 10 },
+            cmd::NEW_HARD_DISK_64 => AppAction::NewHardDisk { mb: 64 },
+            cmd::NEW_HARD_DISK_LARGE => AppAction::NewHardDisk { mb: icon_core::lexicon::NEW_MB },
             cmd::SAVE_HARD_DISK_AS => AppAction::SaveHardDiskCopy,
             cmd::DETACH_HARD_DISK => AppAction::DetachHardDisk,
             cmd::INSERT_FLOPPY => AppAction::InsertFloppy,
@@ -1314,6 +1317,10 @@ impl AppController {
                             Err(e) => fx.push(alert("A LEXICON copy of this disk could not be made", e)),
                         }
                     }
+                    PICK_HD_NEW_LARGE => match icon_core::lexicon::blank_disk(icon_core::lexicon::NEW_MB).and_then(|data| Self::create_image(&path, data)) {
+                        Ok(d) => self.set_hard_disk(d, fx),
+                        Err(e) => fx.push(alert("The hard disk image could not be created", e)),
+                    },
                     PICK_HD_NEW_10 | PICK_HD_NEW_64 => {
                         let data = if purpose == PICK_HD_NEW_64 { disks::factory_hard_disk_64mb() } else { disks::blank_hard_disk_10mb() };
                         match Self::create_image(&path, data) {
@@ -1469,11 +1476,11 @@ impl AppController {
                 }
             }
             AppAction::OpenHardDisk => fx.push(Effect::PickFile(image_filters(PickSpec::open(PICK_HD_OPEN, "Open Hard Disk Image")))),
-            AppAction::NewHardDisk { mb64 } => {
-                let (purpose, name, title) = if mb64 {
-                    (PICK_HD_NEW_64, "lexicon-64mb.img", "New 64 MB Hard Disk (factory-formatted)")
-                } else {
-                    (PICK_HD_NEW_10, "lexicon-10mb.img", "New 10 MB Hard Disk (blank)")
+            AppAction::NewHardDisk { mb } => {
+                let (purpose, name, title) = match mb {
+                    64 => (PICK_HD_NEW_64, "lexicon-64mb.img".to_string(), "New 64 MB Hard Disk (factory-formatted)".to_string()),
+                    10 => (PICK_HD_NEW_10, "lexicon-10mb.img".into(), "New 10 MB Hard Disk (blank)".into()),
+                    mb => (PICK_HD_NEW_LARGE, format!("lexicon-{mb}mb.img"), format!("New {mb} MB Hard Disk (release 5.00, empty)")),
                 };
                 fx.push(Effect::PickFile(PickSpec::save(purpose, title, name)));
             }
@@ -1849,7 +1856,7 @@ mod tests {
         let a = app();
         for id in [
             cmd::POWER, cmd::ADD_WORKSTATION, cmd::REMOVE_WORKSTATION, cmd::CAPTURE, cmd::OPEN_HARD_DISK,
-            cmd::NEW_HARD_DISK_10, cmd::NEW_HARD_DISK_64, cmd::SAVE_HARD_DISK_AS, cmd::DETACH_HARD_DISK,
+            cmd::NEW_HARD_DISK_10, cmd::NEW_HARD_DISK_64, cmd::NEW_HARD_DISK_LARGE, cmd::SAVE_HARD_DISK_AS, cmd::DETACH_HARD_DISK,
             cmd::INSERT_FLOPPY, cmd::NEW_FLOPPY, cmd::SAVE_FLOPPY_AS, cmd::EJECT_FLOPPY, cmd::CHOOSE_ROM,
             cmd::BUNDLED_ROM, cmd::RAM_512, cmd::RAM_1024, cmd::SOUND, cmd::DELETE_NETWORK, cmd::RESET_SETTINGS,
         ] {
