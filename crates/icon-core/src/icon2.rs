@@ -248,6 +248,25 @@ impl Board {
         self.kbd_queue.extend([key, keys::BREAK, key]);
     }
 
+    /// Move the trackball by (a, b) counts: packets `Fn a b` on the
+    /// keyboard line, F1 = +a +b, F2 = +a -b, F3 = -a -b, F4 = -a +b, each
+    /// magnitude at most 127 per packet. The kernel adds a to sysblock +82h
+    /// and b to +80h.
+    pub fn trackball_raw(&mut self, mut a: i32, mut b: i32) {
+        while a != 0 || b != 0 {
+            let (sa, sb) = (a.clamp(-127, 127), b.clamp(-127, 127));
+            let code = match (sa >= 0, sb >= 0) {
+                (true, true) => 0xF1,
+                (true, false) => 0xF2,
+                (false, false) => 0xF3,
+                (false, true) => 0xF4,
+            };
+            self.kbd_queue.extend([code, sa.unsigned_abs() as u8, sb.unsigned_abs() as u8]);
+            a -= sa;
+            b -= sb;
+        }
+    }
+
     /// Type text as key presses (Shift where needed); unknown characters are skipped.
     pub fn type_text(&mut self, text: &str) {
         for c in text.chars() {
@@ -560,12 +579,14 @@ mod tests {
         lan.power_on_icon2(0, i2);
         let secs: u64 = std::env::var("SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(30);
         let mut hot = std::collections::HashMap::<u32, u64>::new();
+        let ball: Option<(u64, i32, i32)> = std::env::var("BALL").ok().map(|v| { let p: Vec<i64> = v.split(',').map(|x| x.parse().unwrap()).collect(); (p[0] as u64 * 20, p[1] as i32, p[2] as i32) });
         // TYPE="text|text2" with TYPE_AT="s1|s2": type each at that many seconds (\r = Enter).
         let typing: Vec<(u64, String)> = std::env::var("TYPE").map(|t| {
             let at: Vec<u64> = std::env::var("TYPE_AT").unwrap_or_default().split('|').filter_map(|x| x.parse().ok()).collect();
             t.split('|').zip(at).map(|(x, a)| (a * 20, x.replace("\\r", "\r"))).collect()
         }).unwrap_or_default();
         for tick in 0..secs * 20 {
+            if let Some((at, x, y)) = ball { if at == tick { lan.icon2[0].as_mut().unwrap().board.trackball_raw(x, y); } }
             for (at, text) in &typing {
                 if *at == tick {
                     lan.icon2[0].as_mut().unwrap().board.type_text(text);
@@ -590,7 +611,7 @@ mod tests {
             std::fs::write(f, ppm).unwrap();
             eprintln!("F700 {:02X?} F708 {:04X}", m.board.ports.get(&0xF700), m.board.port16(0xF708));
         }
-        { let r = &m.board.ram; let w = |a: usize| u16::from_le_bytes([r[a], r[a + 1]]); let sys = (w(0x182) as usize) * 16 + w(0x180) as usize; eprintln!("sysblock ptr {:04X}:{:04X} (+48h = {:04X}); boot ES:BX {:X?}", w(0x182), w(0x180), w(sys + 0x48), m.boot_entry.map(|b| (b.es, b.bx, b.ax))); }
+        { let r = &m.board.ram; let w = |a: usize| u16::from_le_bytes([r[a], r[a + 1]]); let sys = (w(0x182) as usize) * 16 + w(0x180) as usize; eprintln!("sysblock ptr {:04X}:{:04X} (+48h = {:04X}); boot ES:BX {:X?}", w(0x182), w(0x180), w(sys + 0x48), m.boot_entry.map(|b| (b.es, b.bx, b.ax))); eprintln!("trackball +80h {:04X} +82h {:04X}; kbd queue {} byte {:?}", w(sys + 0x80), w(sys + 0x82), m.board.kbd_queue.len(), m.board.kbd_byte); }
         { let mut c = std::collections::BTreeMap::<u32, usize>::new(); for (_, a, _) in &m.watch_log { *c.entry(*a).or_default() += 1; } eprintln!("watch hits {c:X?}"); eprintln!("arcnet status {:02X} mask {:02X} rx {:?} tx {:?}", m.board.arcnet.status, m.board.arcnet.mask, m.board.arcnet.rx_page, m.board.arcnet.tx_page); }
         if let Some(t) = &m.trace {
             let mut last = (0, 0);
