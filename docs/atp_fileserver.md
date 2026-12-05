@@ -1,6 +1,6 @@
 # PC fileservers ("ATP", Network386): disks and boot
 
-Status: reverse-engineering notes. icon-emu does not emulate these machines. It reads their disks (`icon-cli disk`, Files window) and can write a copy that a LEXICON's tools read (`icon-cli disk IMG fix-starts OUT`, or the offer on Open Hard Disk). Each claim is marked **[C]** (CONFIRMED: read directly from code or data) or **[I]** (INFERRED).
+Status: reverse-engineering notes. icon-emu does not emulate these machines. It reads their disks (`icon-cli disk`, Files window), and runs their 5.00.02 system on the emulated LEXICON from a copy made with `icon-cli disk IMG lexicon OUT` (or the offer on Open Hard Disk; docs/PLAN-icon2.md goal A). Each claim is marked **[C]** (CONFIRMED: read directly from code or data) or **[I]** (INFERRED).
 
 ## 0. Sources
 
@@ -28,7 +28,7 @@ Offsets below are into: the expanded sector-6 loader ("loader"), the expanded `a
 
 64 heads × 32 sectors is the usual SCSI host-adapter BIOS translation [I].
 
-**Partition starts are 0-based on these disks [C].** The QNX 2 volume's block 1 is the sector the entry names (LBA 2048, 63488). The loader adds the stored start unchanged (loader 0x467 `add ax,[0x2c31]`), then maps block N to sector N − 1 (loader 0x516). `/cmds/mount` stores the raw start as the volume offset (mount 0x14BE). The drivers convert block to sector the same way (`atp_hd` 0xBA7) [C], so at run time too the start is used as stored [I, strong]. LEXICON disks store it 1-based. That convention is not a modern tool's error: each machine's own software wrote it. One disk also carries an empty MS-DOS 5 FAT16 partition, because these machines could boot DOS (§4).
+**Partition starts are 0-based on these disks [C].** The QNX 2 volume's block 1 is the sector the entry names (LBA 2048, 63488). The loader adds the stored start unchanged (loader 0x467 `add ax,[0x2c31]`), then maps block N to sector N − 1 (loader 0x516). `/cmds/mount` stores the raw start as the volume offset (mount 0x14BE). The drivers convert block to sector the same way (`atp_hd` 0xBA7) [C], so at run time too the start is used as stored [I, strong]. That is the **release 5.00 convention on every machine**: the 5.00.02 ICON1 disk driver on an emulated LEXICON also reads the start as stored (a copy converted to 1-based is read one sector late and does not mount). Release 4.10 LEXICON disks store it 1-based. So the convention changed between releases, and neither is a modern tool's error. One disk also carries an empty MS-DOS 5 FAT16 partition, because these machines could boot DOS (§4).
 
 ## 2. The sector-6 loader [C]
 

@@ -101,6 +101,18 @@ pub struct Report {
     pub partition: usize,
 }
 
+/// Whether a hard disk was set up for a drive the LEXICON cannot address:
+/// an ICON drive record with more than 8 heads, or sectors numbered from 1
+/// (a PC BIOS's convention, drive record +1E), and a formatted QNX partition.
+/// `make_bootable` makes such a disk boot on the LEXICON.
+pub fn needs_conversion(image: &[u8]) -> bool {
+    image.len() >= 512
+        && image[0x10] == 2
+        && image[0x2F] == 3
+        && (image[0x13] > MAX_HEADS || word(image, 0x1E) != 0)
+        && !crate::files::volumes(image).is_empty()
+}
+
 /// A 16-bit byte sum, as the kernel and auxi headers store it.
 fn byte_sum(b: &[u8]) -> u16 {
     b.iter().fold(0u16, |s, &x| s.wrapping_add(x as u16))
@@ -236,6 +248,60 @@ pub fn make_bootable(image: &mut [u8], opts: Options) -> Result<Report, String> 
     })
 }
 
+/// A release 5.00 disk as a PC fileserver's fdisk leaves it: 16 heads x
+/// 32 sectors (first sector 1), a 0-based QNX partition at sector 2048
+/// holding /config/boot_config, a kernel and one auxi file. The kernel
+/// stores AX, CX, ES and BX at 0060:0100 and stops.
+#[doc(hidden)]
+pub fn example_pc_disk() -> Vec<u8> {
+    let fd = crate::devices::wd1002::Disk::formatted_floppy_640k();
+    let start = 2048usize;
+    let total = start + fd.len() / 512;
+    let mut img = vec![0u8; total * 512];
+    img[start * 512..].copy_from_slice(&fd);
+    let s0 = &mut img[..512];
+    s0[0x10] = 2;
+    s0[0x11] = 1;
+    s0[0x13] = 16;
+    s0[0x14..0x18].copy_from_slice(&(total as u32).to_le_bytes());
+    s0[0x18..0x1C].copy_from_slice(&512u32.to_le_bytes());
+    s0[0x1C..0x1E].copy_from_slice(&32u16.to_le_bytes());
+    s0[0x1E..0x20].copy_from_slice(&1u16.to_le_bytes());
+    s0[0x2F] = 3;
+    s0[0x1BE] = 0x80;
+    s0[0x1BE + 4] = 0x07;
+    s0[0x1BE + 8..0x1BE + 12].copy_from_slice(&(start as u32).to_le_bytes());
+    s0[0x1BE + 12..0x1BE + 16].copy_from_slice(&((total - start) as u32).to_le_bytes());
+    s0[0x1FE] = 0x55;
+    s0[0x1FF] = 0xAA;
+
+    let mut kernel = vec![0u8; 0x40 + 0x300];
+    kernel[2..4].copy_from_slice(&0x0060u16.to_le_bytes()); // load segment
+    kernel[0x0A..0x0C].copy_from_slice(&0x0060u16.to_le_bytes()); // entry 0060:0000
+    kernel[0x0C..0x0E].copy_from_slice(&0x0456u16.to_le_bytes()); // BX
+    kernel[0x0E..0x10].copy_from_slice(&0x0123u16.to_le_bytes()); // ES
+    let code: &[u8] = &[0x2E, 0xA3, 0x00, 0x01, 0x2E, 0x89, 0x0E, 0x02, 0x01, 0x2E, 0x8C, 0x06, 0x04, 0x01, 0x2E, 0x89, 0x1E, 0x06, 0x01, 0xEB, 0xFE];
+    kernel[0x40..0x40 + code.len()].copy_from_slice(code);
+    let sum = byte_sum(&kernel[0x40..]);
+    kernel[0x12..0x14].copy_from_slice(&sum.to_le_bytes());
+    let mut auxi = b"auxi".to_vec();
+    auxi.resize(16, 0);
+    auxi.extend_from_slice(b"the first auxi body");
+    let sum = byte_sum(&auxi[16..]);
+    auxi[0x0E..0x10].copy_from_slice(&sum.to_le_bytes());
+
+    let off = (start * 512) as u64;
+    let mut vol = crate::files::open(&mut img, off).unwrap();
+    let new = qnx2fs::NewEntry::default();
+    for d in ["/config", "/boot", "/boot/auxi"] {
+        vol.mkdir(d, &new).unwrap();
+    }
+    vol.put("/config/boot_config", b"0   256 /boot/k1   1:/boot/auxi/a1\x1e2   256 /boot/other\x1e", &new).unwrap();
+    vol.put("/boot/k1", &kernel, &new).unwrap();
+    vol.put("/boot/auxi/a1", &auxi, &new).unwrap();
+    img
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -292,59 +358,6 @@ mod tests {
         img
     }
 
-    /// A release 5.00 disk as a PC fileserver's fdisk leaves it: 16 heads x
-    /// 32 sectors (first sector 1), a 0-based QNX partition at sector 2048
-    /// holding /config/boot_config, a kernel and one auxi file. The kernel
-    /// stores AX, CX, ES and BX at 0060:0100 and stops.
-    fn pc_disk() -> Vec<u8> {
-        let fd = crate::devices::wd1002::Disk::formatted_floppy_640k();
-        let start = 2048usize;
-        let total = start + fd.len() / 512;
-        let mut img = vec![0u8; total * 512];
-        img[start * 512..].copy_from_slice(&fd);
-        let s0 = &mut img[..512];
-        s0[0x10] = 2;
-        s0[0x11] = 1;
-        s0[0x13] = 16;
-        s0[0x14..0x18].copy_from_slice(&(total as u32).to_le_bytes());
-        s0[0x18..0x1C].copy_from_slice(&512u32.to_le_bytes());
-        s0[0x1C..0x1E].copy_from_slice(&32u16.to_le_bytes());
-        s0[0x1E..0x20].copy_from_slice(&1u16.to_le_bytes());
-        s0[0x2F] = 3;
-        s0[0x1BE] = 0x80;
-        s0[0x1BE + 4] = 0x07;
-        s0[0x1BE + 8..0x1BE + 12].copy_from_slice(&(start as u32).to_le_bytes());
-        s0[0x1BE + 12..0x1BE + 16].copy_from_slice(&((total - start) as u32).to_le_bytes());
-        s0[0x1FE] = 0x55;
-        s0[0x1FF] = 0xAA;
-
-        let mut kernel = vec![0u8; 0x40 + 0x300];
-        kernel[2..4].copy_from_slice(&0x0060u16.to_le_bytes()); // load segment
-        kernel[0x0A..0x0C].copy_from_slice(&0x0060u16.to_le_bytes()); // entry 0060:0000
-        kernel[0x0C..0x0E].copy_from_slice(&0x0456u16.to_le_bytes()); // BX
-        kernel[0x0E..0x10].copy_from_slice(&0x0123u16.to_le_bytes()); // ES
-        let code: &[u8] = &[0x2E, 0xA3, 0x00, 0x01, 0x2E, 0x89, 0x0E, 0x02, 0x01, 0x2E, 0x8C, 0x06, 0x04, 0x01, 0x2E, 0x89, 0x1E, 0x06, 0x01, 0xEB, 0xFE];
-        kernel[0x40..0x40 + code.len()].copy_from_slice(code);
-        let sum = byte_sum(&kernel[0x40..]);
-        kernel[0x12..0x14].copy_from_slice(&sum.to_le_bytes());
-        let mut auxi = b"auxi".to_vec();
-        auxi.resize(16, 0);
-        auxi.extend_from_slice(b"the first auxi body");
-        let sum = byte_sum(&auxi[16..]);
-        auxi[0x0E..0x10].copy_from_slice(&sum.to_le_bytes());
-
-        let off = (start * 512) as u64;
-        let mut vol = crate::files::open(&mut img, off).unwrap();
-        let new = qnx2fs::NewEntry::default();
-        for d in ["/config", "/boot", "/boot/auxi"] {
-            vol.mkdir(d, &new).unwrap();
-        }
-        vol.put("/config/boot_config", b"0   256 /boot/k1   1:/boot/auxi/a1\x1e2   256 /boot/other\x1e", &new).unwrap();
-        vol.put("/boot/k1", &kernel, &new).unwrap();
-        vol.put("/boot/auxi/a1", &auxi, &new).unwrap();
-        img
-    }
-
     #[test]
     fn boot_config_lines_name_the_kernel_and_its_auxi_files() {
         let text = b"0   256 /boot/icon1_fs_boot   /boot/auxi/fs_icon.cfg\x1e16  512 1:/boot/icon2_ws_boot\x1e";
@@ -355,7 +368,7 @@ mod tests {
 
     #[test]
     fn a_pc_fileserver_disk_is_made_bootable_on_a_lexicon() {
-        let mut img = pc_disk();
+        let mut img = example_pc_disk();
         let before = img.clone();
         let r = make_bootable(&mut img, Options::default()).unwrap();
         assert_eq!((r.heads, r.sectors_per_track, r.partition), (8, 32, 1));
@@ -366,7 +379,7 @@ mod tests {
         assert_eq!(img[2048 * 512..], before[2048 * 512..], "the volume is not touched");
         assert_eq!(crate::files::volumes(&img)[0].offset, 2048 * 512);
         // A 1-based disk is refused: 5.00 would read it one sector late.
-        let mut one = pc_disk();
+        let mut one = example_pc_disk();
         crate::files::rebase_starts(&mut one, crate::files::StartBase::One).unwrap();
         assert!(make_bootable(&mut one, Options::default()).unwrap_err().contains("1-based"));
 
