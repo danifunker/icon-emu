@@ -187,7 +187,12 @@ pub enum AppAction {
     NewNetworkPickDisk,
     CreateNetwork,
     RenameNetwork(String),
+    /// Delete a network's file (asks first). The open one can go too, once
+    /// every machine is off; another network then opens.
     DeleteNetwork(String),
+    /// Forget every network and preference (asks first) and start again with
+    /// a new Default network. Disk images, ROMs and printouts stay.
+    ResetSettings,
     /// Set the hard disk up to start like a solo ICON (`icon_core::solo`).
     PrepareSolo,
 }
@@ -682,7 +687,14 @@ impl AppController {
                 }
             }
             AppAction::CreateNetwork => self.new_network().map(|w| w.create).unwrap_or(Enabled::No("The wizard is closed".into())),
-            AppAction::DeleteNetwork(id) => Enabled::when(*id != self.network_id, || "Open another network first".into()),
+            AppAction::DeleteNetwork(id) => {
+                if *id == self.network_id {
+                    Enabled::when((0..self.slots()).all(|s| !self.is_on(s)), || "Power every machine off first".into())
+                } else {
+                    Enabled::Yes
+                }
+            }
+            AppAction::ResetSettings => Enabled::when((0..self.slots()).all(|s| !self.is_on(s)), || "Power every machine off first".into()),
             AppAction::PrepareSolo => {
                 if self.hard_disk.is_none() {
                     Enabled::No("No hard disk".into())
@@ -794,6 +806,8 @@ impl AppController {
             cmd::POWER => AppAction::Power(self.selected),
             cmd::ADD_WORKSTATION => AppAction::AddWorkstation,
             cmd::REMOVE_WORKSTATION => AppAction::RemoveWorkstation,
+            cmd::DELETE_NETWORK => AppAction::DeleteNetwork(self.network_id.clone()),
+            cmd::RESET_SETTINGS => AppAction::ResetSettings,
             cmd::CAPTURE => {
                 if self.captured.is_some() {
                     AppAction::Release
@@ -1644,6 +1658,7 @@ impl AppController {
             | AppAction::CreateNetwork
             | AppAction::RenameNetwork(_)
             | AppAction::DeleteNetwork(_)
+            | AppAction::ResetSettings
             | AppAction::PrepareSolo => self.network_action(action, &mut fx),
             AppAction::OpenProperties(slot) => self.open_properties(slot, "general"),
             AppAction::CloseProperties => self.props = None,
@@ -1770,7 +1785,7 @@ mod tests {
             cmd::POWER, cmd::ADD_WORKSTATION, cmd::REMOVE_WORKSTATION, cmd::CAPTURE, cmd::OPEN_HARD_DISK,
             cmd::NEW_HARD_DISK_10, cmd::NEW_HARD_DISK_64, cmd::SAVE_HARD_DISK_AS, cmd::DETACH_HARD_DISK,
             cmd::INSERT_FLOPPY, cmd::NEW_FLOPPY, cmd::SAVE_FLOPPY_AS, cmd::EJECT_FLOPPY, cmd::CHOOSE_ROM,
-            cmd::BUNDLED_ROM, cmd::RAM_512, cmd::RAM_1024, cmd::SOUND,
+            cmd::BUNDLED_ROM, cmd::RAM_512, cmd::RAM_1024, cmd::SOUND, cmd::DELETE_NETWORK, cmd::RESET_SETTINGS,
         ] {
             assert!(a.action_for(id).is_some(), "{id}");
         }
@@ -2219,10 +2234,47 @@ mod tests {
         a.apply(AppAction::RenameNetwork(lab.clone()));
         a.apply(AppAction::Answer(Answer::Text { purpose: "network-rename", text: Some("Lab Three".into()) }));
         assert!(a.networks().iter().any(|n| n.name == "Lab Three"));
-        assert!(!a.enabled(&AppAction::DeleteNetwork(first.clone())).is_yes());
         a.apply(AppAction::DeleteNetwork(lab));
         a.apply(AppAction::Answer(Answer::Confirmed { purpose: "network-delete", yes: true }));
         assert_eq!(a.networks().len(), 1);
+
+        // The open network, from File > Delete This Network: the last one
+        // gives way to a new, empty Default network.
+        a.apply(AppAction::RenameNetwork(first.clone()));
+        a.apply(AppAction::Answer(Answer::Text { purpose: "network-rename", text: Some("Old lab".into()) }));
+        let del = a.action_for(ids::cmd::DELETE_NETWORK).unwrap();
+        assert_eq!(del, AppAction::DeleteNetwork(first.clone()));
+        assert!(a.enabled(&del).is_yes(), "every machine is off");
+        a.apply(del);
+        a.apply(AppAction::Answer(Answer::Confirmed { purpose: "network-delete", yes: true }));
+        let names: Vec<String> = a.networks().into_iter().map(|n| n.name).collect();
+        assert_eq!(names, ["Default network"]);
+        assert_eq!(a.network_name(), "Default network");
+    }
+
+    #[test]
+    fn reset_settings_starts_again_with_one_default_network() {
+        let dir = temp_dir("reset");
+        std::fs::write(dir.join("settings.json"), br#"{"workstations": 3}"#).unwrap();
+        std::fs::create_dir_all(dir.join("printouts")).unwrap();
+        std::fs::write(dir.join("printouts/keep.txt"), b"x").unwrap();
+        let (mut a, _) = AppController::with_settings_file(dir.join("x"));
+        assert_eq!(a.slots(), 4, "the old settings.json became the first network");
+        a.apply(AppAction::OpenNewNetwork);
+        a.apply(AppAction::CloseNewNetwork);
+        a.apply(AppAction::RenameNetwork(a.network_id.clone()));
+        a.apply(AppAction::Answer(Answer::Text { purpose: "network-rename", text: Some("Mine".into()) }));
+        assert!(a.enabled(&AppAction::ResetSettings).is_yes());
+        a.apply(AppAction::ResetSettings);
+        a.apply(AppAction::Answer(Answer::Confirmed { purpose: "reset-settings", yes: false }));
+        assert_eq!(a.network_name(), "Mine", "No changes nothing");
+        a.apply(a.action_for(ids::cmd::RESET_SETTINGS).unwrap());
+        a.apply(AppAction::Answer(Answer::Confirmed { purpose: "reset-settings", yes: true }));
+        let names: Vec<String> = a.networks().into_iter().map(|n| n.name).collect();
+        assert_eq!(names, ["Default network"]);
+        assert_eq!(a.slots(), 2, "a new network: the fileserver and one workstation");
+        assert!(!dir.join("settings.json").exists(), "else it would come back as the first network");
+        assert!(dir.join("printouts/keep.txt").exists(), "printouts stay");
     }
 
     #[test]

@@ -48,6 +48,7 @@ fn menus() -> Vec<(&'static str, Vec<Item>)> {
             "&File",
             vec![
                 Cmd("&New Network…", cmd::NEW_NETWORK, ctrl(b'N')),
+                Cmd("&Delete This Network…", cmd::DELETE_NETWORK, None),
                 Sep,
                 Cmd("&Open Hard Disk Image…", cmd::OPEN_HARD_DISK, ctrl(b'O')),
                 Cmd("New 10 MB Hard Disk (blank)…", cmd::NEW_HARD_DISK_10, None),
@@ -62,6 +63,8 @@ fn menus() -> Vec<(&'static str, Vec<Item>)> {
                 Sep,
                 Cmd("&Files on the Disks…", cmd::FILES, ctrl_shift(b'F')),
                 Cmd("&Printer and Printouts…", cmd::PRINTER, ctrl_shift(b'P')),
+                Sep,
+                Cmd("&Reset All Settings…", cmd::RESET_SETTINGS, None),
                 Sep,
                 Cmd("E&xit", EXIT, None),
             ],

@@ -80,6 +80,8 @@ pub mod cmd {
     pub const RAM_512: &str = "cmd.ram-512";
     pub const RAM_1024: &str = "cmd.ram-1024";
     pub const SOUND: &str = "cmd.sound";
+    pub const DELETE_NETWORK: &str = "cmd.network-delete";
+    pub const RESET_SETTINGS: &str = "cmd.reset-settings";
     pub const FILES: &str = "cmd.files";
     pub const FILES_UP: &str = "files.up";
     pub const FILES_REFRESH: &str = "files.refresh";

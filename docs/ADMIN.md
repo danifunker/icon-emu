@@ -287,5 +287,12 @@ The `&` matters: `win_mgr` is a server that never finishes, so without it the sh
 ## QDOS (MS-DOS)
 
 - Pseudo-disks are ordinary QNX files: `.pf` files are 160–360K floppy images, `.ph` files are hard-disk images up to 32 MB.
+- **Start it by naming the disks.** Each of `a=`, `b=`, `c=` and `d=` takes a pseudo-disk and its access, `,r` (read-only) or `,rw`. Plain `qdos` stops with "QDOS: Unable to access disk: 1". This is the form `install_dos_pgm` writes into its start-up scripts:
+  ```
+  qdos a=[1]/dos/MSDOS.pf,r
+  qdos a=[1]/dos/MSDOS.pf,r b=[1]/dos/GWBASIC.pf,r
+  ```
+  `[1]/dos/…` (no drive number) is looked up along the fileserver's search path. `qnx` at the DOS prompt goes back to QNX.
+- **A DOS diskette image is already a pseudo-floppy.** A 360K image, such as the YUCoM MS-DOS GW-BASIC 3.2 diskette, works as `b=` once you copy it to the hard disk with a `.pf` name (with the Files panel, every machine off). `qdos … b=[1]/dos/GWBASIC.pf,r`, then `b:` and `gwbasic`, runs GW-BASIC.
 - `install_dos_pgm` installs DOS applications onto pseudo-disks ⚠.
 - On an original ICON, QDOS is **monochrome** and runs only programs that go through the BIOS. CGA graphics and the trackball as a mouse need the ICON2.
