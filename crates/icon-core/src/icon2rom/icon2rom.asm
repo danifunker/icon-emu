@@ -301,7 +301,7 @@ fn_table:
         dw R(f_1c),   R(f_1d),   R(f_zero), R(f_zero), R(f_zero), R(f_zero)  ; 1C-21
         dw R(f_zero), R(f_zero), R(f_24),   R(f_25),   R(f_zero), R(f_zero)  ; 22-27
         dw R(f_zero), R(f_zero), R(f_zero), R(f_zero), R(f_zero), R(f_2d)    ; 28-2D
-        dw R(f_zero), R(f_zero), R(f_zero), R(f_zero), R(f_zero), R(f_33)    ; 2E-33
+        dw R(f_2e),   R(f_2f),   R(f_zero), R(f_zero), R(f_32),   R(f_33)    ; 2E-33
         dw R(f_34),   R(f_35),   R(f_zero), R(f_zero), R(f_zero), R(f_39)    ; 34-39
         dw R(f_zero), R(f_3b),   R(f_3c),   R(f_3d),   R(f_3e),   R(f_zero)  ; 3A-3F
         dw R(f_40),   R(f_zero), R(f_42),   R(f_zero), R(f_44),   R(f_zero)  ; 40-45
@@ -319,6 +319,58 @@ sysword:
 
 f_zero: xor ax, ax
         jmp out
+
+; ---- Trackball (behaviour as release 5.00's misl.icon3r gives it). The
+; kernel keeps one task slot, 15h, for the trackball manager: int 70h fn 4
+; claims it for the calling task, fn 5 looks it up (ui_mgr does that to find
+; /sys/tball_mgr). The kernel adds trackball packets to sysblock +82h/+80h.
+; fn 2Eh: start the trackball: claim slot 15h, zero the position, return 15h
+; (FFFFh when the slot can't be had). /sys/tball_mgr needs 15h back.
+f_2e:   push word 15h
+        call k70_4
+        add sp, 2
+        or ax, ax
+        jnz .bad
+        call sysword
+        mov word [es:bx + 82h], 0
+        mov word [es:bx + 80h], 0
+        mov ax, 15h
+        jmp out
+.bad:   mov ax, 0FFFFh
+        jmp out
+; fn 2Fh: 1 if slot 15h is free, 0 if it is now, else FFFFh.
+f_2f:   push word 15h
+        call k70_5
+        add sp, 2
+        or ax, ax
+        jz .one
+        push word 15h
+        call k70_5
+        add sp, 2
+        or ax, ax
+        jnz .neg
+        jmp out
+.one:   mov ax, 1
+        jmp out
+.neg:   mov ax, 0FFFFh
+        jmp out
+; fn 32h (&a, &b): the trackball position, +82h then +80h.
+f_32:   call sysword
+        mov ax, [es:bx + 82h]
+        mov di, [bp + 0Eh]
+        mov [di], ax
+        mov ax, [es:bx + 80h]
+        mov di, [bp + 10h]
+        mov [di], ax
+        xor ax, ax
+        jmp out
+; Kernel calls, shaped like the C stubs (argument above the return address).
+k70_4:  mov ax, 4
+        int 70h
+        ret
+k70_5:  mov ax, 5
+        int 70h
+        ret
 
 ; ---- Display (semantics as release 5.00's misl.icon3r gives them).
 ; ES:DI = palette word i (argument 1) in the header at [F708]:0000.

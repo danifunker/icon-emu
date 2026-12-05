@@ -12,7 +12,7 @@
 #
 # Nothing personal or site-specific is copied: no /user, no password or user
 # database, no network, node or printer configuration, no per-node start-up
-# files. The result is still the 5.00.02 release, which is not ours to share:
+# files, no ICON-LOOK welcome message. The result is still the 5.00.02 release, which is not ours to share:
 # keep it out of the repository.
 set -eu
 
@@ -74,6 +74,25 @@ disk "$TMP" put "$work/net.config" /config/net.config --replace >/dev/null
 # "Can't read license info" without the file, and wants at least one line.
 printf '<SAMPLE CD> 24\n' > "$work/dos_license.cfg"
 disk "$TMP" put "$work/dos_license.cfg" /config/dos_license.cfg --text --replace >/dev/null
+# ICON-LOOK's welcome text is the site's own: a generic one instead.
+printf 'Welcome to ICON-LOOK!\n' > "$work/system_message"
+disk "$TMP" put "$work/system_message" /config/icon_look/system_message --text --replace >/dev/null
+
+# ICON-LOOK users (scripts/icon_look_users.py): admin / admin, a site
+# administrator, and student / student. Also gives the hardware database its
+# fileserver, node 1, which ICON-LOOK's own user tools check.
+db=$(mkdir -p "$work/db" && echo "$work/db")
+for f in $(disk "$TMP" ls /config | awk '{print $NF}' | grep -E '^(user|hw)_dbase\.(dat|kds|ky[a-d])$'); do
+    disk "$TMP" get "/config/$f" "$db/$f" >/dev/null
+done
+disk "$TMP" get /util/new_user "$db/new_user" >/dev/null
+python3 "$(dirname "$0")/icon_look_users.py" "$db" "$db/new_user" admin:admin:4 student:student:1
+for f in $(ls "$db" | grep -E '^(user|hw)_dbase\.'); do
+    disk "$TMP" put "$db/$f" "/config/$f" --replace >/dev/null
+done
+for u in admin student; do
+    disk "$TMP" mkdir "/user/$u" >/dev/null 2>&1 || true
+done
 rm -r "$work"
 
 disk "$TMP" lexicon "$OUT" --replace
