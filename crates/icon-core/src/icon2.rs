@@ -49,7 +49,18 @@ pub struct Board {
     rtc_reg: u8,
     rtc_data: u8,
     pub variant: Variant,
+    /// The I/O card's SCSI controller (B13); its ports answer only on that card.
+    pub scsi: crate::devices::wd33c93::Wd33c93,
 }
+
+/// The I/O card's SCSI controller: address / auxiliary status, data, and
+/// the DMA data port (80186 DMA channel 1).
+pub const SCSI_ADDR: u16 = 0xF000;
+pub const SCSI_DATA: u16 = 0xF002;
+pub const DMA_PORT: u16 = 0xF080;
+/// Interrupt request (active low on the I/O card) and mask latches.
+pub const INT_REQ: u16 = 0xF042;
+pub const INT_MASK: u16 = 0xF044;
 
 /// Which expansion card the ICON2 has; the kernel's probe (docs/icon2_hardware.md
 /// §7) tells them apart by F046 and the PC printer port 378h, and the
@@ -149,7 +160,7 @@ pub const NET_CONTROL: u16 = 0xF7F8;
 impl Board {
     pub fn new(rom: Vec<u8>) -> Self {
         assert_eq!(rom.len(), ROM_SIZE, "an ICON2 ROM is 32 KB");
-        Self { ram: vec![0; RAM_TOP as usize], rom, arcnet: Com9026::default(), ports: HashMap::new(), port_log: Vec::new(), cycles: 0, node_reg: 0, kbd_queue: Default::default(), kbd_byte: None, kbd_next_at: 0, kbd_sending: false, rtc: crate::devices::rtc::Msm5832::new(0), rtc_reg: 0, rtc_data: 0, variant: Variant::default() }
+        Self { ram: vec![0; RAM_TOP as usize], rom, arcnet: Com9026::default(), ports: HashMap::new(), port_log: Vec::new(), cycles: 0, node_reg: 0, kbd_queue: Default::default(), kbd_byte: None, kbd_next_at: 0, kbd_sending: false, rtc: crate::devices::rtc::Msm5832::new(0), rtc_reg: 0, rtc_data: 0, variant: Variant::default(), scsi: Default::default() }
     }
 }
 
@@ -180,6 +191,11 @@ impl CpuBus for Board {
             // Bit 7 always reads 1: the ICON2's video can show 640 x 240 x 4
             // (ui_mgr and the ROM's fn 0Fh refuse that mode without it).
             VIDEO_MODE => return self.ports.get(&VIDEO_MODE).copied().unwrap_or(0x20) | 0x80,
+            SCSI_ADDR if self.variant == Variant::Io => return self.scsi.read_address(),
+            SCSI_DATA if self.variant == Variant::Io => return self.scsi.read_data(),
+            DMA_PORT if self.variant == Variant::Io => return self.scsi.dma_read(),
+            // Requests are active low on the I/O card: bit 2 is the SCSI controller.
+            INT_REQ if self.variant == Variant::Io => return if self.scsi.irq() { !0x04 } else { 0xFF },
             // The probe: F046 reads FEh/FFh only on the Video-card board, and
             // only the Disk card has a PC printer port that echoes.
             PROBE => return if self.variant == Variant::Video { 0xFF } else { 0x00 },
@@ -213,6 +229,9 @@ impl CpuBus for Board {
         match port {
             NET_STATUS => return self.arcnet.write_mask(val),
             KBD_STATUS => self.kbd_sending = val & 7 == 7,
+            SCSI_ADDR if self.variant == Variant::Io => return self.scsi.write_address(val),
+            SCSI_DATA if self.variant == Variant::Io => return self.scsi.write_data(val),
+            DMA_PORT if self.variant == Variant::Io => return self.scsi.dma_write(val),
             RTC_ADDR => {
                 self.rtc_reg = val & 0x0F;
                 self.rtc_data = val >> 4;
@@ -412,6 +431,34 @@ impl Board {
         }
     }
 
+    /// INT3 on the I/O card: the SCSI controller interrupts while F044 bit 2 (its mask) is clear.
+    fn int3(&self) -> bool {
+        self.variant == Variant::Io && self.scsi.irq() && self.ports.get(&INT_MASK).copied().unwrap_or(0xFF) & 0x04 == 0
+    }
+
+    /// Attach a disk image as SCSI target `id` (the I/O card's bus).
+    pub fn attach_scsi_disk(&mut self, id: usize, data: Vec<u8>) {
+        self.scsi.targets[id & 7] = Some(crate::devices::wd33c93::ScsiDisk::new(data));
+    }
+
+    /// Fit an expansion card. With the I/O card the NVRAM also says SCSI is
+    /// installed: `/sys/scsi_admin` (5.00) refuses to start
+    /// `scsi_admin_icon` unless w0 bits 12-15 and w1 bit 0 are all clear
+    /// (scsi_admin 0x12B-0x155); every other card keeps w0's 2 there.
+    pub fn set_variant(&mut self, v: Variant) {
+        self.variant = v;
+        let w = |rom: &Vec<u8>, i: usize| u16::from_le_bytes([rom[ROM_NVRAM_AT + 2 * i], rom[ROM_NVRAM_AT + 2 * i + 1]]);
+        let (w0, w1) = (w(&self.rom, 0), w(&self.rom, 1));
+        let (w0, w1) = if v == Variant::Io { (w0 & 0x0FFF, w1 & !1) } else { (w0 & 0x0FFF | 0x2000, w1) };
+        self.rom[ROM_NVRAM_AT..ROM_NVRAM_AT + 2].copy_from_slice(&w0.to_le_bytes());
+        self.rom[ROM_NVRAM_AT + 2..ROM_NVRAM_AT + 4].copy_from_slice(&w1.to_le_bytes());
+    }
+
+    /// Put a CD-ROM drive holding an ISO image at SCSI ID `id` (I/O card).
+    pub fn attach_scsi_cdrom(&mut self, id: usize, iso: Vec<u8>) {
+        self.scsi.targets[id & 7] = Some(crate::devices::wd33c93::ScsiDisk::cdrom(iso));
+    }
+
     /// INT1: a keyboard byte is waiting.
     fn int1(&self) -> bool {
         self.kbd_byte.is_some()
@@ -526,6 +573,10 @@ impl Icon2 {
         self.board.service_keyboard();
         self.cpu.set_int_line(1, self.board.int1());
         self.cpu.set_int_line(2, self.board.arcnet.irq());
+        if self.board.variant == Variant::Io {
+            self.cpu.set_int_line(3, self.board.int3());
+            self.cpu.set_drq(1, self.board.scsi.drq());
+        }
         c
     }
 
@@ -720,9 +771,20 @@ mod tests {
         let mut lan = crate::lan::Lan::new(1);
         lan.power_on(0, fs);
         lan.run(40 * 7_159_090);
-        let mut i2 = Icon2::new(rom_with_nvram(workstation_nvram(0x18, 1)));
+        let mut nv = workstation_nvram(0x18, 1);
+        if let Ok(w) = std::env::var("NV") { for kv in w.split(',') { let (k, v) = kv.split_once('=').unwrap(); nv[k.parse::<usize>().unwrap()] = u16::from_str_radix(v, 16).unwrap(); } }
+        let mut i2 = Icon2::new(rom_with_nvram(nv));
         i2.watch = std::env::var("WATCH").map(|w| w.split(',').map(|x| u32::from_str_radix(x, 16).unwrap()).collect()).unwrap_or(vec![0xFF000]);
         i2.trace = Some(Default::default());
+        if std::env::var("VARIANT").as_deref() == Ok("io") { i2.board.set_variant(Variant::Io); }
+        if let Ok(id) = std::env::var("SCSI_ID") { 
+            let id = id.parse().unwrap();
+            match std::env::var("CDROM") {
+                Ok(iso) => i2.board.attach_scsi_cdrom(id, std::fs::read(iso).unwrap()),
+                Err(_) => i2.board.attach_scsi_disk(id, vec![0; 4 << 20]),
+            }
+            i2.board.scsi.trace = Some(vec![]);
+        }
         lan.power_on_icon2(0, i2);
         let secs: u64 = std::env::var("SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(30);
         let mut hot = std::collections::HashMap::<u32, u64>::new();
@@ -751,6 +813,8 @@ mod tests {
         eprintln!("hot PCs: {:05X?}", &h[..h.len().min(8)]);
         eprintln!("regs {:X?}", m.cpu.regs());
         eprintln!("packets {}", lan.packets);
+        eprintln!("scsi log {:02X?}", m.board.scsi.log);
+        if let Some(t) = &m.board.scsi.trace { eprintln!("scsi trace ({}): {}", t.len(), t.iter().take(400).cloned().collect::<Vec<_>>().join(" ")); }
         if std::env::var_os("GLYPHS").is_some() {
             eprintln!("text:\n{}", m.board.screen_text());
             let r = &m.board.ram;
