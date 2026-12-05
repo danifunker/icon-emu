@@ -1,4 +1,6 @@
-; LEXICON hard-disk boot loader for a 5.00 kernel stored as a ready-made image.
+; LEXICON hard-disk boot loader (icon-core `lexicon` module; rebuild lexload.bin with
+; `nasm -f bin -o lexload.bin lexload.asm` after any change)
+; for a 5.00 kernel stored as a ready-made image.
 ; The ICON ROM loads this (drive record +2 = first block, +4 = count) at
 ; 7000:0000 and far-calls it with DS = SS = 7000. The tool that installs it
 ; fills in the parameter block below.
