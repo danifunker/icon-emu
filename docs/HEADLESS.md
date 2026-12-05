@@ -64,6 +64,28 @@ icon-ci script FILE [--keep-going]     # one command per line, '#' comments
 | `printer SLOT [on\|off]` | Attach or remove a printer (the fileserver has one) |
 | `quit` | Stop the server |
 
+### ICON2 workstations
+
+ICON2s have their own slots (0, 1, …) on the same network and boot the bundled MIT replacement ROM. They need a release 5.00 fileserver (docs/REBUILD.md, "Release 5.00 on a large disk") with `--ram-kb 1024`.
+
+| Command | What it does |
+|---|---|
+| `icon2 K on [NODE]`, `icon2 K off` | Power ICON2 K (default node 24; it boots from node 1). The graphical login appears after about 100 emulated seconds |
+| `icon2-type K 'TEXT'` | Type (`\r` = Enter) |
+| `icon2-screenshot K FILE.ppm` | Its screen (640×240) |
+
+```
+power 0
+icon2 0 on
+idle 110
+icon2-type 0 'root\r'
+idle 10
+icon2-type 0 'superuser\r'
+idle 40
+icon2-type 0 'ls /boot\r'
+icon2-screenshot 0 shot.ppm
+```
+
 ### Files on the fileserver's disks
 
 These copy files between your computer and the ICON's disks directly, without typing commands into QNX. Useful in CI to load test data before booting, and to collect results afterwards.
