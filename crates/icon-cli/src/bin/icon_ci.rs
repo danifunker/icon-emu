@@ -26,7 +26,7 @@
 //!                                  node 24, Video card; the card decides the kernel's board
 //!                                  probe; with io, CD.iso is a CD-ROM drive at SCSI ID 1)
 //!   icon2-type K 'TEXT'            type (\r = Enter)
-//!   icon2-screenshot K FILE.ppm    its screen (640x240)
+//!   icon2-screenshot K FILE.ppm    its screen (640x240, each line twice: 640x480)
 //!   icon2-screen K                 its text console, decoded (mode 0)
 //!
 //! NVRAM (16 words per machine; FILE is a 32-byte image, low byte first, as

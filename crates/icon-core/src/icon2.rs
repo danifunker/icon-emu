@@ -365,6 +365,18 @@ pub const VIDEO_HEADER: u16 = 0xF708;
 pub const SCREEN_W: usize = 640;
 pub const SCREEN_H: usize = 240;
 
+/// A 640 x 240 frame as a PPM at 640 x 480, each line shown twice: the
+/// monitor's 4:3 picture, as the app windows show it.
+pub fn ppm_line_doubled(rgba: &[u8]) -> Vec<u8> {
+    let mut ppm = format!("P6\n{SCREEN_W} {}\n255\n", SCREEN_H * 2).into_bytes();
+    for line in rgba.chunks(SCREEN_W * 4) {
+        let rgb: Vec<u8> = line.chunks(4).flat_map(|p| p[..3].to_vec()).collect();
+        ppm.extend_from_slice(&rgb);
+        ppm.extend_from_slice(&rgb);
+    }
+    ppm
+}
+
 impl Board {
     /// Set the clock to the host's time (Unix seconds, local wall-clock time).
     pub fn set_clock(&mut self, host_time: i64) {
@@ -827,10 +839,7 @@ mod tests {
             for col in [3usize, 4] { let v: Vec<u8> = (16..34).map(|l| r[base + l * 80 + col]).collect(); eprintln!("screen col {col} lines 16-33: {v:02X?}"); }
         }
         if let Ok(f) = std::env::var("SHOT") {
-            let rgba = m.board.render_rgba();
-            let mut ppm = format!("P6\n{SCREEN_W} {SCREEN_H}\n255\n").into_bytes();
-            for p in rgba.chunks(4) { ppm.extend_from_slice(&p[..3]); }
-            std::fs::write(f, ppm).unwrap();
+            std::fs::write(f, ppm_line_doubled(&m.board.render_rgba())).unwrap();
             eprintln!("F700 {:02X?} F708 {:04X}", m.board.ports.get(&0xF700), m.board.port16(0xF708));
             { let h = m.board.port16(0xF708) as usize * 16; let w: Vec<String> = (0..16).map(|i| format!("{:04X}", u16::from_le_bytes([m.board.ram[h + 2 * i], m.board.ram[h + 2 * i + 1]]))).collect(); eprintln!("palette {}", w.join(" ")); }
         }
