@@ -20,12 +20,15 @@ let floppy = null;   // { name, data }
 let hardDisk = null; // { name, data }, kept across power cycles
 
 // ---- Machine kinds. Each kind has its own boot ROM (unless one ROM is shared).
-// `node: true` kinds can be added as workstations; ICON2 and ICON3 go here once
-// they are emulated.
+// `node: true` kinds can be added as workstations; `bundled: true` kinds boot a
+// ROM built into the emulator (the ICON2's MIT replacement ROM), so they have
+// no ROM row. An ICON2 needs a release 5.00 fileserver.
 const KINDS = {
   lexicon: { label: "LEXICON", title: "LEXICON fileserver" },
   icon: { label: "ICON", title: "ICON workstation", node: true },
+  icon2: { label: "ICON2", title: "ICON2 workstation", node: true, bundled: true },
 };
+const ROM_KINDS = Object.keys(KINDS).filter((k) => !KINDS[k].bundled);
 
 // ---- Machines: slot 0 is the fileserver, built into the page; workstations
 // are cloned from a template. Each entry holds that machine's elements.
@@ -582,6 +585,7 @@ const roms = { shared: null }; // { name, data, builtin? } per kind, plus "share
 let sameRom = local.get("icon-emu.same-rom") !== "0";
 const romRows = { shared: $("rom-shared") };
 for (const [kind, k] of Object.entries(KINDS)) {
+  if (k.bundled) continue;
   const row = $("rom-row-template").content.firstElementChild.cloneNode(true);
   row.querySelector(".label").textContent = `${k.label} ROM`;
   row.hidden = sameRom;
@@ -602,7 +606,7 @@ async function describe(r) {
 async function showRoms(note) {
   $("rom-same").checked = sameRom;
   $("rom-note").textContent = note || "";
-  const missing = Object.keys(KINDS).some((k) => !effectiveRom(k));
+  const missing = ROM_KINDS.some((k) => !effectiveRom(k));
   $("rom-bar").classList.toggle("missing", missing);
   for (const [key, row] of Object.entries(romRows)) {
     row.hidden = (key === "shared") !== sameRom;
@@ -624,9 +628,9 @@ async function showRam() {
   const note = $("ram-note");
   let other = [];
   if (ramKb === 1024) {
-    for (const [kind, k] of Object.entries(KINDS)) {
+    for (const kind of ROM_KINDS) {
       const r = effectiveRom(kind);
-      if (r && (await sha1(r.data)) !== REL_2_11) other.push(k.label);
+      if (r && (await sha1(r.data)) !== REL_2_11) other.push(KINDS[kind].label);
     }
   }
   note.classList.toggle("warn", other.length > 0);
@@ -644,7 +648,7 @@ $("ram").addEventListener("change", (e) => {
 // Hand the current ROMs to the emulator; running machines keep theirs until power-off.
 function applyRoms() {
   let running = false;
-  for (const kind of Object.keys(KINDS)) {
+  for (const kind of ROM_KINDS) {
     const r = effectiveRom(kind);
     if (r) net.set_rom(kind, r.data);
     running ||= machines.some((m, i) => m.kind === kind && net.is_on(i));

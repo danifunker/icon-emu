@@ -320,6 +320,7 @@ pub fn menu_bar() -> Vec<MenuBarMenu> {
                 c("Properties…", cmd::PROPERTIES, Shortcut::ctrl('I')),
                 Sep,
                 c("Add Workstation", cmd::ADD_WORKSTATION, None),
+                c("Add ICON2 Workstation (release 5.00)", cmd::ADD_ICON2_WORKSTATION, None),
                 c("Remove Last Workstation", cmd::REMOVE_WORKSTATION, None),
                 Sep,
                 c("Choose Boot ROM…", cmd::CHOOSE_ROM, None),

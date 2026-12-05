@@ -44,6 +44,8 @@ pub enum AppAction {
     /// Switch a machine on, or off.
     Power(usize),
     AddWorkstation,
+    /// Add an ICON2 workstation (it needs a release 5.00 fileserver).
+    AddIcon2Workstation,
     RemoveWorkstation,
     OpenHardDisk,
     /// Create a hard disk image file: blank 10 MB, or factory-formatted 64 MB.
@@ -395,7 +397,9 @@ impl AppController {
         let path = dir.join("settings.json");
         let mut net = Network::new();
         while net.slots() < settings.workstations + 1 {
-            net.add_node(ICON).expect("ICON nodes are emulated");
+            // Kinds this version can't run (none today) come up as ICONs; the file keeps them.
+            let kind = settings.kinds.get(net.slots() - 1).map(String::as_str).filter(|k| *k == icon_core::network::ICON2).unwrap_or(ICON);
+            net.add_node(kind).expect("ICON and ICON2 nodes are emulated");
         }
         if settings.solo {
             net.truncate(1);
@@ -603,7 +607,7 @@ impl AppController {
             AppAction::Power(slot) => Enabled::when(*slot < self.slots(), || "No such machine".into()),
             AppAction::Capture => Enabled::when(self.is_on(self.selected) && self.captured.is_none(), || "Power the machine on first".into()),
             AppAction::Release => Enabled::when(self.captured.is_some(), || "Nothing is captured".into()),
-            AppAction::AddWorkstation => {
+            AppAction::AddWorkstation | AppAction::AddIcon2Workstation => {
                 if self.settings.solo {
                     Enabled::No("A solo ICON is on its own: make a network for workstations".into())
                 } else {
@@ -813,6 +817,7 @@ impl AppController {
         Some(match id {
             cmd::POWER => AppAction::Power(self.selected),
             cmd::ADD_WORKSTATION => AppAction::AddWorkstation,
+            cmd::ADD_ICON2_WORKSTATION => AppAction::AddIcon2Workstation,
             cmd::REMOVE_WORKSTATION => AppAction::RemoveWorkstation,
             cmd::DELETE_NETWORK => AppAction::DeleteNetwork(self.network_id.clone()),
             cmd::RESET_SETTINGS => AppAction::ResetSettings,
@@ -1457,10 +1462,13 @@ impl AppController {
                 }
             }
             AppAction::Power(slot) => self.power(slot, &mut fx),
-            AppAction::AddWorkstation => {
-                let slot = self.net.add_node(ICON).expect("ICON nodes are emulated");
+            AppAction::AddWorkstation | AppAction::AddIcon2Workstation => {
+                let kind = if matches!(action, AppAction::AddIcon2Workstation) { icon_core::network::ICON2 } else { ICON };
+                let slot = self.net.add_node(kind).expect("ICON and ICON2 nodes are emulated");
                 self.locks.push(HashSet::new());
                 self.settings.workstations = slot;
+                self.settings.kinds.resize(slot - 1, ICON.to_string());
+                self.settings.kinds.push(kind.to_string());
                 self.save_settings();
             }
             AppAction::RemoveWorkstation => {
@@ -1855,7 +1863,7 @@ mod tests {
         use crate::controller::ids::cmd;
         let a = app();
         for id in [
-            cmd::POWER, cmd::ADD_WORKSTATION, cmd::REMOVE_WORKSTATION, cmd::CAPTURE, cmd::OPEN_HARD_DISK,
+            cmd::POWER, cmd::ADD_WORKSTATION, cmd::ADD_ICON2_WORKSTATION, cmd::REMOVE_WORKSTATION, cmd::CAPTURE, cmd::OPEN_HARD_DISK,
             cmd::NEW_HARD_DISK_10, cmd::NEW_HARD_DISK_64, cmd::NEW_HARD_DISK_LARGE, cmd::SAVE_HARD_DISK_AS, cmd::DETACH_HARD_DISK,
             cmd::INSERT_FLOPPY, cmd::NEW_FLOPPY, cmd::SAVE_FLOPPY_AS, cmd::EJECT_FLOPPY, cmd::CHOOSE_ROM,
             cmd::BUNDLED_ROM, cmd::RAM_512, cmd::RAM_1024, cmd::SOUND, cmd::DELETE_NETWORK, cmd::RESET_SETTINGS,
@@ -1864,6 +1872,20 @@ mod tests {
         }
         assert_eq!(a.action_for("machine.1"), Some(AppAction::Select(1)));
         assert_eq!(a.action_for("power.0"), Some(AppAction::Power(0)));
+    }
+
+    #[test]
+    fn an_icon2_workstation_is_added_and_kept_in_the_network_file() {
+        let dir = std::env::temp_dir().join(format!("icon-gui-icon2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mut a, _) = AppController::with_settings_file(dir.join("settings.json"));
+        a.apply(AppAction::AddIcon2Workstation);
+        let slot = a.slots() - 1;
+        assert_eq!(a.net.kind(slot), icon_core::network::ICON2);
+        drop(a);
+        let (a, _) = AppController::with_settings_file(dir.join("settings.json"));
+        assert_eq!(a.net.kind(a.slots() - 1), icon_core::network::ICON2, "kept across a reopen");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -18,6 +18,8 @@ pub struct Settings {
     pub ram_kb: u32,
     /// ICON workstations on the segment (slots 1..=workstations); none for a solo ICON.
     pub workstations: usize,
+    /// Each workstation's kind ("icon" or "icon2"), slot 1 first; missing = "icon".
+    pub kinds: Vec<String>,
     /// A solo ICON: the one machine, on its own.
     pub solo: bool,
     pub sound: bool,
@@ -94,6 +96,7 @@ impl Default for Settings {
             ws_rom: None,
             ram_kb: 512,
             workstations: 1,
+            kinds: Vec::new(),
             solo: false,
             sound: true,
             hard_disk: None,
