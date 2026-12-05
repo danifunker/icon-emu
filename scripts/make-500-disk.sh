@@ -68,6 +68,12 @@ for f in user_dbase.dat user_dbase.kds user_dbase.kya user_dbase.kyb user_dbase.
 done
 disk "$REF" get /config/net.config "$work/net.config" >/dev/null
 disk "$TMP" put "$work/net.config" /config/net.config --replace >/dev/null
+# CD-ROM application licences: one "<VOLUME LABEL> users" line per title
+# (install_dos_pgm writes them; cd_server matches the disc's ISO volume label,
+# upper case, and lets any other title have 24 users). cd_server warns
+# "Can't read license info" without the file, and wants at least one line.
+printf '<SAMPLE CD> 24\n' > "$work/dos_license.cfg"
+disk "$TMP" put "$work/dos_license.cfg" /config/dos_license.cfg --text --replace >/dev/null
 rm -r "$work"
 
 disk "$TMP" lexicon "$OUT" --replace
