@@ -285,6 +285,8 @@ int5c:
         push bp
         mov bp, sp
         push si
+        push di
+        push cx
         mov si, ax
         sub si, 0Ah
         cmp si, 4Dh - 0Ah
@@ -293,9 +295,9 @@ int5c:
         jmp [cs:si + R(fn_table)]
 
 fn_table:
-        dw R(f_zero), R(f_zero), R(f_zero), R(f_zero), R(f_zero), R(f_zero)  ; 0A-0F
-        dw R(f_zero), R(f_zero), R(f_12),   R(f_13),   R(f_zero), R(f_15)    ; 10-15
-        dw R(f_zero), R(f_zero), R(f_zero), R(f_zero), R(f_zero), R(f_1b)    ; 16-1B
+        dw R(f_zero), R(f_zero), R(f_zero), R(f_zero), R(f_0e),   R(f_0f)    ; 0A-0F
+        dw R(f_10),   R(f_11),   R(f_12),   R(f_13),   R(f_zero), R(f_15)    ; 10-15
+        dw R(f_16),   R(f_17),   R(f_18),   R(f_19),   R(f_1a),   R(f_1b)    ; 16-1B
         dw R(f_1c),   R(f_1d),   R(f_zero), R(f_zero), R(f_zero), R(f_zero)  ; 1C-21
         dw R(f_zero), R(f_zero), R(f_24),   R(f_25),   R(f_zero), R(f_zero)  ; 22-27
         dw R(f_zero), R(f_zero), R(f_zero), R(f_zero), R(f_zero), R(f_2d)    ; 28-2D
@@ -303,7 +305,7 @@ fn_table:
         dw R(f_34),   R(f_35),   R(f_zero), R(f_zero), R(f_zero), R(f_39)    ; 34-39
         dw R(f_zero), R(f_3b),   R(f_3c),   R(f_3d),   R(f_3e),   R(f_zero)  ; 3A-3F
         dw R(f_40),   R(f_zero), R(f_42),   R(f_zero), R(f_44),   R(f_zero)  ; 40-45
-        dw R(f_zero), R(f_zero), R(f_zero), R(f_zero), R(f_zero), R(f_zero)  ; 46-4B
+        dw R(f_46),   R(f_zero), R(f_zero), R(f_zero), R(f_zero), R(f_zero)  ; 46-4B
         dw R(f_zero), R(f_4d)                                                ; 4C-4D
 
 ; ES:BX = the sysblock (far pointer at 0000:0180), plus the first argument.
@@ -316,6 +318,151 @@ sysword:
         ret
 
 f_zero: xor ax, ax
+        jmp out
+
+; ---- Display (semantics as release 5.00's misl.icon3r gives them).
+; ES:DI = palette word i (argument 1) in the header at [F708]:0000.
+palword:
+        push dx
+        mov dx, 0F708h
+        in ax, dx
+        mov es, ax
+        mov di, [bp + 0Eh]
+        and di, 0Fh
+        shl di, 1
+        pop dx
+        ret
+
+; fn 0Fh (bpp, width, height, seg): set the display mode.
+f_0f:   cmp word [bp + 12h], 0F0h
+        jne .bad
+        mov ax, [bp + 0Eh]      ; bpp
+        mov cx, [bp + 10h]      ; width
+        mov bl, 0
+        cmp cx, 280h
+        jne .narrow
+        cmp ax, 1
+        je .set
+        mov bl, 1
+        cmp ax, 2
+        je .set
+        mov bl, 2
+        cmp ax, 4
+        je .set
+        jmp .bad
+.narrow:
+        cmp cx, 140h
+        jne .bad
+        mov bl, 4
+        cmp ax, 2
+        je .set
+        mov bl, 5
+        cmp ax, 4
+        je .set
+.bad:   mov ax, 0FFFFh
+        jmp out
+.set:   mov dx, 0F700h
+        in al, dx
+        and al, 0F8h
+        or al, bl
+        and al, 7Fh
+        out dx, al
+        call sysword            ; +66h width, +6Ah bpp, +64h bytes/line, +68h height
+        mov ax, [bp + 10h]
+        mov [es:bx + 66h], ax
+        mov ax, [bp + 0Eh]
+        mov [es:bx + 6Ah], ax
+        mul word [bp + 10h]
+        shr ax, 3
+        mov [es:bx + 64h], ax
+        mov word [es:bx + 68h], 0F0h
+        mov ax, [bp + 14h]      ; a new frame buffer: move the palette header below it
+        or ax, ax
+        jz .done
+        mov [es:bx + 62h], ax
+        push ds
+        mov dx, 0F708h
+        in ax, dx
+        mov ds, ax
+        mov ax, [bp + 14h]
+        sub ax, 2
+        mov es, ax
+        xor si, si
+        xor di, di
+        mov cx, 16
+        rep movsw
+        pop ds
+        out dx, ax
+.done:  xor ax, ax
+        jmp out
+
+f_0e:   call palword            ; (i, r, g, b): palette word i
+        mov ax, [bp + 10h]
+        and ax, 7800h
+        mov cl, 7               ; bits 11-14 -> 4-7
+        shr ax, cl
+        mov bx, ax
+        mov ax, [bp + 12h]
+        and ax, 7800h
+        mov cl, 3               ; -> 8-11
+        shr ax, cl
+        or bx, ax
+        mov ax, [bp + 14h]
+        and ax, 7800h
+        shl ax, 1               ; -> 12-15
+        or bx, ax
+        mov [es:di], bx
+        xor ax, ax
+        jmp out
+f_10:   call palword            ; (i): bit 1 of word i
+        mov ax, [es:di]
+        and ax, 2
+        shr ax, 1
+        jmp out
+f_11:   call palword            ; (i, &r, &g, &b): the reverse of 0Eh
+        mov dx, [es:di]
+        mov ax, dx
+        and ax, 0F0h
+        mov cl, 7
+        shl ax, cl
+        mov bx, [bp + 10h]
+        mov [bx], ax
+        mov ax, dx
+        and ax, 0F00h
+        mov cl, 3
+        shl ax, cl
+        mov bx, [bp + 12h]
+        mov [bx], ax
+        mov ax, dx
+        and ax, 0F000h
+        shr ax, 1
+        mov bx, [bp + 14h]
+        mov [bx], ax
+        xor ax, ax
+        jmp out
+f_16:   call sysword            ; bpp
+        mov ax, [es:bx + 6Ah]
+        jmp out
+f_17:   call sysword            ; bytes per line
+        mov ax, [es:bx + 64h]
+        jmp out
+f_18:   call sysword            ; width
+        mov ax, [es:bx + 66h]
+        jmp out
+f_19:   call sysword            ; height
+        mov ax, [es:bx + 68h]
+        jmp out
+f_1a:   call sysword            ; frame-buffer segment
+        mov ax, [es:bx + 62h]
+        jmp out
+f_46:   call sysword            ; (&a, &b) := sysblock +72h, +74h
+        mov ax, [es:bx + 72h]
+        mov si, [bp + 0Eh]
+        mov [si], ax
+        mov ax, [es:bx + 74h]
+        mov si, [bp + 10h]
+        mov [si], ax
+        xor ax, ax
         jmp out
 f_12:   mov ax, 2               ; as the ICON answers (unknown on an ICON2)
         jmp out
@@ -390,6 +537,8 @@ f_4d:   mov ax, NV(0)
         shr ax, 2
         and ax, 1
 out:
+        pop cx
+        pop di
         pop si
         pop bp
         pop bx

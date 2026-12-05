@@ -259,3 +259,7 @@ All modes are **packed and linear**: lines top-down and contiguous (no interleav
 **Trackball [C]:** 3-byte packets `Fn a b`: F1 = +a +b, F2 = +a −b, F3 = −a −b, F4 = −a +b; a is added to sysblock +82h and b to +80h (which is X is unknown); no scaling. The buttons are keys 56h and 49h (released with F0).
 
 **F7E0 [C]:** bit 4 = speaker; bit 0 = DMA sample enable (`icon2_emul` plays the 80186 DMA0 buffer through PC DMA when it is set); the sample format is unknown.
+
+**F700 bit 7 [C use, I meaning]** must read 1 for 640 x 240 x 4: `ui_mgr`'s `GL_start_graphics` (code 0xFB40) and `misl.icon3r` refuse that mode without it, and `icon2_emul` keeps it set. Probably "enough video memory for mode 2". The emulator always reads it as 1.
+
+**int 5Ch display functions [C, from 5.00 misl.icon3r 06EF-07CC]**: 0Fh (bpp, width, height, seg) sets the mode (height must be F0h; 640: bpp 1/2/4 = mode 0/1/2; 320: bpp 2/4 = mode 4/5; F700 = (F700 & F8h) | mode) and fills sysblock +66h width, +6Ah bpp, +64h bytes per line, +68h height; a non-zero seg moves the palette header to seg-2 and sets +62h. 16h-1Ah read +6Ah, +64h, +66h, +68h, +62h. 0Eh (i, r, g, b) sets palette word i from (arg & 7800h) into bits 4-7, 8-11, 12-15; 11h reverses it; 10h (i) = bit 1 of word i. 46h stores sysblock +72h and +74h through its two pointer arguments. The replacement ROM implements these for the ICON2.
