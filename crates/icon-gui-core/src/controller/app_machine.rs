@@ -4,10 +4,10 @@
 use std::time::{Duration, Instant};
 
 use icon_core::network::FILESERVER;
-use icon_core::nvconfig;
+use icon_core::{icon2nv, nvconfig};
 
 use super::{alert, AppAction, AppController};
-use crate::controller::nvram::{NvRow, NvramView, FIELDS, LOADERS};
+use crate::controller::nvram::{NvFieldSpec, NvRow, NvramView, FIELDS, GROUPS, ICON2_FIELDS, ICON2_GROUPS, LOADERS};
 use crate::controller::{Answer, Effect, PickSpec};
 
 pub(super) const PICK_NV_LOAD: &str = "nvram-load";
@@ -57,27 +57,35 @@ impl AppController {
     pub fn nvram(&self) -> Option<NvramView> {
         let st = self.nvram_window.as_ref()?;
         let slot = st.slot;
-        let words = nvconfig::from_bin(&self.net.nvram(slot)).ok()?;
-        let fields = nvconfig::fields(&words);
-        let rows = FIELDS
+        let image = self.net.nvram(slot);
+        let icon2 = image.len() == icon2nv::FILE_LEN;
+        let (fields, words, other, report, specs, groups): (_, [u16; 16], Vec<String>, String, &[NvFieldSpec], _) = if icon2 {
+            let w = icon2nv::from_bin(&image).ok()?;
+            (icon2nv::fields(&w), std::array::from_fn(|i| w[i]), Vec::new(), icon2nv::report(&w), ICON2_FIELDS, ICON2_GROUPS)
+        } else {
+            let w = nvconfig::from_bin(&image).ok()?;
+            let other = nvconfig::other_bits(&w).iter().map(|(i, m, v)| format!("w{i}&{m:04X}={v:04X}")).collect();
+            (nvconfig::fields(&w), w, other, nvconfig::report(&w), FIELDS, GROUPS)
+        };
+        let rows = specs
             .iter()
             .filter_map(|spec| {
                 let f = fields.iter().find(|f| f.name == spec.name)?;
                 Some(NvRow { name: spec.name, label: spec.label, kind: spec.kind, value: f.value.clone(), meaning: f.meaning.clone() })
             })
             .collect::<Vec<_>>();
-        let other: Vec<String> = nvconfig::other_bits(&words).iter().map(|(i, m, v)| format!("w{i}&{m:04X}={v:04X}")).collect();
         let own = self.net.has_own_nvram(slot);
-        let mut note = if own {
-            "This machine has its own NVRAM, kept in the app's settings as the real chip keeps what is written to it.".to_string()
-        } else {
-            "Built-in settings for this slot. Changing anything gives the machine its own NVRAM.".to_string()
+        let mut note = match (own, icon2) {
+            (true, false) => "This machine has its own NVRAM, kept in the app's settings as the real chip keeps what is written to it.".to_string(),
+            (false, false) => "Built-in settings for this slot. Changing anything gives the machine its own NVRAM.".to_string(),
+            (true, true) => "This ICON2 has its own NVRAM, kept in the app's settings. Its expansion card is the one the Expansion card setting names.".to_string(),
+            (false, true) => "Built-in settings: a workstation with the Video card. Changing anything gives this ICON2 its own NVRAM; its expansion card is the one the Expansion card setting names.".to_string(),
         };
         if self.is_on(slot) {
             note += " It is on: the ROM reads the NVRAM at the next power-on.";
         }
         let mut warn = false;
-        if let Some(ram) = rows.iter().find(|r| r.name == "ram").map(|r| r.value.clone()) {
+        if let Some(ram) = rows.iter().find(|r| r.name == "ram" && !icon2).map(|r| r.value.clone()) {
             let fitted = self.settings.ram_kb.to_string();
             if own && ram != fitted {
                 warn = true;
@@ -100,25 +108,33 @@ impl AppController {
             rows,
             words,
             other: (!other.is_empty()).then(|| format!("Bits with no known meaning yet: {}. Edit them in the words.", other.join(", "))),
-            report: nvconfig::report(&words),
+            report,
             note,
             warn,
             own,
+            groups,
         })
     }
 
     /// The node number in a slot's NVRAM (what the ICON calls itself).
     pub(super) fn nvram_node(&self, slot: usize) -> Option<usize> {
-        let words = nvconfig::from_bin(&self.net.nvram(slot)).ok()?;
-        nvconfig::fields(&words).iter().find(|f| f.name == "node")?.value.parse().ok()
+        node_in_image(&self.net.nvram(slot))
     }
 
     fn nvram_set(&mut self, name: &str, value: &str) {
         let Some(slot) = self.nvram_window.as_ref().map(|s| s.slot) else { return };
-        let result = nvconfig::from_bin(&self.net.nvram(slot)).and_then(|mut w| {
-            nvconfig::set(&mut w, name, value).map_err(|e| format!("{name}: {e}"))?;
-            self.net.set_nvram(slot, &nvconfig::to_bin(&w))
-        });
+        let image = self.net.nvram(slot);
+        let result = if image.len() == icon2nv::FILE_LEN {
+            icon2nv::from_bin(&image).and_then(|mut w| {
+                icon2nv::set(&mut w, name, value).map_err(|e| format!("{name}: {e}"))?;
+                self.net.set_nvram(slot, &icon2nv::to_bin(&w))
+            })
+        } else {
+            nvconfig::from_bin(&image).and_then(|mut w| {
+                nvconfig::set(&mut w, name, value).map_err(|e| format!("{name}: {e}"))?;
+                self.net.set_nvram(slot, &nvconfig::to_bin(&w))
+            })
+        };
         if let Some(st) = &mut self.nvram_window {
             st.loaded = None;
             st.refused = result.as_ref().err().map(|e| format!("Not changed: {e}."));
@@ -272,5 +288,45 @@ impl AppController {
     /// Whether the fileserver is the machine in `slot`.
     pub fn is_fileserver(&self, slot: usize) -> bool {
         slot == FILESERVER
+    }
+}
+
+/// The node number an NVRAM image gives its machine, ICON (32 bytes) or
+/// ICON2 (64 bytes).
+pub(super) fn node_in_image(image: &[u8]) -> Option<usize> {
+    let fields = match image.len() {
+        icon2nv::FILE_LEN => icon2nv::fields(&icon2nv::from_bin(image).ok()?),
+        _ => nvconfig::fields(&nvconfig::from_bin(image).ok()?),
+    };
+    fields.iter().find(|f| f.name == "node")?.value.parse().ok()
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::controller::Controller;
+
+    #[test]
+    fn an_icon2_gets_its_own_settings_in_the_nvram_window() {
+        let dir = std::env::temp_dir().join(format!("icon-gui-core-icon2nv-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let (mut a, _) = AppController::with_settings_file(dir.join("settings.json"));
+        a.apply(AppAction::AddIcon2Workstation);
+        let slot = a.slots() - 1;
+        a.apply(AppAction::OpenNvram(slot));
+        let v = a.nvram().unwrap();
+        let get = |v: &NvramView, n: &str| v.rows.iter().find(|r| r.name == n).map(|r| r.value.clone());
+        assert_eq!(v.groups, ICON2_GROUPS);
+        assert_eq!((get(&v, "card").as_deref(), get(&v, "scsi").as_deref(), get(&v, "loaders")), (Some("video"), Some("no"), None));
+
+        a.apply(AppAction::NvramSet { name: "card".into(), value: "io".into() });
+        let v = a.nvram().unwrap();
+        assert!(v.own && !v.warn, "{}", v.note);
+        assert_eq!((get(&v, "card").as_deref(), get(&v, "scsi").as_deref()), (Some("io"), Some("yes")));
+        assert_eq!(a.settings.nvram.get(&slot).map(|h| h.len()), Some(128), "a 64-byte image in the settings");
+        assert_eq!(node_in_image(&a.net.nvram(slot)), Some(a.node(slot)));
+
+        a.apply(AppAction::NvramSet { name: "card".into(), value: "cga".into() });
+        assert!(a.nvram().unwrap().warn);
     }
 }

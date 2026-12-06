@@ -39,6 +39,8 @@ pub struct Network {
     ram_kb: u32,
     /// Each slot's own NVRAM, if it has one (see `Rig::nvram`).
     nvram: Vec<Option<[u16; 16]>>,
+    /// An ICON2 slot's own NVRAM (32 words), if it has one.
+    icon2_nvram: Vec<Option<crate::icon2nv::Words>>,
     /// Which slots have a printer on their parallel port.
     printers: Vec<bool>,
 }
@@ -52,7 +54,7 @@ impl Default for Network {
 impl Network {
     /// A segment with the fileserver and one ICON workstation, and no ROMs yet.
         pub fn new() -> Network {
-        Network { lan: Lan::new(2), kinds: vec![LEXICON.into(), ICON.into()], roms: Default::default(), ram_kb: 512, nvram: vec![None; 2], printers: vec![true, false] }
+        Network { lan: Lan::new(2), kinds: vec![LEXICON.into(), ICON.into()], roms: Default::default(), ram_kb: 512, nvram: vec![None; 2], icon2_nvram: vec![None; 2], printers: vec![true, false] }
     }
 
     /// Set the boot ROM for one machine kind ("lexicon", "icon"). Machines
@@ -102,6 +104,7 @@ impl Network {
         self.lan.grow();
         self.kinds.push(kind.to_string());
         self.nvram.push(None);
+        self.icon2_nvram.push(None);
         self.printers.push(false);
         Ok(self.lan.nodes.len() - 1)
     }
@@ -117,6 +120,7 @@ impl Network {
         self.lan.grow();
         self.kinds.pop();
         self.nvram.pop();
+        self.icon2_nvram.pop();
         self.printers.pop();
         true
     }
@@ -136,6 +140,7 @@ impl Network {
         self.lan.grow();
         self.kinds.truncate(slots);
         self.nvram.truncate(slots);
+        self.icon2_nvram.truncate(slots);
         self.printers.truncate(slots);
         true
     }
@@ -153,10 +158,13 @@ impl Network {
     pub fn power_on(&mut self, slot: usize, host_time: f64) -> Result<(), String> {
         let Some(kind) = self.kinds.get(slot) else { return Err("no such node".to_string()) };
         if kind == ICON2 {
-            // The node is the one an ICON in this slot would have; it boots from the fileserver.
-            let node = (self.boot_nvram(slot)[10] >> 8) as u8;
-            use crate::icon2::{rom_with_nvram, workstation_nvram, Icon2};
-            let mut m = Icon2::new(rom_with_nvram(workstation_nvram(node, 1)));
+            // Its own NVRAM, or a workstation with the Video card on the node an
+            // ICON in this slot would have, booting from the fileserver. The
+            // card fitted is the one the NVRAM names.
+            use crate::icon2::{rom_with_nvram, Icon2, Variant};
+            let words = self.icon2_words(slot);
+            let mut m = Icon2::new(rom_with_nvram(words));
+            m.board.variant = crate::icon2nv::card(&words).unwrap_or(Variant::Video);
             m.board.set_clock(host_time as i64);
             self.lan.power_on_icon2(slot, m);
             return Ok(());
@@ -194,24 +202,36 @@ impl Network {
     /// The slot's NVRAM now, as a 32-byte image (words low byte first): the
     /// running machine's chip, else what it will power on with.
     pub fn nvram(&self, slot: usize) -> Vec<u8> {
+        if self.is_icon2(slot) {
+            return crate::icon2nv::to_bin(&self.icon2_words(slot));
+        }
         let w = self.m(slot).map(|m| m.board.nvram.words).unwrap_or_else(|| self.boot_nvram(slot));
         nvconfig::to_bin(&w)
     }
 
     /// The built-in image the slot gets when it has no NVRAM of its own.
     pub fn default_nvram(&self, slot: usize) -> Vec<u8> {
+        if self.is_icon2(slot) {
+            return crate::icon2nv::to_bin(&self.icon2_default(slot));
+        }
         nvconfig::to_bin(&presets::for_slot(slot, self.ram_kb))
     }
 
     /// True if the slot has its own NVRAM rather than the built-in image.
     pub fn has_own_nvram(&self, slot: usize) -> bool {
-        self.nvram.get(slot).is_some_and(|n| n.is_some())
+        self.nvram.get(slot).is_some_and(|n| n.is_some()) || self.icon2_nvram.get(slot).is_some_and(|n| n.is_some())
     }
 
     /// Give the slot its own NVRAM (32-byte image), or an empty array to go
     /// back to the built-in image. A running machine's chip changes at once;
     /// the ROM reads it at the next power-on.
     pub fn set_nvram(&mut self, slot: usize, image: &[u8]) -> Result<(), String> {
+        if self.is_icon2(slot) {
+            // The ROM carries the ICON2's NVRAM: a change takes effect at the next power-on.
+            let words = if image.is_empty() { None } else { Some(crate::icon2nv::from_bin(image)?) };
+            *self.icon2_nvram.get_mut(slot).ok_or_else(|| "no such node".to_string())? = words;
+            return Ok(());
+        }
         let words = if image.is_empty() { None } else { Some(nvconfig::from_bin(image)?) };
         let n = self.nvram.get_mut(slot).ok_or_else(|| "no such node".to_string())?;
         *n = words;
@@ -277,6 +297,18 @@ impl Network {
     /// Run every powered machine for one 60 Hz frame.
     pub fn run_frame(&mut self) {
         self.lan.run((CPU_HZ / 60) as u64);
+    }
+
+    /// The NVRAM an ICON2 slot powers on with.
+    fn icon2_words(&self, slot: usize) -> crate::icon2nv::Words {
+        self.icon2_nvram.get(slot).copied().flatten().unwrap_or_else(|| self.icon2_default(slot))
+    }
+
+    /// An ICON2 slot's built-in NVRAM: a workstation with the Video card on
+    /// the node an ICON in this slot would have, booting from node 1.
+    fn icon2_default(&self, slot: usize) -> crate::icon2nv::Words {
+        let node = (self.boot_nvram(slot)[10] >> 8) as u8;
+        crate::icon2nv::workstation(node, 1, crate::icon2::Variant::Video)
     }
 
     fn boot_nvram(&self, slot: usize) -> [u16; 16] {

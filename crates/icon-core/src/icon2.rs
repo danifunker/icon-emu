@@ -273,21 +273,16 @@ pub const BUNDLED_ROM: &[u8] = include_bytes!("icon2rom/icon2rom.bin");
 /// Where the bundled ROM keeps its 16-word NVRAM image.
 pub const ROM_NVRAM_AT: usize = 0x7F60;
 
-/// An ICON2 workstation's NVRAM: w10 = own node (high) / boot server (low),
-/// w12 = boot type (16 = `icon2_ws_boot`), w0 bits 12-15 = 2 as
-/// `machine_test` expects on an ICON2, and the console colours the kernel
-/// reads from w15 (background) and w16 (text) as palette words (`0xBGR0`):
-/// dark blue and white, the ICON's look and the kernel's own fallback
-/// (icon2_ws_boot img 0x9215-0x9282). The rest as the ICON workstation's.
-pub fn workstation_nvram(node: u8, server: u8) -> [u16; NVRAM_WORDS] {
-    let mut nv = [0xFFFF; NVRAM_WORDS];
-    nv[..16].copy_from_slice(&crate::devices::nvram::presets::workstation());
-    nv[0] = (nv[0] & 0x0FFF) | 0x2000;
-    nv[10] = (node as u16) << 8 | server as u16;
-    nv[12] = 16;
-    nv[15] = 0xB000;
-    nv[16] = 0xFFF0;
-    nv
+/// An ICON2 workstation's NVRAM: node `node` booting from `server` with
+/// `card` fitted, laid out as release 5.00's nv_config reads it
+/// ([`crate::icon2nv::workstation`]).
+pub fn workstation_nvram(node: u8, server: u8, card: Variant) -> [u16; NVRAM_WORDS] {
+    crate::icon2nv::workstation(node, server, card)
+}
+
+/// The NVRAM words a ROM image carries.
+pub fn rom_nvram(rom: &[u8]) -> [u16; NVRAM_WORDS] {
+    std::array::from_fn(|i| u16::from_le_bytes([rom[ROM_NVRAM_AT + 2 * i], rom[ROM_NVRAM_AT + 2 * i + 1]]))
 }
 
 /// Words in the ICON2 ROM's NVRAM image (the ICON2 kernel reads beyond the
@@ -453,17 +448,17 @@ impl Board {
         self.scsi.targets[id & 7] = Some(crate::devices::wd33c93::ScsiDisk::new(data));
     }
 
-    /// Fit an expansion card. With the I/O card the NVRAM also says SCSI is
-    /// installed: `/sys/scsi_admin` (5.00) refuses to start
-    /// `scsi_admin_icon` unless w0 bits 12-15 and w1 bit 0 are all clear
-    /// (scsi_admin 0x12B-0x155); every other card keeps w0's 2 there.
+    /// Fit an expansion card, in the board and in the NVRAM (card code in w0
+    /// bits 12-15, its ports in w1: [`crate::icon2nv::set_card`]). With the
+    /// I/O card that says SCSI is installed, which `/sys/scsi_admin` checks
+    /// (scsi_admin 0x12B-0x155).
     pub fn set_variant(&mut self, v: Variant) {
         self.variant = v;
-        let w = |rom: &Vec<u8>, i: usize| u16::from_le_bytes([rom[ROM_NVRAM_AT + 2 * i], rom[ROM_NVRAM_AT + 2 * i + 1]]);
-        let (w0, w1) = (w(&self.rom, 0), w(&self.rom, 1));
-        let (w0, w1) = if v == Variant::Io { (w0 & 0x0FFF, w1 & !1) } else { (w0 & 0x0FFF | 0x2000, w1) };
-        self.rom[ROM_NVRAM_AT..ROM_NVRAM_AT + 2].copy_from_slice(&w0.to_le_bytes());
-        self.rom[ROM_NVRAM_AT + 2..ROM_NVRAM_AT + 4].copy_from_slice(&w1.to_le_bytes());
+        let mut w = rom_nvram(&self.rom);
+        crate::icon2nv::set_card(&mut w, v);
+        for (i, x) in w.iter().enumerate() {
+            self.rom[ROM_NVRAM_AT + 2 * i..ROM_NVRAM_AT + 2 * i + 2].copy_from_slice(&x.to_le_bytes());
+        }
     }
 
     /// Put a CD-ROM drive holding an ISO image at SCSI ID `id` (I/O card).
@@ -709,7 +704,7 @@ mod tests {
         ];
         let (first, second) = code.split_at(8);
         let entry = [0x0000, 0x0060, 0x0456, 0x0123]; // IP, CS, BX, ES
-        let mut m = Icon2::new(rom_with_nvram(workstation_nvram(0x18, 1)));
+        let mut m = Icon2::new(rom_with_nvram(workstation_nvram(0x18, 1, Variant::Video)));
         let replies = [
             reply(1, 16, 1, false, (0x0060, 8), second, [0; 4]),
             reply(1, 16, 0, false, (0x0060, 0), first, [0; 4]),
@@ -755,7 +750,7 @@ mod tests {
         let mut lan = crate::lan::Lan::new(1);
         lan.power_on(0, fs);
         lan.run(40 * 7_159_090);
-        lan.power_on_icon2(0, Icon2::new(rom_with_nvram(workstation_nvram(0x18, 1))));
+        lan.power_on_icon2(0, Icon2::new(rom_with_nvram(workstation_nvram(0x18, 1, Variant::Video))));
         for _ in 0..120 {
             lan.run(7_159_090);
             if lan.icon2[0].as_ref().unwrap().boot_entry.is_some() {
@@ -783,12 +778,12 @@ mod tests {
         let mut lan = crate::lan::Lan::new(1);
         lan.power_on(0, fs);
         lan.run(40 * 7_159_090);
-        let mut nv = workstation_nvram(0x18, 1);
+        let mut nv = workstation_nvram(0x18, 1, Variant::Video);
         if let Ok(w) = std::env::var("NV") { for kv in w.split(',') { let (k, v) = kv.split_once('=').unwrap(); nv[k.parse::<usize>().unwrap()] = u16::from_str_radix(v, 16).unwrap(); } }
         let mut i2 = Icon2::new(rom_with_nvram(nv));
         i2.watch = std::env::var("WATCH").map(|w| w.split(',').map(|x| u32::from_str_radix(x, 16).unwrap()).collect()).unwrap_or(vec![0xFF000]);
         i2.trace = Some(Default::default());
-        if std::env::var("VARIANT").as_deref() == Ok("io") { i2.board.set_variant(Variant::Io); }
+        match std::env::var("VARIANT").as_deref() { Ok("io") => i2.board.set_variant(Variant::Io), Ok("disk") => i2.board.set_variant(Variant::Disk), _ => {} }
         if let Ok(id) = std::env::var("SCSI_ID") { 
             let id = id.parse().unwrap();
             match std::env::var("CDROM") {

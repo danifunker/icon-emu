@@ -56,31 +56,49 @@ fn json_str(s: &str) -> String {
     out
 }
 
-/// An NVRAM image (32 bytes) decoded, as JSON: `fields` (name, value,
-/// meaning, in the order nv_config reports them), `other` (`[word, mask,
-/// value]` for bits no field covers), `words` (16 numbers) and `report` (text).
+/// An NVRAM image decoded, as JSON: `fields` (name, value, meaning, in the
+/// order nv_config reports them), `other` (`[word, mask, value]` for bits no
+/// field covers), `words` and `report` (text). An ICON's image is 32 bytes
+/// (16 words); an ICON2's is 64 (32 words, `icon2nv`) and has `icon2: true`.
 #[wasm_bindgen]
 pub fn nvram_decode(image: &[u8]) -> Result<String, JsError> {
+    let field_json = |fs: &[nvconfig::Field]| -> String {
+        fs.iter()
+            .map(|f| format!("{{\"name\":{},\"value\":{},\"meaning\":{}}}", json_str(f.name), json_str(&f.value), json_str(&f.meaning)))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    if image.len() == icon_core::icon2nv::FILE_LEN {
+        let w = icon_core::icon2nv::from_bin(image).map_err(|e| JsError::new(&e))?;
+        let words: Vec<String> = w.iter().map(|x| x.to_string()).collect();
+        return Ok(format!(
+            "{{\"icon2\":true,\"fields\":[{}],\"other\":[],\"words\":[{}],\"report\":{}}}",
+            field_json(&icon_core::icon2nv::fields(&w)),
+            words.join(","),
+            json_str(&icon_core::icon2nv::report(&w))
+        ));
+    }
     let w = nvconfig::from_bin(image).map_err(|e| JsError::new(&e))?;
-    let fields: Vec<String> = nvconfig::fields(&w)
-        .iter()
-        .map(|f| format!("{{\"name\":{},\"value\":{},\"meaning\":{}}}", json_str(f.name), json_str(&f.value), json_str(&f.meaning)))
-        .collect();
     let other: Vec<String> = nvconfig::other_bits(&w).iter().map(|(i, m, v)| format!("[{i},{m},{v}]")).collect();
     let words: Vec<String> = w.iter().map(|x| x.to_string()).collect();
     Ok(format!(
-        "{{\"fields\":[{}],\"other\":[{}],\"words\":[{}],\"report\":{}}}",
-        fields.join(","),
+        "{{\"icon2\":false,\"fields\":[{}],\"other\":[{}],\"words\":[{}],\"report\":{}}}",
+        field_json(&nvconfig::fields(&w)),
         other.join(","),
         words.join(","),
         json_str(&nvconfig::report(&w))
     ))
 }
 
-/// Change one NVRAM setting (`nvconfig::set`: a field name, `wN` or `wN.B`)
-/// in a 32-byte image; returns the new image.
+/// Change one NVRAM setting (a field name, `wN` or, for an ICON, `wN.B`) in
+/// an ICON (32-byte) or ICON2 (64-byte) image; returns the new image.
 #[wasm_bindgen]
 pub fn nvram_set(image: &[u8], name: &str, value: &str) -> Result<Vec<u8>, JsError> {
+    if image.len() == icon_core::icon2nv::FILE_LEN {
+        let mut w = icon_core::icon2nv::from_bin(image).map_err(|e| JsError::new(&e))?;
+        icon_core::icon2nv::set(&mut w, name, value).map_err(|e| JsError::new(&format!("{name}: {e}")))?;
+        return Ok(icon_core::icon2nv::to_bin(&w));
+    }
     let mut w = nvconfig::from_bin(image).map_err(|e| JsError::new(&e))?;
     nvconfig::set(&mut w, name, value).map_err(|e| JsError::new(&format!("{name}: {e}")))?;
     Ok(nvconfig::to_bin(&w))

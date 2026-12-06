@@ -146,7 +146,13 @@ impl AppController {
 
     /// "boots from network (server node 1) · Roland Colour CC-141"
     pub(super) fn nvram_summary(&self, slot: usize) -> Option<String> {
-        let words = icon_core::nvconfig::from_bin(&self.net.nvram(slot)).ok()?;
+        let image = self.net.nvram(slot);
+        if image.len() == icon_core::icon2nv::FILE_LEN {
+            let fields = icon_core::icon2nv::fields(&icon_core::icon2nv::from_bin(&image).ok()?);
+            let get = |n: &str| fields.iter().find(|f| f.name == n).map(|f| f.meaning.clone()).unwrap_or_default();
+            return Some(format!("{} · {}", get("card"), get("monitor")));
+        }
+        let words = icon_core::nvconfig::from_bin(&image).ok()?;
         let fields = icon_core::nvconfig::fields(&words);
         let get = |n: &str| fields.iter().find(|f| f.name == n).map(|f| f.value.clone()).unwrap_or_default();
         let loaders = get("loaders").replace(',', ", then ").replace("hd", "hard disk");
