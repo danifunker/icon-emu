@@ -1025,7 +1025,7 @@ fn paint_summary(ui: &Ui, hdc: HDC, w: i32, h: i32) {
     }
     for (row, (lab, val, _)) in s.rows.iter().zip(&l.rows) {
         win::draw_text(hdc, d, F::Body, th.dim, row.label, *lab, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-        win::draw_text(hdc, d, F::Body, th.text, &row.value, *val, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        win::draw_text(hdc, d, F::Body, th.text, &row.value, *val, DT_LEFT | DT_VCENTER | DT_SINGLELINE | if row.label == "Location" { DT_PATH_ELLIPSIS } else { DT_END_ELLIPSIS });
     }
 }
 

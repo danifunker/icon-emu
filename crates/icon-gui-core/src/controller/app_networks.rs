@@ -343,7 +343,7 @@ impl AppController {
     fn switch_network(&mut self, id: &str, fx: &mut Vec<Effect>) {
         self.save_settings();
         let (next, more) = Self::open(self.data_dir(), Some(id.to_string()));
-        *self = next;
+        self.become_network(next);
         fx.extend(more);
         fx.push(Effect::Toast(format!("Opened {}", self.network_name())));
     }
@@ -545,7 +545,7 @@ impl AppController {
                 if id == self.network_id {
                     // Not switch_network: saving first would write the file back.
                     let (next, more) = Self::open(self.data_dir(), None);
-                    *self = next;
+                    self.become_network(next);
                     fx.extend(more);
                     fx.push(Effect::Toast(format!("Opened {}", self.network_name())));
                 }
@@ -558,7 +558,7 @@ impl AppController {
                         fx.push(alert("The settings could not all be reset", e));
                     }
                     let (next, more) = Self::open(dir, None);
-                    *self = next;
+                    self.become_network(next);
                     fx.extend(more);
                     fx.push(Effect::Toast("Settings reset".into()));
                 }

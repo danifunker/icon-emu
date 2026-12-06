@@ -32,6 +32,8 @@ extended-description = "ICON Emulator runs a LEXICON fileserver and ICON worksta
 # dpkg-shlibdeps resolves GTK, libadwaita and ALSA to this distro's package
 # names, so none of them is hardcoded here.
 depends = "$auto"
+# Recording video uses it; everything else works without.
+recommends = "ffmpeg"
 section = "otherosfs"
 priority = "optional"
 assets = [

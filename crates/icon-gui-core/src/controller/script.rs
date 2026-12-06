@@ -85,7 +85,7 @@ impl Reply {
                     _ => Vec::new(),
                 },
             },
-            Effect::Toast(_) | Effect::Alert { .. } | Effect::CaptureMouse(_) | Effect::Quit => return None,
+            Effect::Toast(_) | Effect::Alert { .. } | Effect::CaptureMouse(_) | Effect::Reveal(_) | Effect::CopyImage(_) | Effect::Quit => return None,
         })
     }
 }

@@ -112,7 +112,12 @@ define_class!(
             match item.identifier().map(|s| s.to_string()) {
                 Some(id) => {
                     let (enabled, checked) = crate::app::state_of(&id);
-                    item.setState(if checked { objc2_app_kit::NSControlStateValueOn } else { objc2_app_kit::NSControlStateValueOff });
+                    // "Power On" or "Power Off": the title says it, no check mark.
+                    let label = crate::app::menu_label(&id);
+                    if let Some(l) = label {
+                        item.setTitle(&ns(l));
+                    }
+                    item.setState(if checked && label.is_none() { objc2_app_kit::NSControlStateValueOn } else { objc2_app_kit::NSControlStateValueOff });
                     enabled
                 }
                 None => true,
@@ -153,6 +158,16 @@ pub fn label(mtm: MainThreadMarker, text: &str, size: f64) -> Retained<NSTextFie
     let l = NSTextField::labelWithString(&ns(text), mtm);
     l.setFont(Some(&NSFont::systemFontOfSize(size)));
     l
+}
+
+/// Let a label wrap anywhere at `width`, so a long path shows in full, and
+/// let its text be selected and copied.
+pub fn show_whole(l: &NSTextField, width: f64) {
+    l.setUsesSingleLineMode(false);
+    l.setMaximumNumberOfLines(0);
+    l.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByCharWrapping);
+    l.setPreferredMaxLayoutWidth(width);
+    l.setSelectable(true);
 }
 
 /// A push button reporting to `target` with `action`, identified by `id`.

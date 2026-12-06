@@ -59,7 +59,7 @@ A Panasonic KX-P1091 dot-matrix printer, the kind ICON labs shared, sits under t
 The lights:
 - **power**: the machine is on.
 - **disk** and **floppy** (fileserver): the hard disk or the diskette drive is being used.
-- **trouble**: blinks error codes during the self-test.
+- **trouble**: blinks error codes during the self-test. After that the running system drives it: 4.10 makes it flicker, and release 5.00's fileserver keeps it on, which is normal.
 
 The small line under each machine's name shows its state ("off", or its node number when running).
 
@@ -135,6 +135,15 @@ It looks and works like a file manager, in its own light window:
 The text editor shows the file the way the ICON does: accents as letters, and underlined text between **⟦** and **⟧** (the ICON's underline codes). **Underline ⟦…⟧** wraps the selected text. **Save** writes it back the way the file was written: its line ends, and its style of accents. Characters the ICON can't store, such as emoji, are refused with their names. If a file mixes conventions, the editor warns you that saving will change bytes you didn't edit.
 
 The [administrator notes](ADMIN.md#moving-files-in-and-out) have the details.
+
+## Screenshots and recordings
+
+Each machine has its own buttons:
+- **Copy screenshot** puts a picture of its screen on the clipboard. If the browser doesn't allow that, use **Save screenshot**.
+- **Save screenshot** downloads the picture as a PNG.
+- **● Record** starts a video of the screen with that machine's sound. The button then shows the time; click it again to stop and download the video. It is an MP4, or a WebM in browsers that can't make MP4s.
+
+**name and time on screenshots** adds a bar under each screenshot saying which machine it is and when it was taken.
 
 ## Sound and version
 

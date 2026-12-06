@@ -117,6 +117,11 @@ pub fn refresh(tb: &NSToolbar, model: Toolbar) {
         let id = item.itemIdentifier().to_string();
         if let Some(it) = model.leading.iter().chain(&model.trailing).find(|i| i.id == id) {
             item.setToolTip(Some(&ns(&it.tooltip)));
+            // Record becomes Stop.
+            let was = MODEL.with(|m| m.borrow().as_ref().and_then(|(t, _)| t.leading.iter().chain(&t.trailing).find(|i| i.id == id).map(|i| i.icon)));
+            if was != Some(it.icon) {
+                item.setImage(crate::glyphs::image(it.icon, it.label, 15.0).as_deref());
+            }
         }
     }
     MODEL.with(|m| {

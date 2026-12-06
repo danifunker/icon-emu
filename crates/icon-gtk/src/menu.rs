@@ -126,6 +126,8 @@ pub fn primary() -> gtk::Popover {
                 MenuItem::Separator => page.append(&gtk::Separator::new(gtk::Orientation::Horizontal)),
                 MenuItem::Command { label, id, shortcut, check } => {
                     let (enabled, checked) = app::with(|s| (item_state(&s.app, id, text), *check && s.app.checked(id))).unwrap_or((Enabled::Yes, false));
+                    // "Power On" or "Power Off", as it is now.
+                    let label = app::with(|s| s.app.menu_label(id)).flatten().unwrap_or(label);
                     let mut keys = shortcut.map(|k| k.label());
                     if *id == cmd::FULL_SCREEN {
                         keys = Some(format!("{} / Alt+Enter", keys.unwrap_or_default()));

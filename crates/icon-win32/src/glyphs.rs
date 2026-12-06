@@ -77,6 +77,10 @@ pub fn glyph(icon: Icon) -> char {
         Icon::Rom => '\u{E950}',
         Icon::Monitor => '\u{EC4E}',
         Icon::Properties => '\u{E713}',
+        Icon::CopyScreenshot => '\u{E722}',
+        Icon::SaveScreenshot => '\u{E896}',
+        Icon::Record => '\u{E7C8}',
+        Icon::Stop => '\u{E71A}',
     };
     if have_icons() {
         c
@@ -106,6 +110,10 @@ fn letter(icon: Icon) -> char {
         Icon::Rom => 'R',
         Icon::Monitor => 'M',
         Icon::Properties => 'i',
+        Icon::CopyScreenshot => 'c',
+        Icon::SaveScreenshot => 's',
+        Icon::Record => 'r',
+        Icon::Stop => 'x',
     }
 }
 

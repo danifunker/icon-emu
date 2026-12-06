@@ -46,7 +46,7 @@ pub fn field_row(mtm: MainThreadMarker, t: &Target, app: &AppController, f: &Fie
         FieldKind::Path { value, buttons } => {
             let s = stack(mtm, true, 6.0);
             let v = label(mtm, value, 12.0);
-            v.setSelectable(true);
+            crate::ui::show_whole(&v, 460.0);
             s.addArrangedSubview(&v);
             s.addArrangedSubview(&button_row(mtm, t, app, buttons));
             Retained::into_super(s)

@@ -65,7 +65,9 @@ function setupMachine(slot) {
   m.notice.hidden = true;
   m.canvas.parentElement.append(m.notice);
   m.canvas.addEventListener("click", () => capture(slot));
-  m.canvas.parentElement.after(keyStrip(slot));
+  const strip = keyStrip(slot);
+  m.canvas.parentElement.after(strip);
+  strip.after(mediaStrip(slot));
 }
 
 // ---- Key strip: the ICON keys a PC keyboard lacks (or the browser takes),
@@ -358,6 +360,155 @@ function pushAudio(samples) {
 }
 $("sound").addEventListener("change", () => { if ($("sound").checked) startAudio(); });
 
+// ---- Screenshots and recording: each machine's picture at its 4:3 shape,
+// 1280 x 960 so every ICON pixel stays sharp. They work as in the desktop
+// apps; here a file goes to the browser's downloads, and the browser's own
+// recorder makes the video (MP4 where it can, else WebM).
+const SHOT_W = 1280, SHOT_H = 960, BAR_H = 48;
+let recording = null; // { slot, recorder, canvas, ctx, dest, time, since }
+$("shot-stamp").checked = local.get("icon-emu.shot-stamp") !== "0";
+$("shot-stamp").addEventListener("change", () => local.set("icon-emu.shot-stamp", $("shot-stamp").checked ? "1" : "0"));
+
+function machineName(slot) { return slot === FS ? KINDS.lexicon.title : `${KINDS[machines[slot].kind].title} ${slot}`; }
+function timeNow() {
+  const d = new Date(), p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+function saveBlob(blob, name) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+function sharpCanvas(h) {
+  const c = document.createElement("canvas");
+  c.width = SHOT_W;
+  c.height = h;
+  const ctx = c.getContext("2d", { alpha: false });
+  ctx.imageSmoothingEnabled = false;
+  return [c, ctx];
+}
+function screenshotBlob(slot, at) {
+  const stamp = $("shot-stamp").checked;
+  const [c, ctx] = sharpCanvas(SHOT_H + (stamp ? BAR_H : 0));
+  ctx.drawImage(machines[slot].canvas, 0, 0, SHOT_W, SHOT_H);
+  if (stamp) {
+    ctx.fillStyle = "#121214";
+    ctx.fillRect(0, SHOT_H, SHOT_W, BAR_H);
+    ctx.font = "24px ui-monospace, Menlo, Consolas, monospace";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#e8e8e8";
+    ctx.fillText(machineName(slot), 12, SHOT_H + BAR_H / 2);
+    ctx.fillStyle = "#9a9aa0";
+    ctx.textAlign = "right";
+    ctx.fillText(at, SHOT_W - 12, SHOT_H + BAR_H / 2);
+  }
+  return new Promise((ok, no) => c.toBlob((b) => (b ? ok(b) : no(new Error("no picture"))), "image/png"));
+}
+function mediaNote(slot, text) {
+  const m = machines[slot];
+  m.mediaNote.textContent = text;
+  clearTimeout(m.mediaTimer);
+  m.mediaTimer = setTimeout(() => { m.mediaNote.textContent = ""; }, 6000);
+}
+async function copyScreenshot(slot) {
+  try {
+    // The promise goes in as it is: Safari only allows a copy begun in the click.
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": screenshotBlob(slot, timeNow()) })]);
+    mediaNote(slot, "Screenshot copied");
+  } catch {
+    mediaNote(slot, "This browser didn't allow the copy. Use Save screenshot.");
+  }
+}
+async function saveScreenshot(slot) {
+  const at = timeNow(), name = `${machineName(slot)} ${at.replaceAll(":", ".")}.png`;
+  saveBlob(await screenshotBlob(slot, at), name);
+  mediaNote(slot, `Saved ${name}`);
+}
+const VIDEO_TYPES = ["video/mp4;codecs=avc1.640028,mp4a.40.2", "video/mp4", "video/webm;codecs=vp9,opus", "video/webm"];
+function startRecording(slot) {
+  const type = window.MediaRecorder && VIDEO_TYPES.find((t) => MediaRecorder.isTypeSupported(t));
+  if (!type) return mediaNote(slot, "This browser can't record video.");
+  const [canvas, ctx] = sharpCanvas(SHOT_H);
+  ctx.drawImage(machines[slot].canvas, 0, 0, SHOT_W, SHOT_H);
+  // Its own sound only, recorded even with the page's sound off.
+  const sound = new AudioContext({ sampleRate: RATE });
+  const dest = sound.createMediaStreamDestination();
+  const stream = new MediaStream([...canvas.captureStream(60).getVideoTracks(), ...dest.stream.getAudioTracks()]);
+  const recorder = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: 12_000_000, audioBitsPerSecond: 128_000 });
+  const name = `${machineName(slot)} ${timeNow().replaceAll(":", ".")}.${type.startsWith("video/mp4") ? "mp4" : "webm"}`;
+  const parts = [];
+  recorder.ondataavailable = (e) => { if (e.data.size) parts.push(e.data); };
+  recorder.onerror = (e) => mediaNote(slot, `Recording failed: ${e.error?.message || "unknown error"}`);
+  recorder.onstop = () => {
+    sound.close();
+    if (parts.length) {
+      saveBlob(new Blob(parts, { type: type.split(";")[0] }), name);
+      mediaNote(slot, `Saved ${name}`);
+    }
+  };
+  recorder.start(1000);
+  recording = { slot, recorder, ctx, sound, dest, time: 0, since: performance.now() };
+  showRecording();
+}
+function stopRecording() {
+  const r = recording;
+  if (!r) return;
+  recording = null;
+  r.recorder.stop();
+  showRecording();
+}
+function recordFrame() {
+  const { slot, ctx, sound, dest } = recording;
+  ctx.drawImage(machines[slot].canvas, 0, 0, SHOT_W, SHOT_H);
+  const samples = net.recorded_audio();
+  if (samples.length) {
+    const buf = sound.createBuffer(1, samples.length, RATE);
+    buf.copyToChannel(samples, 0);
+    const src = sound.createBufferSource();
+    src.buffer = buf;
+    src.connect(dest);
+    const now = sound.currentTime;
+    if (recording.time < now || recording.time > now + 0.3) recording.time = now + 0.05;
+    src.start(recording.time);
+    recording.time += buf.duration;
+  }
+  showRecording();
+}
+// The Record buttons: the recorded machine's counts and stops it.
+function showRecording() {
+  const s = recording ? Math.floor((performance.now() - recording.since) / 1000) : 0;
+  machines.forEach((m, slot) => {
+    const mine = recording?.slot === slot, on = !!net?.is_on(slot);
+    const text = mine ? `■ Stop ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : "● Record";
+    if (m.recordBtn.textContent !== text) m.recordBtn.textContent = text;
+    m.recordBtn.classList.toggle("recording", mine);
+    m.recordBtn.disabled = !mine && (!on || !!recording);
+    m.copyBtn.disabled = m.saveBtn.disabled = !on;
+  });
+}
+function mediaStrip(slot) {
+  const m = machines[slot], strip = document.createElement("div");
+  strip.className = "media";
+  const add = (text, title, act) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = text;
+    b.title = title;
+    b.disabled = true;
+    b.addEventListener("click", (e) => { e.stopPropagation(); act(); b.blur(); });
+    strip.append(b);
+    return b;
+  };
+  m.copyBtn = add("Copy screenshot", "Copy a picture of this screen to the clipboard", () => copyScreenshot(slot));
+  m.saveBtn = add("Save screenshot", "Save a picture of this screen as a PNG", () => saveScreenshot(slot));
+  m.recordBtn = add("● Record", "Record this machine's screen and sound as a video; click again to stop", () => (recording ? stopRecording() : startRecording(slot)));
+  m.mediaNote = document.createElement("span");
+  strip.append(m.mediaNote);
+  return strip;
+}
+
 // ---- Hard disk persistence (IndexedDB, this browser only)
 function idb() {
   return new Promise((resolve, reject) => {
@@ -507,6 +658,7 @@ function power(slot) {
   startAudio();
   const m = machines[slot];
   if (net.is_on(slot)) {
+    if (recording?.slot === slot) stopRecording();
     if (slot === FS) syncFloppy();
     if (slot === FS && hardDisk) { syncHd(); idbPut("fileserver-hd", hardDisk); }
     net.power_off(slot);
@@ -515,6 +667,7 @@ function power(slot) {
     m.power.classList.remove("on");
     m.ctx.fillRect(0, 0, 640, 240);
     m.status.textContent = "off";
+    showRecording();
     return;
   }
   try {
@@ -529,6 +682,7 @@ function power(slot) {
   }
   m.power.classList.add("on");
   m.power.blur();
+  showRecording();
   filesPowerChanged();
   if (slot === FS) showPrinter();
   setFocus(slot);
@@ -1549,7 +1703,7 @@ function frame() {
   if (!net) return;
   net.run_frame();
   pumpTyping();
-  pushAudio(net.audio(RATE));
+  pushAudio(recording ? net.audio_recording(RATE, recording.slot) : net.audio(RATE));
   machines.forEach((m, slot) => {
     const on = net.is_on(slot);
     m.pwr.classList.toggle("on", on);
@@ -1568,7 +1722,7 @@ function frame() {
     m.image.data.set(net.screen(slot));
     m.ctx.putImageData(m.image, 0, 0);
     const l = net.lights(slot);
-    m.trouble.classList.toggle("on", (l & 1) !== 0);
+    m.trouble.classList.toggle("on", (l & 0x11) !== 0);
     if (slot === FS) {
       $("hd0").classList.toggle("on", (l & 2) !== 0);
       $("fd0").classList.toggle("on", (l & 4) !== 0);
@@ -1576,6 +1730,7 @@ function frame() {
     m.status.textContent = net.status(slot);
   });
   $("packets").textContent = `${net.packets()} packets`;
+  if (recording) recordFrame();
   if (net.is_on(FS)) printerFrame();
 }
 

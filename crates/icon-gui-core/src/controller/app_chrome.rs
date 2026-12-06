@@ -6,6 +6,18 @@ use super::AppController;
 use crate::controller::chrome::{Icon, Light, MachineRow, StatusBar, Summary, SummaryRow, ToolItem, Toolbar};
 use crate::controller::ids::{self, cmd, light};
 use crate::controller::keys::STRIP;
+use crate::model::paths::REVEAL_LABEL;
+
+/// How Ctrl (Cmd) + Shift + `key` is written in a tooltip.
+fn shortcut(key: char) -> String {
+    format!("{}{key}", if cfg!(target_os = "macos") { "⇧⌘" } else { "Ctrl+Shift+" })
+}
+
+/// The summary's line under a disk: its image file's full path, and a button
+/// that shows the file.
+fn location(path: Option<String>, show: &str) -> Option<SummaryRow> {
+    path.map(|value| SummaryRow { label: "Location", value, action: Some((REVEAL_LABEL, show.into())) })
+}
 
 impl AppController {
     /// The toolbar for the selected machine.
@@ -45,12 +57,36 @@ impl AppController {
                     tooltip: format!("Full screen ({} leaves)", Self::release_keys()),
                     menu: Vec::new(),
                 },
+                ToolItem {
+                    id: cmd::COPY_SCREENSHOT,
+                    icon: Icon::CopyScreenshot,
+                    label: "Copy Screenshot",
+                    tooltip: format!("Copy a screenshot of {} ({})", self.machine_label(s), shortcut('C')),
+                    menu: Vec::new(),
+                },
+                ToolItem {
+                    id: cmd::SAVE_SCREENSHOT,
+                    icon: Icon::SaveScreenshot,
+                    label: "Save Screenshot",
+                    tooltip: format!("Save a screenshot of {} in Pictures/ICON Emulator ({})", self.machine_label(s), shortcut('S')),
+                    menu: Vec::new(),
+                },
+                ToolItem {
+                    id: cmd::RECORD,
+                    icon: if self.recording().is_some() { Icon::Stop } else { Icon::Record },
+                    label: "Record",
+                    tooltip: match self.recording() {
+                        Some(r) => format!("Stop recording {} ({})", self.machine_label(r), shortcut('R')),
+                        None => format!("Record {}'s screen and sound in {}/ICON Emulator ({})", self.machine_label(s), if cfg!(target_os = "macos") { "Movies" } else { "Videos" }, shortcut('R')),
+                    },
+                    menu: Vec::new(),
+                },
                 ToolItem { id: ids::toolbar::KEYS, icon: Icon::Keys, label: "Keys", tooltip: "ICON keys this keyboard lacks, and Type Text".into(), menu: keys },
                 ToolItem {
                     id: ids::toolbar::DISKETTE,
                     icon: Icon::Diskette,
                     label: "Diskette",
-                    tooltip: format!("The fileserver's diskette: {}", self.floppy().unwrap_or_else(|| "none".into())),
+                    tooltip: format!("The fileserver's diskette: {}", self.floppy_path().unwrap_or_else(|| "none".into())),
                     menu: diskette,
                 },
             ],
@@ -113,17 +149,20 @@ impl AppController {
                 value: self.hard_disk().map(|d| format!("{d}, on the Disk card")).unwrap_or_else(|| "none".into()),
                 action: Some(if self.hard_disk().is_some() { ("Files…", cmd::FILES.into()) } else { ("Open…", cmd::OPEN_HARD_DISK.into()) }),
             });
+            rows.extend(location(self.hard_disk_path(), cmd::SHOW_HARD_DISK));
         } else if fs {
             rows.push(SummaryRow {
                 label: "Hard disk",
                 value: self.hard_disk().unwrap_or_else(|| "none".into()),
                 action: Some(if self.hard_disk().is_some() { ("Files…", cmd::FILES.into()) } else { ("Open…", cmd::OPEN_HARD_DISK.into()) }),
             });
+            rows.extend(location(self.hard_disk_path(), cmd::SHOW_HARD_DISK));
             rows.push(SummaryRow {
                 label: "Diskette",
                 value: self.floppy().unwrap_or_else(|| "none".into()),
                 action: Some(if self.floppy().is_some() { ("Eject", cmd::EJECT_FLOPPY.into()) } else { ("Insert…", cmd::INSERT_FLOPPY.into()) }),
             });
+            rows.extend(location(self.floppy_path(), cmd::SHOW_FLOPPY));
             rows.push(SummaryRow {
                 label: "Printer",
                 value: format!("Panasonic KX-P1091, {}", if self.settings.printer_online { "on-line" } else { "off-line" }),
@@ -184,6 +223,10 @@ impl AppController {
         let mut state = if on { format!("Running · {}", self.net.status(s)) } else { "Off".to_string() };
         state += &format!(" · {} packets", self.net.packets());
         let mut lights = Vec::new();
+        if let Some(t) = self.recording_text() {
+            state = format!("● Recording {t} · {state}");
+            lights.push(Light { id: light::RECORDING, icon: Icon::Stop, enabled: true, active: true, fault: true, tooltip: "Recording — click to stop".into() });
+        }
         if s == FILESERVER {
             lights.push(Light {
                 id: light::HARD_DISK,
@@ -191,7 +234,10 @@ impl AppController {
                 enabled: on && self.hard_disk.is_some(),
                 active: l.hard_disk,
                 fault: false,
-                tooltip: format!("Hard disk: {} — click for its files", self.hard_disk().unwrap_or_else(|| "none".into())),
+                tooltip: match self.hard_disk_path() {
+                    Some(p) => format!("Hard disk: {p} — click for its files"),
+                    None => "Hard disk: none".into(),
+                },
             });
             lights.push(Light {
                 id: light::DISKETTE,
@@ -199,7 +245,7 @@ impl AppController {
                 enabled: on,
                 active: l.floppy,
                 fault: false,
-                tooltip: match self.floppy() {
+                tooltip: match self.floppy_path() {
                     Some(f) => format!("Diskette: {f} — click for its files"),
                     None => "No diskette — click to insert one".into(),
                 },
@@ -245,9 +291,15 @@ impl AppController {
             id: light::TROUBLE,
             icon: Icon::Trouble,
             enabled: on,
-            active: false,
+            active: l.working,
             fault: l.trouble,
-            tooltip: if l.trouble { "The trouble light is on (a ROM diagnostic failed, or the ICON says so)".into() } else { "Trouble light: off".into() },
+            tooltip: if l.trouble {
+                "Trouble light: lit by the self-test (it blinks an error code if a test fails)".into()
+            } else if l.working {
+                "Trouble light: the running system uses it to show it is working".into()
+            } else {
+                "Trouble light: off".into()
+            },
         });
         StatusBar { state, lights, exit_keys: self.exit_keys() }
     }

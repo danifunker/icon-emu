@@ -151,7 +151,7 @@ mod tests {
     fn every_glyph_renders() {
         use resvg::{tiny_skia, usvg};
         use Icon::*;
-        let icons = [Power, Capture, FullScreen, Keys, Diskette, HardDisk, Files, Printer, Nvram, Network, Trouble, Fileserver, Workstation, Add, Remove, Rom, Monitor, Properties];
+        let icons = [Power, Capture, FullScreen, Keys, Diskette, HardDisk, Files, Printer, Nvram, Network, Trouble, Fileserver, Workstation, Add, Remove, Rom, Monitor, Properties, CopyScreenshot, SaveScreenshot, Record, Stop];
         let glyphs = [Glyph::Sidebar, Glyph::ChevronDown, Glyph::ChevronRight, Glyph::Dot, Glyph::Check, Glyph::Folder, Glyph::File, Glyph::TextFile, Glyph::Up, Glyph::Refresh];
         for svg in icons.iter().map(|i| i.svg()).chain(glyphs.iter().map(|g| g.svg())) {
             let tree = usvg::Tree::from_str(svg, &usvg::Options::default()).expect("parses");

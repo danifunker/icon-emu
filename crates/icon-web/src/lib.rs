@@ -391,14 +391,14 @@ pub use icon_core::network::{FILESERVER, ICON, LEXICON};
 /// The ICONET segment, as `icon_core::network::Network` runs it.
 #[wasm_bindgen]
 #[derive(Default)]
-pub struct Network(network::Network);
+pub struct Network(network::Network, Vec<f32>);
 
 #[wasm_bindgen]
 impl Network {
     /// A segment with the fileserver and one ICON workstation, and no ROMs yet.
     #[wasm_bindgen(constructor)]
     pub fn new() -> Network {
-        Network(network::Network::new())
+        Network(network::Network::new(), Vec::new())
     }
 
     /// Set the boot ROM for one machine kind ("lexicon", "icon"). Machines
@@ -549,7 +549,19 @@ impl Network {
         self.0.audio(rate)
     }
 
-    /// Front-panel lights: bit 0 trouble LED, bit 1 hard disk, bit 2 floppy,
+    /// `audio`, keeping machine `slot`'s own part for `recorded_audio`.
+    pub fn audio_recording(&mut self, rate: u32, slot: usize) -> Vec<f32> {
+        let (mix, own) = self.0.audio_and(rate, Some(slot));
+        self.1 = own;
+        mix
+    }
+
+    /// The recorded machine's part of the last `audio_recording`.
+    pub fn recorded_audio(&mut self) -> Vec<f32> {
+        std::mem::take(&mut self.1)
+    }
+
+    /// Front-panel lights: bits 0 and 4 trouble LED (`Network::lights`), bit 1 hard disk, bit 2 floppy,
     /// bit 3 receiver armed (network ready).
     pub fn lights(&self, slot: usize) -> u8 {
         self.0.lights(slot)

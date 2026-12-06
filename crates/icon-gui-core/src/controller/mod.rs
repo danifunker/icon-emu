@@ -93,6 +93,10 @@ pub enum Effect {
     Alert { severity: Severity, title: String, message: String },
     /// Take the mouse (hide the pointer, report relative motion) or give it back.
     CaptureMouse(bool),
+    /// Show a file in the host's file manager (`model::paths::reveal`).
+    Reveal(PathBuf),
+    /// Put a screenshot on the clipboard, and say so ("Screenshot copied").
+    CopyImage(crate::model::media::Screenshot),
     /// Quit the application; every guard (disks written back) passed.
     Quit,
 }

@@ -43,6 +43,15 @@ pub fn run(effect: Effect) {
             crate::display::capture(on);
             app::refresh_all();
         }
+        Effect::Reveal(path) => {
+            if let Err(e) = icon_gui_core::model::paths::reveal(&path) {
+                app::toast(&format!("Can't show {}: {e}", path.display()));
+            }
+        }
+        Effect::CopyImage(shot) => {
+            let copied = gtk::gdk::Texture::from_bytes(&glib::Bytes::from_owned(shot.png)).ok().zip(gtk::gdk::Display::default()).map(|(t, d)| d.clipboard().set_texture(&t));
+            app::toast(if copied.is_some() { "Screenshot copied" } else { "The screenshot could not be copied" });
+        }
         Effect::Quit => {
             app::allow_quit();
             app::quit_now();

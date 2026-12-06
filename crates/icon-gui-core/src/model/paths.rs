@@ -19,6 +19,36 @@ pub fn data_dir() -> PathBuf {
     }
 }
 
+/// What the buttons and menus that call [`reveal`] say.
+pub const REVEAL_LABEL: &str = if cfg!(target_os = "macos") {
+    "Show in Finder"
+} else if cfg!(windows) {
+    "Show in Explorer"
+} else {
+    "Open Its Folder"
+};
+
+/// Show `path` in the host's file manager: selected in its folder on macOS
+/// and Windows, its folder opened elsewhere.
+pub fn reveal(path: &Path) -> std::io::Result<()> {
+    use std::process::Command;
+    let mut cmd;
+    if cfg!(target_os = "macos") {
+        cmd = Command::new("open");
+        cmd.arg("-R").arg(path);
+    } else if cfg!(windows) {
+        cmd = Command::new("explorer");
+        cmd.arg("/select,").arg(path);
+    } else {
+        cmd = Command::new("xdg-open");
+        cmd.arg(path.parent().unwrap_or(path));
+    }
+    let mut child = cmd.spawn()?;
+    // Waited for elsewhere, so it leaves no zombie and the window never stalls.
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
 /// The ROM file a release ships (scripts/dist/lib.sh ROM_NAME).
 pub const BUNDLED_ROM: &str = "icon1_rom_rel2.11_combined.bin";
 
