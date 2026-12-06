@@ -54,6 +54,10 @@ pub struct Network {
     /// `sys.init.solo`; later the workstation with its own floppy drive.)
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub solo: bool,
+    /// An ICON2 network: a release 5.00 fileserver, ICON2 workstations; with
+    /// `solo`, a standalone ICON2 (the Disk card and its own hard disk).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub icon2: bool,
     /// 512, or 1024 for the CEMCORP 1 MB upgrade card (needs Rel 2.11).
     pub ram_kb: u32,
     /// The boot ROM for every machine; none means the one shipped with the program.
@@ -100,7 +104,7 @@ impl Default for NetworkConfig {
 
 impl Default for Network {
     fn default() -> Self {
-        Self { name: None, solo: false, ram_kb: 512, rom: None, fileserver_rom: None, workstation_rom: None, unknown: Unknown::new() }
+        Self { name: None, solo: false, icon2: false, ram_kb: 512, rom: None, fileserver_rom: None, workstation_rom: None, unknown: Unknown::new() }
     }
 }
 

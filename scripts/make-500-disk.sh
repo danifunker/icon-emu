@@ -4,6 +4,9 @@
 #
 #   scripts/make-500-disk.sh SOURCE.img OUT.img [MB]
 #
+# Optional: USERS, MENU_SOURCES, MENU_TOOLS and EXTRA (below);
+# scripts/make-courseware-disk.sh sets them all.
+#
 # SOURCE is any hard-disk image with a release 5.00 QNX volume (for example a
 # PC fileserver's disk); it is only read. OUT gets an empty MB-megabyte disk
 # (default 256), the system and application folders below, the release's own
@@ -12,7 +15,8 @@
 #
 # Nothing personal or site-specific is copied: no /user, no password or user
 # database, no network, node or printer configuration, no per-node start-up
-# files, no ICON-LOOK welcome message. The result is still the 5.00.02 release, which is not ours to share:
+# files, no ICON-LOOK welcome message, classes or enrolments. The result is
+# still the 5.00.02 release, which is not ours to share:
 # keep it out of the repository.
 set -eu
 
@@ -78,21 +82,87 @@ disk "$TMP" put "$work/dos_license.cfg" /config/dos_license.cfg --text --replace
 printf 'Welcome to ICON-LOOK!\n' > "$work/system_message"
 disk "$TMP" put "$work/system_message" /config/icon_look/system_message --text --replace >/dev/null
 
-# ICON-LOOK users (scripts/icon_look_users.py): admin / admin, a site
-# administrator, and student / student. Also gives the hardware database its
-# fileserver, node 1, which ICON-LOOK's own user tools check.
+# Anything more to copy (make-courseware-disk.sh): a shell file run here,
+# with $TMP the disk being built and disk() the image tool.
+if [ -n "${EXTRA:-}" ]; then
+    . "$EXTRA"
+fi
+
+# ICON-LOOK users (scripts/icon_look_users.py), name:password:type
+# [:group.member]: by default admin / admin, a site administrator, and
+# student / student. Also gives the hardware database its fileserver,
+# node 1, which ICON-LOOK's own user tools check.
+USERS=${USERS:-admin:admin:4 student:student:1}
 db=$(mkdir -p "$work/db" && echo "$work/db")
 for f in $(disk "$TMP" ls /config | awk '{print $NF}' | grep -E '^(user|hw)_dbase\.(dat|kds|ky[a-d])$'); do
     disk "$TMP" get "/config/$f" "$db/$f" >/dev/null
 done
 disk "$TMP" get /util/new_user "$db/new_user" >/dev/null
-python3 "$(dirname "$0")/icon_look_users.py" "$db" "$db/new_user" admin:admin:4 student:student:1
+python3 "$(dirname "$0")/icon_look_users.py" "$db" "$db/new_user" $USERS
 for f in $(ls "$db" | grep -E '^(user|hw)_dbase\.'); do
     disk "$TMP" put "$db/$f" "/config/$f" --replace >/dev/null
 done
-for u in admin student; do
-    disk "$TMP" mkdir "/user/$u" >/dev/null 2>&1 || true
+# Each home folder gets the STUDENT_SPACE file maintain_users writes (the
+# name, then the folder, fixed width): without it ICON-LOOK cannot load the
+# user's lists.
+names=""
+for u in $USERS; do
+    n=${u%%:*}
+    names="$names $n"
+    disk "$TMP" mkdir "/user/$n" >/dev/null 2>&1 || true
+    printf '%-25s%-100s\036' "$n" "/user/$n" > "$work/space"
+    disk "$TMP" put "$work/space" "/user/$n/STUDENT_SPACE" --replace >/dev/null
 done
+
+# ICON-LOOK's menus (scripts/icon_look_menus.py), made afresh: the source's
+# tools, then those of each MENU_SOURCES image, and MENU_TOOLS
+# (DIR/NAME:TITLE:LIKE, one a line); one class, holding the users. The source's own
+# classes and enrolments name its school's teachers and pupils.
+mkdir -p "$work/icon_look"
+disk "$TMP" get /config/icon_look "$work/icon_look" >/dev/null
+i=0
+srcs=""
+for img in "$SRC" ${MENU_SOURCES:-}; do
+    i=$((i + 1))
+    disk "$img" get /config/icon_look "$work/src$i" >/dev/null
+    srcs="$srcs $work/src$i"
+done
+set --
+nl='
+'
+old_ifs=$IFS
+IFS=$nl
+for t in ${MENU_TOOLS:-}; do
+    set -- "$@" --tool "$t"
+done
+IFS=$old_ifs
+ICON_CLI="$ICON_CLI" python3 "$(dirname "$0")/icon_look_menus.py" "$work" "$TMP" $srcs "$@" \
+    --users "$db/user_dbase" --enrol $names
+for f in $(ls "$work/icon_look" | grep -E '_DBASE\.|^GLOBALS\.'); do
+    disk "$TMP" put "$work/icon_look/$f" "/config/icon_look/$f" --replace >/dev/null
+done
+disk "$TMP" rm '/user/16$' >/dev/null 2>&1 || true
+disk "$TMP" mkdir '/user/16$' >/dev/null
+for f in DISPLAY_SPACE STUDENT_LIST; do
+    disk "$TMP" put "$work/class/$f" "/user/16\$/$f" >/dev/null
+done
+
+# Everything onto a fresh disk: what was deleted or replaced above (the
+# source's user database, the class lists in its courseware) is still in
+# this one's free blocks and directory slots. Folders first, while the disk
+# is empty: a folder's first block must lie in the first 32 MB, as its
+# children keep its block number in 16 bits.
+if [ -n "${BLANK:-}" ]; then
+    cp "$BLANK" "$TMP.2"
+else
+    disk "$TMP.2" new --mb "$MB" --replace >/dev/null
+fi
+disk "$TMP" get / "$work/all" >/dev/null
+(cd "$work/all" && find . -mindepth 1 -type d | sed 's/^\.//' | sort) | while read -r d; do
+    disk "$TMP.2" mkdir "$d" >/dev/null
+done
+disk "$TMP" cp / "$TMP.2" / --replace >/dev/null
+mv "$TMP.2" "$TMP"
 rm -r "$work"
 
 disk "$TMP" lexicon "$OUT" --replace

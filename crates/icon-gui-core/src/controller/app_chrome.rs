@@ -94,17 +94,26 @@ impl AppController {
     pub fn summary(&self) -> Summary {
         let s = self.selected();
         let fs = s == FILESERVER;
-        let mut rows = vec![SummaryRow {
-            label: "Boot ROM",
-            value: self.rom_label(),
-            action: Some(("Choose…", cmd::CHOOSE_ROM.into())),
+        let icon2 = self.net.kind(s) == icon_core::network::ICON2;
+        let mut rows = vec![if icon2 {
+            SummaryRow { label: "Boot ROM", value: "icon-emu's own ICON2 ROM (built in)".into(), action: None }
+        } else {
+            SummaryRow { label: "Boot ROM", value: self.rom_label(), action: Some(("Choose…", cmd::CHOOSE_ROM.into())) }
         }];
-        rows.push(SummaryRow {
-            label: "Memory",
-            value: if self.ram_kb() == 1024 { "1 MB (CEMCORP upgrade card)".into() } else { "512 KB".into() },
-            action: None,
-        });
-        if fs {
+        if !icon2 {
+            rows.push(SummaryRow {
+                label: "Memory",
+                value: if self.ram_kb() == 1024 { "1 MB (CEMCORP upgrade card)".into() } else { "512 KB".into() },
+                action: None,
+            });
+        }
+        if fs && icon2 {
+            rows.push(SummaryRow {
+                label: "Hard disk",
+                value: self.hard_disk().map(|d| format!("{d}, on the Disk card")).unwrap_or_else(|| "none".into()),
+                action: Some(if self.hard_disk().is_some() { ("Files…", cmd::FILES.into()) } else { ("Open…", cmd::OPEN_HARD_DISK.into()) }),
+            });
+        } else if fs {
             rows.push(SummaryRow {
                 label: "Hard disk",
                 value: self.hard_disk().unwrap_or_else(|| "none".into()),
@@ -132,13 +141,15 @@ impl AppController {
         Summary {
             icon: if fs && !self.settings.solo { Icon::Fileserver } else { Icon::Workstation },
             title: self.machine_label(s),
-            subtitle: if self.settings.solo {
+            subtitle: if self.settings.solo && icon2 {
+                format!("standalone · node {} · {} · off", self.node(s), self.network_name())
+            } else if self.settings.solo {
                 format!("standalone · {} · off", self.network_name())
             } else {
                 format!("ICONET node {} · {} · off", self.node(s), self.network_name())
             },
             rows,
-            warning: (self.roms[if fs { 0 } else { 1 }].is_none())
+            warning: (!icon2 && self.roms[if fs { 0 } else { 1 }].is_none())
                 .then(|| "No boot ROM: choose the ICON's 32 KB boot ROM image before powering on.".to_string()),
             last_screen: self.last_screen(s).map(|(_, when)| format!("The screen when it was switched off, {when}")),
         }

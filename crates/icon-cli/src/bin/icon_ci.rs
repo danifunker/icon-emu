@@ -28,6 +28,7 @@
 //!                                  IMG is its AT hard disk and it boots from it)
 //!   icon2-hd-save K FILE           write the Disk card's hard disk to FILE
 //!   icon2-type K 'TEXT'            type (\r = Enter)
+//!   icon2-mouse K DX DY [click]    move the trackball (+DY down) and click its button
 //!   icon2-screenshot K FILE.ppm    its screen (640x240, each line twice: 640x480)
 //!   icon2-screen K                 its text console, decoded (mode 0)
 //!
@@ -164,6 +165,10 @@ fn exec(sock: &mut UnixStream, reader: &mut BufReader<UnixStream>, words: &[Stri
             ("icon2".into(), a)
         }
         "icon2-type" => ("icon2-type".into(), json!({"k": num(1, 0), "text": unescape(&w(2))})),
+        "icon2-mouse" => {
+            let int = |i: usize| w(i).parse::<i64>().map_err(|_| format!("{:?}: expected a number", w(i)));
+            ("icon2-mouse".into(), json!({"k": num(1, 0), "dx": int(2)?, "dy": int(3)?, "click": w(4) == "click"}))
+        }
         "icon2-hd-save" => ("icon2-hd-save".into(), json!({"k": num(1, 0), "path": std::path::absolute(w(2)).map(|p| p.display().to_string()).unwrap_or(w(2))})),
         "icon2-screenshot" => ("icon2-screenshot".into(), json!({"k": num(1, 0), "path": w(2)})),
         "icon2-screen" => ("icon2-screen".into(), json!({"k": num(1, 0)})),

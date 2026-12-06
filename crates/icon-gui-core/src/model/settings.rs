@@ -22,6 +22,8 @@ pub struct Settings {
     pub kinds: Vec<String>,
     /// A solo ICON: the one machine, on its own.
     pub solo: bool,
+    /// An ICON2 network (release 5.00); with `solo`, a standalone ICON2.
+    pub icon2: bool,
     pub sound: bool,
     /// The fileserver's hard disk image, written back as the ICON changes it.
     pub hard_disk: Option<PathBuf>,
@@ -98,6 +100,7 @@ impl Default for Settings {
             workstations: 1,
             kinds: Vec::new(),
             solo: false,
+            icon2: false,
             sound: true,
             hard_disk: None,
             floppy: None,
