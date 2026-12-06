@@ -124,14 +124,17 @@ fi
 export COURSEWARE_PHASE=copy CW_DISK1="$1" CW_DISK2="$2" CW_TOUR="$3"
 export EXTRA="$0" MENU_SOURCES="$2"
 export USERS="admin:password:4:255.255 teacher:password:2:2.1 student:password:1:2.2"
-# The tour (its interface file is written above), and Spectricon by the launcher that is on the disk
-# (/school_board/spectricon starts /spectricon/progs/CONTROL.EXE; the first
-# disk's menu named a spec.exe it did not have). Foodfare (tandoffexec) is
-# left out by itself: only an empty folder of it is on either disk.
-export MENU_TOOLS="/oess/tourcntrl:TOUR OF THE UNIVERSE:micro_news:tour_bag:1045
-/school_board/spectricon:SPECTRICON:spec.exe:spec.bag"
+# The tour (its interface file is written above). Foodfare (tandoffexec)
+# is left out by itself: only an empty folder of it is on either disk.
+export MENU_TOOLS="/oess/tourcntrl:TOUR OF THE UNIVERSE:micro_news:tour_bag:1045"
 # Not on this disk: Grolier is a DOS program on CD-ROM (it wants a DOS work
-# disk and QDOS), and Show N' Tell's program, /user_cmds/snt, is on neither
-# school disk.
-export MENU_DROP="grolier showntell"
+# disk and QDOS); Show N' Tell's program, /user_cmds/snt, is on neither
+# school disk; QSPREAD's language and font files (/elsid.lib/qss.txt.e,
+# qss.txt.f, qss.font) are on neither either: it shows its credits, then
+# "GETC: File not open for read". Spectricon (spec.exe in the first disk's
+# menu, /school_board/spectricon on the disk) is copy-protected: its
+# CONTROL.EXE carries a licence record with the fingerprint of its own
+# directory entry and the school's fileserver serial number, so a copy says
+# "no access to run unit file". It needs its installer to run elsewhere.
+export MENU_DROP="grolier showntell qspread_ctl spec.exe"
 exec "$(dirname "$0")/make-500-disk.sh" "$1" "$4" "${5:-256}"
