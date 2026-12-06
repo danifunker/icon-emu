@@ -10,6 +10,16 @@ It emulates the ICON's 80186 main board well enough to run the original boot ROM
 
 The desktop app keeps its networks and preferences in `~/Library/Application Support/ICON Emulator` (macOS), `%APPDATA%\ICON Emulator` (Windows) or `~/.local/share/icon-emu` (Linux). **File > Delete This Network…** removes the open network and its machines; any network can also be deleted from its right-click menu in the sidebar. **File > Reset All Settings…** deletes every network and preference and starts again with one empty Default network. Neither one deletes your disk images, boot ROM files or printouts.
 
+**Screenshots and recordings.** The desktop app's toolbar, **Machine** menu and the screen's right-click menu can take a picture or a video of the machine on display:
+
+| Command | Mac | Windows, Linux | Result |
+|---|---|---|---|
+| **Copy Screenshot** | ⇧⌘C | Ctrl+Shift+C | on the clipboard |
+| **Save Screenshot** | ⇧⌘S | Ctrl+Shift+S | a PNG in `ICON Emulator` in your Pictures folder |
+| **Start Recording** / **Stop Recording** | ⇧⌘R | Ctrl+Shift+R | an MP4, with the machine's sound, in `ICON Emulator` in your Movies (Mac) or Videos folder |
+
+Screenshots have a bar giving the machine's name and the time, which the Machine menu can turn off. A recording stays with the machine it was started on, even if you look at another one, and ends when that machine is switched off. On Windows and Linux, recording needs [ffmpeg](https://ffmpeg.org/) (`winget install ffmpeg`, or your system's `ffmpeg` package); the Mac needs nothing extra. The web page has the same buttons under each machine.
+
 **The boot ROM:** the page's **Download ROM** button loads the ICON's **Rel 2.11** boot ROM, generously donated by [vintagecomputer.ca](https://vintagecomputer.ca/the-burroughs-icon-computer/). It is kept in the [rom-rel2.11 release](https://github.com/danifunker/icon-emu/releases/tag/rom-rel2.11), not in the source. You can also load your own.
 
 **No system software is included.** You need the ICON system diskettes, as disk images. The York University Computer Museum's set is the one these instructions follow.

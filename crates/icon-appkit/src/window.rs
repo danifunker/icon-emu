@@ -421,6 +421,11 @@ impl MainWindow {
         state.setIdentifier(Some(&ns(ids::STATUS)));
         state.setTextColor(Some(&NSColor::secondaryLabelColor()));
         let toast = label(mtm, "", 11.0);
+        // Long text is cut short; it must never push the window wider.
+        for (l, keep) in [(&state, 300.0), (&toast, 250.0)] {
+            l.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingTail);
+            l.setContentCompressionResistancePriority_forOrientation(keep, objc2_app_kit::NSLayoutConstraintOrientation::Horizontal);
+        }
         bar.addView_inGravity(&state, NSStackViewGravity::Leading);
         bar.addView_inGravity(&toast, NSStackViewGravity::Leading);
         let exit_keys = label(mtm, "", 11.0);
@@ -569,7 +574,11 @@ impl MainWindow {
             name.widthAnchor().constraintEqualToConstant(90.0).setActive(true);
             line.addArrangedSubview(&name);
             let value = label(mtm, &r.value, 12.0);
-            value.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingMiddle);
+            if r.label == "Location" {
+                crate::ui::show_whole(&value, 420.0);
+            } else {
+                value.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingMiddle);
+            }
             manual(&value);
             value.widthAnchor().constraintLessThanOrEqualToConstant(420.0).setActive(true);
             line.addArrangedSubview(&value);

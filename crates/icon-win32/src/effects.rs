@@ -9,8 +9,8 @@ use std::rc::Rc;
 use windows::core::{w, Interface, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
-use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
-use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW, SetClipboardData};
+use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{FileOpenDialog, FileSaveDialog, IFileDialog, IFileOpenDialog, IFileSaveDialog, FOS_ALLOWMULTISELECT, FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST, FOS_FILEMUSTEXIST, SIGDN_FILESYSPATH};
@@ -18,6 +18,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
 
 use icon_gui_core::controller::app::AppAction;
+use icon_gui_core::model::media::Screenshot;
 use icon_gui_core::controller::{Answer, ConfirmSpec, Effect, PickSpec, Severity, TextSpec};
 
 use crate::app;
@@ -53,6 +54,16 @@ pub fn run(effect: Effect) -> Option<AppAction> {
         Effect::CaptureMouse(on) => {
             crate::display::capture(on);
             app::with(|s| s.main.refresh(&s.app));
+            None
+        }
+        Effect::Reveal(path) => {
+            if let Err(e) = icon_gui_core::model::paths::reveal(&path) {
+                app::toast(&format!("Can't show {}: {e}", path.display()));
+            }
+            None
+        }
+        Effect::CopyImage(shot) => {
+            app::toast(if copy_image(&shot) { "Screenshot copied" } else { "The screenshot could not be copied" });
             None
         }
         Effect::Quit => {
@@ -296,6 +307,44 @@ fn ask(owner: HWND, spec: &TextSpec) -> Option<String> {
     }
     let r = result.borrow_mut().take().flatten();
     r
+}
+
+/// Put a screenshot on the clipboard: a bitmap, which every program takes,
+/// and the PNG, which those that know it prefer.
+fn copy_image(shot: &Screenshot) -> bool {
+    // A device-independent bitmap: a BITMAPINFOHEADER, then BGR rows from the
+    // bottom up, each padded to four bytes.
+    let stride = (shot.width * 3).next_multiple_of(4);
+    let mut dib = Vec::with_capacity(40 + stride * shot.height);
+    for v in [40u32, shot.width as u32, shot.height as u32, 1 | 24 << 16, 0, (stride * shot.height) as u32, 0, 0, 0, 0] {
+        dib.extend_from_slice(&v.to_le_bytes());
+    }
+    for row in shot.rgb.chunks_exact(shot.width * 3).rev() {
+        dib.extend(row.chunks_exact(3).flat_map(|p| [p[2], p[1], p[0]]));
+        dib.resize(dib.len().next_multiple_of(4), 0);
+    }
+    // SAFETY: each block is filled while locked; the clipboard owns it after
+    // SetClipboardData takes it.
+    unsafe {
+        let put = |format: u32, data: &[u8]| -> bool {
+            let Ok(h) = GlobalAlloc(GMEM_MOVEABLE, data.len()) else { return false };
+            let p = GlobalLock(h) as *mut u8;
+            if p.is_null() {
+                return false;
+            }
+            std::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len());
+            let _ = GlobalUnlock(h);
+            SetClipboardData(format, Some(windows::Win32::Foundation::HANDLE(h.0))).is_ok()
+        };
+        if OpenClipboard(app::main_hwnd()).is_err() {
+            return false;
+        }
+        let _ = EmptyClipboard();
+        let ok = put(8 /* CF_DIB */, &dib);
+        put(RegisterClipboardFormatW(w!("PNG")), &shot.png);
+        let _ = CloseClipboard();
+        ok
+    }
 }
 
 /// The clipboard's text, if it holds some.

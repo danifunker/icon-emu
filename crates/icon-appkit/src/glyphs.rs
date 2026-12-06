@@ -28,6 +28,10 @@ pub fn symbol(icon: Icon) -> &'static str {
         Icon::Rom => "cpu",
         Icon::Monitor => "display",
         Icon::Properties => "gearshape",
+        Icon::CopyScreenshot => "camera",
+        Icon::SaveScreenshot => "photo.badge.arrow.down",
+        Icon::Record => "record.circle",
+        Icon::Stop => "stop.circle.fill",
     }
 }
 

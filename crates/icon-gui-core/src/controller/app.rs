@@ -19,6 +19,8 @@ mod app_files;
 mod app_printer;
 #[path = "app_machine.rs"]
 mod app_machine;
+#[path = "app_media.rs"]
+mod app_media;
 #[path = "app_chrome.rs"]
 mod app_chrome;
 #[path = "app_props.rs"]
@@ -53,6 +55,9 @@ pub enum AppAction {
     NewHardDisk { mb: u32 },
     SaveHardDiskCopy,
     DetachHardDisk,
+    /// Show the hard disk's (or the diskette's) image file in the file manager.
+    ShowHardDisk,
+    ShowFloppy,
     InsertFloppy,
     NewFloppy,
     SaveFloppyCopy,
@@ -169,6 +174,14 @@ pub enum AppAction {
     StopTyping,
     /// The selected machine's screen fills the display (or not).
     SetFullScreen(bool),
+    // ---- Screenshots and recording (controller::app_media) ----
+    CopyScreenshot,
+    SaveScreenshot,
+    SetScreenshotStamp(bool),
+    ShowScreenshots,
+    /// Record the selected machine, or stop the recording there is.
+    ToggleRecording,
+    ShowRecording,
     // ---- Properties and right-click menus (controller::properties) ----
     OpenProperties(usize),
     CloseProperties,
@@ -203,7 +216,10 @@ pub enum AppAction {
 /// Front-panel lights, as `Network::lights` packs them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Lights {
+    /// Lit by the ROM's self-test: an error code, or a test under way.
     pub trouble: bool,
+    /// The same light, lit by the running system as it works.
+    pub working: bool,
     pub hard_disk: bool,
     pub floppy: bool,
     pub network_ready: bool,
@@ -279,6 +295,7 @@ pub struct AppController {
     nvram_window: Option<app_machine::NvramState>,
     typing: app_machine::TypingState,
     full_screen: bool,
+    media: app_media::MediaState,
     props: Option<app_props::PropsState>,
     /// Each machine's screen when it last powered off, and when.
     last_screens: Vec<Option<(Vec<u8>, String)>>,
@@ -448,6 +465,7 @@ impl AppController {
             printer: Default::default(),
             nvram_window: None,
             typing: Default::default(),
+            media: Default::default(),
             full_screen: false,
             props: None,
             last_screens: Vec::new(),
@@ -522,7 +540,7 @@ impl AppController {
 
     pub fn lights(&self, slot: usize) -> Lights {
         let l = self.net.lights(slot);
-        Lights { trouble: l & 1 != 0, hard_disk: l & 2 != 0, floppy: l & 4 != 0, network_ready: l & 8 != 0 }
+        Lights { trouble: l & 1 != 0, working: l & 16 != 0, hard_disk: l & 2 != 0, floppy: l & 4 != 0, network_ready: l & 8 != 0 }
     }
 
     /// Packets this node has sent or received (its coax light blinks on change).
@@ -543,6 +561,16 @@ impl AppController {
 
     pub fn floppy(&self) -> Option<String> {
         self.floppy.as_ref().map(DiskFile::name)
+    }
+
+    /// Where the hard disk's image file is, in full.
+    pub fn hard_disk_path(&self) -> Option<String> {
+        self.hard_disk.as_ref().map(|d| d.path.display().to_string())
+    }
+
+    /// Where the diskette's image file is, in full.
+    pub fn floppy_path(&self) -> Option<String> {
+        self.floppy.as_ref().map(|d| d.path.display().to_string())
     }
 
     /// The boot ROM in use, e.g. "Rel 2.11 (bundled)".
@@ -640,8 +668,8 @@ impl AppController {
                     fs_off()
                 }
             }
-            AppAction::SaveHardDiskCopy => Enabled::when(self.hard_disk.is_some(), || "No hard disk".into()),
-            AppAction::SaveFloppyCopy | AppAction::EjectFloppy => Enabled::when(self.floppy.is_some(), || "No diskette".into()),
+            AppAction::SaveHardDiskCopy | AppAction::ShowHardDisk => Enabled::when(self.hard_disk.is_some(), || "No hard disk".into()),
+            AppAction::SaveFloppyCopy | AppAction::EjectFloppy | AppAction::ShowFloppy => Enabled::when(self.floppy.is_some(), || "No diskette".into()),
             AppAction::UseBundledRom => Enabled::when(paths::bundled_rom().is_some(), || "This build has no boot ROM of its own".into()),
             AppAction::UseSameRom => {
                 Enabled::when(self.settings.fs_rom.is_some() || self.settings.ws_rom.is_some(), || "Every machine already uses the same ROM".into())
@@ -697,6 +725,12 @@ impl AppController {
                 Enabled::when(self.is_on(self.key_slot()), || "Power the machine on (and select it) first".into())
             }
             AppAction::StopTyping => Enabled::when(self.typing.job.is_some(), || "Nothing is being typed".into()),
+            AppAction::CopyScreenshot
+            | AppAction::SaveScreenshot
+            | AppAction::SetScreenshotStamp(_)
+            | AppAction::ShowScreenshots
+            | AppAction::ToggleRecording
+            | AppAction::ShowRecording => self.media_enabled(action),
             AppAction::SetFullScreen(on) => Enabled::when(!*on || self.is_on(self.selected), || "Power the machine on first".into()),
             AppAction::CloseNvram | AppAction::OpenTyping | AppAction::CloseTyping => Enabled::Yes,
             AppAction::OpenProperties(slot) | AppAction::ForMachine(slot, _) => Enabled::when(*slot < self.slots(), || "No such machine".into()),
@@ -844,6 +878,8 @@ impl AppController {
             cmd::NEW_HARD_DISK_LARGE => AppAction::NewHardDisk { mb: icon_core::lexicon::NEW_MB },
             cmd::SAVE_HARD_DISK_AS => AppAction::SaveHardDiskCopy,
             cmd::DETACH_HARD_DISK => AppAction::DetachHardDisk,
+            cmd::SHOW_HARD_DISK => AppAction::ShowHardDisk,
+            cmd::SHOW_FLOPPY => AppAction::ShowFloppy,
             cmd::INSERT_FLOPPY => AppAction::InsertFloppy,
             cmd::NEW_FLOPPY => AppAction::NewFloppy,
             cmd::SAVE_FLOPPY_AS => AppAction::SaveFloppyCopy,
@@ -855,6 +891,12 @@ impl AppController {
             cmd::SAME_ROM => AppAction::UseSameRom,
             cmd::RAM_512 => AppAction::SetRamKb(512),
             cmd::RAM_1024 => AppAction::SetRamKb(1024),
+            cmd::COPY_SCREENSHOT => AppAction::CopyScreenshot,
+            cmd::SAVE_SCREENSHOT => AppAction::SaveScreenshot,
+            cmd::SCREENSHOT_STAMP => AppAction::SetScreenshotStamp(!self.settings.screenshot_stamp),
+            cmd::SHOW_SCREENSHOTS => AppAction::ShowScreenshots,
+            cmd::RECORD | super::ids::light::RECORDING => AppAction::ToggleRecording,
+            cmd::SHOW_RECORDING => AppAction::ShowRecording,
             cmd::SOUND => AppAction::SetSound(!self.settings.sound),
             cmd::FILES => AppAction::OpenFiles,
             cmd::FILES_UP => AppAction::FilesUp,
@@ -1033,6 +1075,8 @@ impl AppController {
             cmd::SOUND => self.settings.sound,
             cmd::CAPTURE => self.captured.is_some(),
             cmd::POWER => self.is_on(self.selected),
+            cmd::RECORD => self.recording().is_some(),
+            cmd::SCREENSHOT_STAMP => self.settings.screenshot_stamp,
             cmd::PRINT_ONLINE => self.settings.printer_online,
             cmd::FULL_SCREEN => self.full_screen,
             cmd::COPY_REPLACE => self.files().and_then(|f| f.copy.as_ref()).is_some_and(|c| c.replace),
@@ -1059,6 +1103,8 @@ impl AppController {
     /// Write every changed disk back; for the shell's terminate path.
     pub fn shutdown(&mut self) {
         let mut fx = Vec::new();
+        self.stop_recording();
+        self.finish_recordings(true, &mut fx);
         self.sync_disks(&mut fx);
         self.save_settings();
     }
@@ -1189,6 +1235,9 @@ impl AppController {
             }
             if slot == FILESERVER {
                 self.sync_disks(fx);
+            }
+            if self.recording() == Some(slot) {
+                self.stop_recording();
             }
             self.keep_last_screen(slot);
             self.net.power_off(slot);
@@ -1552,6 +1601,8 @@ impl AppController {
                 self.settings.hard_disk = None;
                 self.save_settings();
             }
+            AppAction::ShowHardDisk => fx.extend(self.hard_disk.as_ref().map(|d| Effect::Reveal(d.path.clone()))),
+            AppAction::ShowFloppy => fx.extend(self.floppy.as_ref().map(|d| Effect::Reveal(d.path.clone()))),
             AppAction::InsertFloppy => fx.push(Effect::PickFile(image_filters(PickSpec::open(PICK_FD_INSERT, "Insert Diskette Image")))),
             AppAction::NewFloppy => fx.push(Effect::PickFile(PickSpec::save(PICK_FD_NEW, "New Blank Diskette (640K, QNX-formatted)", "blank-640k.img"))),
             AppAction::SaveFloppyCopy => {
@@ -1807,8 +1858,17 @@ impl AppController {
                     fx.extend(self.apply(a));
                 }
             }
+            AppAction::CopyScreenshot
+            | AppAction::SaveScreenshot
+            | AppAction::SetScreenshotStamp(_)
+            | AppAction::ShowScreenshots
+            | AppAction::ToggleRecording
+            | AppAction::ShowRecording => self.media_action(action, &mut fx),
             AppAction::RequestQuit => {
                 self.release_capture(&mut fx);
+                self.stop_recording();
+                self.finish_recordings(true, &mut fx);
+                fx.retain(|e| !matches!(e, Effect::Toast(_)));
                 self.sync_disks(&mut fx);
                 for slot in 0..self.slots() {
                     if self.is_on(slot) {
@@ -1822,22 +1882,29 @@ impl AppController {
         fx
     }
 
+    /// The rate sound is mixed at: the output device's, if there is one.
+    fn audio_rate(&self) -> u32 {
+        #[cfg(feature = "audio")]
+        if let Some(a) = &self.audio {
+            return a.rate();
+        }
+        48_000
+    }
+
     fn tick_frame(&mut self) -> Vec<Effect> {
         let mut fx = Vec::new();
+        self.finish_recordings(false, &mut fx);
         if (0..self.slots()).all(|s| !self.is_on(s)) {
             return fx;
         }
         self.net.run_frame();
+        let rate = self.audio_rate();
+        let (_mix, of_recorded) = self.net.audio_and(rate, self.recording());
+        self.record_frame(&of_recorded, rate);
         #[cfg(feature = "audio")]
-        {
-            let rate = self.audio.as_ref().map(|a| a.rate()).unwrap_or(48_000);
-            let samples = self.net.audio(rate);
-            if let (Some(a), true) = (&self.audio, self.settings.sound) {
-                a.push(&samples);
-            }
+        if let (Some(a), true) = (&self.audio, self.settings.sound) {
+            a.push(&_mix);
         }
-        #[cfg(not(feature = "audio"))]
-        self.net.audio(48_000);
         let now = Instant::now();
         if now.duration_since(self.last_repeat) >= REPEAT_EVERY {
             self.last_repeat = now;
@@ -1916,7 +1983,8 @@ mod tests {
         for id in [
             cmd::POWER, cmd::ADD_WORKSTATION, cmd::ADD_ICON2_WORKSTATION, cmd::REMOVE_WORKSTATION, cmd::CAPTURE, cmd::OPEN_HARD_DISK,
             cmd::NEW_HARD_DISK_10, cmd::NEW_HARD_DISK_64, cmd::NEW_HARD_DISK_LARGE, cmd::SAVE_HARD_DISK_AS, cmd::DETACH_HARD_DISK,
-            cmd::INSERT_FLOPPY, cmd::NEW_FLOPPY, cmd::SAVE_FLOPPY_AS, cmd::EJECT_FLOPPY, cmd::CHOOSE_ROM,
+            cmd::SHOW_HARD_DISK, cmd::SHOW_FLOPPY, cmd::COPY_SCREENSHOT, cmd::SAVE_SCREENSHOT, cmd::SCREENSHOT_STAMP,
+            cmd::SHOW_SCREENSHOTS, cmd::RECORD, cmd::SHOW_RECORDING, cmd::INSERT_FLOPPY, cmd::NEW_FLOPPY, cmd::SAVE_FLOPPY_AS, cmd::EJECT_FLOPPY, cmd::CHOOSE_ROM,
             cmd::BUNDLED_ROM, cmd::RAM_512, cmd::RAM_1024, cmd::SOUND, cmd::DELETE_NETWORK, cmd::RESET_SETTINGS,
         ] {
             assert!(a.action_for(id).is_some(), "{id}");
@@ -2312,6 +2380,89 @@ mod tests {
         assert_eq!(a.action_for(&last[1].id), Some(AppAction::OpenProperties(0)));
         assert_eq!(a.action_for(&on_machine(1, crate::controller::ids::cmd::CAPTURE)), Some(AppAction::ForMachine(1, "cmd.capture".into())));
         assert_eq!(a.screen_menu().submenus[0].1.len(), crate::controller::keys::STRIP.len());
+    }
+
+    #[test]
+    fn the_disks_full_paths_are_shown_and_lead_to_the_files() {
+        use crate::controller::ids::cmd;
+        let dir = temp_dir("paths");
+        let mut a = app();
+        assert!(!a.enabled(&AppAction::ShowHardDisk).is_yes());
+        assert!(!a.summary().rows.iter().any(|r| r.label == "Location"));
+        let hd = dir.join("a-disk.img");
+        std::fs::write(&hd, disks::blank_hard_disk_10mb()).unwrap();
+        a.hard_disk = Some(DiskFile::read(&hd).unwrap());
+        let full = hd.display().to_string();
+        let row = a.summary().rows.into_iter().find(|r| r.label == "Location").unwrap();
+        assert_eq!((row.value.as_str(), row.action.unwrap().1.as_str()), (full.as_str(), cmd::SHOW_HARD_DISK));
+        a.apply(AppAction::OpenProperties(0));
+        let storage = a.properties().unwrap().sections.into_iter().find(|s| s.id == "storage").unwrap();
+        assert!(storage.fields.iter().any(|f| matches!(&f.kind, crate::controller::properties::FieldKind::Path { value, .. } if *value == full)));
+        assert!(a.status_bar().lights[0].tooltip.contains(&full));
+        assert_eq!(a.apply(AppAction::ShowHardDisk), vec![Effect::Reveal(hd)]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The bundled ROM's self-test is enough of a picture to capture.
+    #[test]
+    fn screenshots_and_recordings_of_a_running_machine() {
+        use crate::controller::ids::{cmd, light};
+        let dir = temp_dir("media");
+        let (mut a, _) = AppController::with_settings_file(dir.join("data/settings.json"));
+        a.media.screenshots = dir.join("pics");
+        a.media.recordings = dir.join("films");
+        // Off: nothing to capture, and the reason is said.
+        for id in [cmd::COPY_SCREENSHOT, cmd::SAVE_SCREENSHOT, cmd::RECORD, cmd::SHOW_RECORDING] {
+            assert!(!a.state(id).0.is_yes(), "{id}");
+        }
+        assert_eq!((a.menu_label(cmd::POWER), a.menu_label(cmd::RECORD)), (Some("Power On"), Some("Start Recording")));
+        // An ICON2 boots the ROM built into icon-core, so this needs no file.
+        a.apply(AppAction::AddIcon2Workstation);
+        let slot = a.slots() - 1;
+        a.apply(AppAction::Select(slot));
+        a.apply(AppAction::Power(slot));
+        assert!(a.is_on(slot));
+        assert_eq!(a.menu_label(cmd::POWER), Some("Power Off"));
+        for _ in 0..30 {
+            a.tick_frame();
+        }
+        let fx = a.apply(AppAction::CopyScreenshot);
+        assert!(matches!(&fx[..], [Effect::CopyImage(s)] if (s.width, s.height) == (1280, 1008)), "{fx:?}");
+        a.apply(AppAction::SetScreenshotStamp(false));
+        a.apply(AppAction::SaveScreenshot);
+        a.apply(AppAction::SaveScreenshot);
+        let pics: Vec<_> = std::fs::read_dir(dir.join("pics")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        assert_eq!(pics.len(), 2, "{pics:?}");
+        assert!(pics.iter().all(|p| p.starts_with("ICON2 workstation") && p.ends_with(".png")), "{pics:?}");
+
+        let fx = a.apply(AppAction::ToggleRecording);
+        if a.recording().is_none() {
+            assert!(matches!(&fx[..], [Effect::Alert { message, .. }] if message.contains("ffmpeg")), "{fx:?}");
+            std::fs::remove_dir_all(&dir).ok();
+            return; // Linux or Windows without ffmpeg
+        }
+        for _ in 0..90 {
+            a.tick_frame();
+        }
+        assert_eq!(a.menu_label(cmd::RECORD), Some("Stop Recording"));
+        assert!(a.status_bar().state.starts_with("● Recording 0:01 · "));
+        assert_eq!(a.status_bar().lights[0].id, light::RECORDING);
+        // It stays with its machine, and ends when that is switched off.
+        a.apply(AppAction::Select(0));
+        assert!(a.recording_text().unwrap().contains("ICON2 workstation"));
+        assert!(a.state(cmd::RECORD).0.is_yes(), "it can be stopped from here");
+        a.apply(AppAction::Power(slot));
+        assert_eq!(a.recording(), None);
+        let mut fx = Vec::new();
+        a.finish_recordings(true, &mut fx);
+        assert!(matches!(&fx[..], [Effect::Toast(t)] if t.starts_with("Saved ICON2 workstation")), "{fx:?}");
+        let fx = a.apply(AppAction::ShowRecording);
+        assert!(matches!(&fx[..], [Effect::Reveal(p)] if p.starts_with(dir.join("films")) && std::fs::metadata(p).unwrap().len() > 1000), "{fx:?}");
+        // The preference is kept.
+        drop(a);
+        let (a, _) = AppController::with_settings_file(dir.join("data/settings.json"));
+        assert!(!a.checked(cmd::SCREENSHOT_STAMP));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     fn temp_dir(tag: &str) -> PathBuf {

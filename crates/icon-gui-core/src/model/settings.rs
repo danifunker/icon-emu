@@ -39,6 +39,8 @@ pub struct Settings {
     /// The capture notice has been shown and answered once.
     #[serde(default)]
     pub capture_explained: bool,
+    /// Screenshots get a bar with the machine's name and the time.
+    pub screenshot_stamp: bool,
 }
 
 /// How a printout looks (`icon_printer::Options`).
@@ -108,6 +110,7 @@ impl Default for Settings {
             printer_online: true,
             print_look: PrintLook::default(),
             capture_explained: false,
+            screenshot_stamp: true,
         }
     }
 }

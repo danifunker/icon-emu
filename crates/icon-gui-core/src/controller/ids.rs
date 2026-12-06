@@ -70,10 +70,13 @@ pub mod cmd {
     pub const NEW_HARD_DISK_LARGE: &str = "cmd.hd-new-large";
     pub const SAVE_HARD_DISK_AS: &str = "cmd.hd-save-as";
     pub const DETACH_HARD_DISK: &str = "cmd.hd-detach";
+    /// Show the image file in the Finder (Explorer, the file manager).
+    pub const SHOW_HARD_DISK: &str = "cmd.hd-show";
     pub const INSERT_FLOPPY: &str = "cmd.fd-insert";
     pub const NEW_FLOPPY: &str = "cmd.fd-new";
     pub const SAVE_FLOPPY_AS: &str = "cmd.fd-save-as";
     pub const EJECT_FLOPPY: &str = "cmd.fd-eject";
+    pub const SHOW_FLOPPY: &str = "cmd.fd-show";
     pub const CHOOSE_ROM: &str = "cmd.rom-choose";
     pub const BUNDLED_ROM: &str = "cmd.rom-bundled";
     pub const CHOOSE_ROM_FS: &str = "cmd.rom-fileserver";
@@ -109,6 +112,14 @@ pub mod cmd {
     /// Edit > Paste: the shell reads the clipboard and sends `AppAction::Paste`.
     pub const PASTE: &str = "cmd.paste";
     pub const FULL_SCREEN: &str = "cmd.full-screen";
+    pub const COPY_SCREENSHOT: &str = "cmd.screenshot-copy";
+    pub const SAVE_SCREENSHOT: &str = "cmd.screenshot-save";
+    /// The machine's name and the time under each screenshot (a toggle).
+    pub const SCREENSHOT_STAMP: &str = "cmd.screenshot-stamp";
+    pub const SHOW_SCREENSHOTS: &str = "cmd.screenshots-show";
+    /// Start or stop recording.
+    pub const RECORD: &str = "cmd.record";
+    pub const SHOW_RECORDING: &str = "cmd.recording-show";
     /// Properties of the selected machine.
     pub const PROPERTIES: &str = "cmd.properties";
     pub const FILES_OPEN: &str = "files.open";
@@ -177,4 +188,6 @@ pub mod light {
     pub const NETWORK: &str = "light.network";
     pub const CAPTURE: &str = "light.capture";
     pub const TROUBLE: &str = "light.trouble";
+    /// Only while recording; clicking it stops.
+    pub const RECORDING: &str = "light.recording";
 }

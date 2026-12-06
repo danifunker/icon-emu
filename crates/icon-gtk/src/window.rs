@@ -46,7 +46,7 @@ pub struct MainWindow {
     leading: gtk::Box,
     trailing: gtk::Box,
     tools: Vec<(String, gtk::Widget)>,
-    tool_ids: Vec<&'static str>,
+    tool_ids: Vec<(&'static str, Icon)>,
     list: gtk::ListBox,
     /// What the library shows, by row.
     rows: Rc<RefCell<Vec<LibraryItem>>>,
@@ -281,14 +281,15 @@ impl MainWindow {
             self.trailing.append(&w);
             self.tools.push((it.id.to_string(), w));
         }
-        self.tool_ids = model.leading.iter().chain(&model.trailing).map(|i| i.id).collect();
+        self.tool_ids = model.leading.iter().chain(&model.trailing).map(|i| (i.id, i.icon)).collect();
     }
 
     /// Everything but the screen's pixels, after an action changed state.
     pub fn refresh(&mut self, ctl: &AppController) {
         // The toolbar: tooltips, enabled, pressed.
         let model = ctl.toolbar();
-        if !model.leading.iter().chain(&model.trailing).map(|i| i.id).eq(self.tool_ids.iter().copied()) {
+        // The icons too: Record becomes Stop.
+        if !model.leading.iter().chain(&model.trailing).map(|i| (i.id, i.icon)).eq(self.tool_ids.iter().copied()) {
             self.build_toolbar(&model);
         }
         for it in model.leading.iter().chain(&model.trailing) {
@@ -519,7 +520,13 @@ impl MainWindow {
             grid.attach(&k, 0, i as i32, 1, 1);
             let v = gtk::Label::new(Some(&row.value));
             v.set_xalign(0.0);
-            v.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            if row.label == "Location" {
+                // The whole path, on as many lines as it takes.
+                v.set_wrap(true);
+                v.set_wrap_mode(gtk::pango::WrapMode::Char);
+            } else {
+                v.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            }
             v.set_max_width_chars(48);
             v.set_selectable(true);
             v.set_tooltip_text(Some(&row.value));

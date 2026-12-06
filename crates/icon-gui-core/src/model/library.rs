@@ -23,11 +23,13 @@ pub struct Prefs {
     pub collapsed: Vec<String>,
     /// The capture notice has been shown and answered once.
     pub capture_explained: bool,
+    /// Screenshots get a bar with the machine's name and the time.
+    pub screenshot_stamp: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { network: None, sound: true, print_look: PrintLook::default(), collapsed: Vec::new(), capture_explained: false }
+        Self { network: None, sound: true, print_look: PrintLook::default(), collapsed: Vec::new(), capture_explained: false, screenshot_stamp: true }
     }
 }
 
@@ -186,6 +188,7 @@ impl Library {
             print_look: table.remove("print_look").and_then(|v| v.try_into().ok()).unwrap_or_default(),
             collapsed: Vec::new(),
             capture_explained: false,
+            screenshot_stamp: true,
         };
         let mut loaded = NetworkConfig::from_table(table).ok()?;
         loaded.config.network.name = Some("Default network".into());
@@ -250,6 +253,7 @@ impl Settings {
             printer_online: c.fileserver.printer_online,
             print_look: prefs.print_look,
             capture_explained: prefs.capture_explained,
+            screenshot_stamp: prefs.screenshot_stamp,
         }
     }
 
@@ -278,7 +282,7 @@ impl Settings {
     }
 
     pub fn prefs(&self, network: &str, collapsed: Vec<String>) -> Prefs {
-        Prefs { network: Some(network.to_string()), sound: self.sound, print_look: self.print_look, collapsed, capture_explained: self.capture_explained }
+        Prefs { network: Some(network.to_string()), sound: self.sound, print_look: self.print_look, collapsed, capture_explained: self.capture_explained, screenshot_stamp: self.screenshot_stamp }
     }
 }
 

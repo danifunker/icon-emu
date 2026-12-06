@@ -66,6 +66,12 @@
   .keystrip button[aria-pressed="true"] { background: var(--amber); border-color: #b97516; }
   .keystrip button[aria-pressed="true"] span { color: #2b2210; }
   .console.collapsed + .keystrip { display: none; }
+  .media { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
+  .media button { padding: 4px 10px; border-radius: 5px; border: 1px solid #9d957f; background: linear-gradient(#f3eee2, #ddd5c2);
+                  color: #2b2a26; font: 600 11.5px/1.3 system-ui, sans-serif; cursor: pointer; }
+  .media button:disabled { opacity: .5; cursor: default; }
+  .media button.recording { background: #b3261e; border-color: #7d1712; color: #fff; }
+  .media span { font: 12px system-ui, sans-serif; color: #5f5a50; }
   .kbd { margin-top: 12px; height: 26px; background: linear-gradient(#cfc8b5, #bdb5a0); border-radius: 6px;
          border: 1px solid var(--beige-edge); display: flex; align-items: center; justify-content: flex-end; padding: 0 12px; }
   .ball { width: 18px; height: 18px; border-radius: 50%; background: radial-gradient(circle at 35% 35%, #8a8a8a, #2d2d2d); }
@@ -247,7 +253,8 @@
   <header>
     <h1>ICON Network</h1>
     <span class="sub"><b>Default network</b> · a LEXICON fileserver and ICON workstations on one ICONET segment.</span>
-    <label class="sub" style="margin-left:auto"><input id="sound" type="checkbox" checked> sound</label>
+    <label class="sub" style="margin-left:auto" title="A bar under each screenshot says which machine it is and when"><input id="shot-stamp" type="checkbox" checked> name and time on screenshots</label>
+    <label class="sub"><input id="sound" type="checkbox" checked> sound</label>
     <span id="build" class="sub"></span>
   </header>
 

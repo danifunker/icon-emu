@@ -84,11 +84,18 @@ fn menus() -> Vec<(&'static str, Vec<Item>)> {
         (
             "&Machine",
             vec![
-                Cmd("&Power On or Off", cmd::POWER, ctrl(b'P')),
+                Cmd("&Power On", cmd::POWER, ctrl(b'P')),
                 Cmd("&Capture Keyboard and Mouse", cmd::CAPTURE, ctrl(b'K')),
                 Cmd("&Full Screen", cmd::FULL_SCREEN, Some(Keys(true, false, true, b'F' as u16))),
                 Cmd("&NVRAM Settings…", cmd::NVRAM, None),
                 Cmd("P&roperties…", cmd::PROPERTIES, ctrl(b'I')),
+                Sep,
+                Cmd("Copy Screensho&t", cmd::COPY_SCREENSHOT, ctrl_shift(b'C')),
+                Cmd("Sa&ve Screenshot", cmd::SAVE_SCREENSHOT, ctrl_shift(b'S')),
+                Cmd("Show Screenshots", cmd::SHOW_SCREENSHOTS, None),
+                Cmd("Name and Time on Screenshots", cmd::SCREENSHOT_STAMP, None),
+                Cmd("Start Recor&ding", cmd::RECORD, ctrl_shift(b'R')),
+                Cmd("Show &Last Recording", cmd::SHOW_RECORDING, None),
                 Sep,
                 Cmd("&Add Workstation", cmd::ADD_WORKSTATION, None),
                 Cmd("Add ICON&2 Workstation (release 5.00)", cmd::ADD_ICON2_WORKSTATION, None),
@@ -181,6 +188,11 @@ pub fn bar() -> HMENU {
     }
 }
 
+/// The label with the key that picks it in the Machine menu.
+fn mnemonic(label: &str) -> String {
+    label.replacen("Power", "&Power", 1).replacen("Recording", "Recor&ding", 1)
+}
+
 /// WM_INITMENUPOPUP: each item enabled and checked as the controller says.
 pub fn init_popup(menu: HMENU) {
     unsafe {
@@ -207,6 +219,18 @@ pub fn init_popup(menu: HMENU) {
                 ),
                 _ => app::state_of(&id),
             };
+            // "Power On" or "Power Off": the label says it, no check mark.
+            let label = app::with(|s| s.app.menu_label(&id)).flatten();
+            let checked = checked && label.is_none();
+            if let Some(l) = label {
+                let keys = menus().into_iter().flat_map(|(_, items)| items).find_map(|it| match it {
+                    Item::Cmd(_, i, Some(k)) if i == id => Some(shortcut_text(k)),
+                    _ => None,
+                });
+                let mut w = wide(&format!("{}{}", mnemonic(l), keys.map(|k| format!("\t{k}")).unwrap_or_default()));
+                let info = MENUITEMINFOW { cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32, fMask: MIIM_STRING, dwTypeData: windows::core::PWSTR(w.as_mut_ptr()), ..Default::default() };
+                let _ = SetMenuItemInfoW(menu, cmd_n, false, &info);
+            }
             let _ = EnableMenuItem(menu, cmd_n, if enabled.is_yes() { MF_ENABLED } else { MF_GRAYED });
             let _ = CheckMenuItem(menu, cmd_n, if checked { MF_CHECKED.0 } else { MF_UNCHECKED.0 });
             REASONS.with(|r| {

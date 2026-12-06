@@ -3,8 +3,8 @@
 //! tick the machines underneath.
 
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSApplication, NSModalResponseOK, NSOpenPanel, NSSavePanel};
-use objc2_foundation::{NSArray, NSString};
+use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSApplication, NSModalResponseOK, NSOpenPanel, NSPasteboard, NSPasteboardTypePNG, NSSavePanel};
+use objc2_foundation::{NSArray, NSData, NSString};
 
 use icon_gui_core::controller::app::AppAction;
 use icon_gui_core::controller::{Answer, Effect, Severity};
@@ -96,6 +96,19 @@ pub fn run(mtm: MainThreadMarker, effect: Effect) -> Option<AppAction> {
         }
         Effect::CaptureMouse(on) => {
             crate::display::capture_mouse(on);
+            None
+        }
+        Effect::Reveal(path) => {
+            if let Err(e) = icon_gui_core::model::paths::reveal(&path) {
+                crate::app::toast(&format!("Can't show {}: {e}", path.display()));
+            }
+            None
+        }
+        Effect::CopyImage(shot) => {
+            let pb = NSPasteboard::generalPasteboard();
+            pb.clearContents();
+            let ok = pb.setData_forType(Some(&NSData::with_bytes(&shot.png)), unsafe { NSPasteboardTypePNG });
+            crate::app::toast(if ok { "Screenshot copied" } else { "The screenshot could not be copied" });
             None
         }
         Effect::Quit => {

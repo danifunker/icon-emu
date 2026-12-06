@@ -11,6 +11,7 @@ use crate::controller::ids::{self, cmd};
 use crate::controller::keys::STRIP;
 use crate::controller::properties::{Field, FieldKind, Menu, MenuEntry, PropertiesView, Section};
 use crate::controller::Enabled;
+use crate::model::paths::REVEAL_LABEL;
 
 /// The Properties window's state.
 #[derive(Debug, Clone, Default)]
@@ -92,8 +93,12 @@ impl AppController {
         }
         let on = self.is_on(slot);
         let mut m = Menu::default();
+        // The label says what it does; a checkmark beside "Power Off" while
+        // the machine runs would read as "it is off".
+        let mut power = self.entry(ids::power(slot), if on { "Power Off" } else { "Power On" });
+        power.checked = false;
         m.sections.push(vec![
-            self.entry(ids::power(slot), if on { "Power Off" } else { "Power On" }),
+            power,
             self.entry_if(on_machine(slot, cmd::CAPTURE), "Capture Keyboard and Mouse", on, "Power it on first"),
             self.entry_if(on_machine(slot, cmd::FULL_SCREEN), "Full Screen", on, "Power it on first"),
         ]);
@@ -103,6 +108,7 @@ impl AppController {
                 self.entry(cmd::PRINTER, "Printer and Printouts…"),
                 self.entry(cmd::INSERT_FLOPPY, "Insert Diskette…"),
                 self.entry(cmd::EJECT_FLOPPY, "Eject Diskette"),
+                self.entry(cmd::SHOW_HARD_DISK, format!("Hard Disk: {REVEAL_LABEL}")),
             ]);
         }
         m.sections.push(vec![self.entry(ids::nvram(slot), "NVRAM Settings…"), self.entry(ids::properties(slot), "Properties…")]);
@@ -118,6 +124,9 @@ impl AppController {
         let mut m = Menu::default();
         m.sections.push(vec![self.entry_if(cmd::PASTE, "Paste", self.is_on(s), "Power it on first"), self.entry(cmd::TYPE_TEXT, "Type Text…")]);
         m.sections.push(vec![self.entry(cmd::CAPTURE, "Capture Keyboard and Mouse"), self.entry(cmd::FULL_SCREEN, "Full Screen")]);
+        let mut record = self.entry(cmd::RECORD, self.menu_label(cmd::RECORD).unwrap_or_default());
+        record.checked = false; // the label says it
+        m.sections.push(vec![self.entry(cmd::COPY_SCREENSHOT, "Copy Screenshot"), self.entry(cmd::SAVE_SCREENSHOT, "Save Screenshot"), record]);
         m.sections.push(vec![self.entry(ids::nvram(s), "NVRAM Settings…"), self.entry(ids::properties(s), "Properties…")]);
         m.submenus.push(("ICON Keys".into(), STRIP.iter().map(|k| self.entry_if(k.id, format!("{}  ({})", k.label, k.host), self.is_on(s), "Power it on first")).collect()));
         m
@@ -202,13 +211,14 @@ impl AppController {
         });
 
         if fs {
+            let at = |id: &str, path: Option<String>, show: &str| path.map(|value| Field::new(id, "Location", FieldKind::Path { value, buttons: vec![(REVEAL_LABEL.into(), show.into())] }));
             sections.push(Section {
                 id: "storage",
                 title: "Storage",
                 summary: self.hard_disk().unwrap_or_else(|| "no hard disk".into()),
                 icon: Icon::HardDisk,
-                fields: vec![
-                    Field::new(
+                fields: [
+                    Some(Field::new(
                         "prop.hard-disk",
                         "Hard disk",
                         FieldKind::Path {
@@ -223,8 +233,9 @@ impl AppController {
                             ],
                         },
                     )
-                    .help("An image file; what the ICON writes is written back to it. Changed only while the fileserver is off."),
-                    Field::new(
+                    .help("An image file; what the ICON writes is written back to it. Changed only while the fileserver is off.")),
+                    at("prop.hard-disk-at", self.hard_disk_path(), cmd::SHOW_HARD_DISK),
+                    Some(Field::new(
                         "prop.diskette",
                         "Diskette",
                         FieldKind::Path {
@@ -236,8 +247,9 @@ impl AppController {
                                 ("Save a Copy…".into(), cmd::SAVE_FLOPPY_AS.into()),
                             ],
                         },
-                    ),
-                    Field::new(
+                    )),
+                    at("prop.diskette-at", self.floppy_path(), cmd::SHOW_FLOPPY),
+                    Some(Field::new(
                         "prop.files",
                         "",
                         FieldKind::Buttons(if self.settings.solo {
@@ -250,8 +262,11 @@ impl AppController {
                         "Solo use (4.10.05): patches the fileserver kernel so House's editor and other large programs run and QDOS shows MS-DOS, and starts the workstation tasks, speech and ICON keyboard mode. Release 5.00 (1 MB): starts ICON-LOOK on this machine, without the 300K disk cache. The originals are kept."
                     } else {
                         ""
-                    }),
-                ],
+                    })),
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
             });
             let look = self.settings.print_look;
             let count = self.printer.printouts.len();

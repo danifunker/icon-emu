@@ -471,6 +471,11 @@ pub fn strip(id: &str) {
     }
 }
 
+/// What a menu item that does one thing or the other says now.
+pub fn menu_label(id: &str) -> Option<&'static str> {
+    with(|s| s.app.menu_label(id)).flatten()
+}
+
 /// Whether a menu item is enabled, and whether it shows a checkmark.
 pub fn state_of(id: &str) -> (bool, bool) {
     with(|s| match s.app.action_for(id) {

@@ -31,6 +31,11 @@ pub enum Icon {
     Monitor,
     /// A machine's Properties window.
     Properties,
+    CopyScreenshot,
+    SaveScreenshot,
+    Record,
+    /// Stop recording.
+    Stop,
 }
 
 /// A toolbar button, or a button with a menu (`menu` not empty).
@@ -147,6 +152,10 @@ impl Icon {
             Icon::Rom => svg!("rom"),
             Icon::Monitor => svg!("monitor"),
             Icon::Properties => svg!("properties"),
+            Icon::CopyScreenshot => svg!("copy-screenshot"),
+            Icon::SaveScreenshot => svg!("save-screenshot"),
+            Icon::Record => svg!("record"),
+            Icon::Stop => svg!("stop"),
         }
     }
 }
@@ -313,11 +322,19 @@ pub fn menu_bar() -> Vec<MenuBarMenu> {
         MenuBarMenu {
             title: "Machine",
             items: vec![
-                check("Power On or Off", cmd::POWER, Shortcut::ctrl('P')),
+                // These two say what they do now (`AppController::menu_label`).
+                c("Power On or Off", cmd::POWER, Shortcut::ctrl('P')),
                 check("Capture Keyboard and Mouse", cmd::CAPTURE, Shortcut::ctrl('K')),
                 check("Full Screen", cmd::FULL_SCREEN, Shortcut::ctrl_alt('F')),
                 c("NVRAM Settings…", cmd::NVRAM, None),
                 c("Properties…", cmd::PROPERTIES, Shortcut::ctrl('I')),
+                Sep,
+                c("Copy Screenshot", cmd::COPY_SCREENSHOT, Shortcut::ctrl_shift('C')),
+                c("Save Screenshot", cmd::SAVE_SCREENSHOT, Shortcut::ctrl_shift('S')),
+                c("Show Screenshots", cmd::SHOW_SCREENSHOTS, None),
+                check("Name and Time on Screenshots", cmd::SCREENSHOT_STAMP, None),
+                c("Start or Stop Recording", cmd::RECORD, Shortcut::ctrl_shift('R')),
+                c("Show Last Recording", cmd::SHOW_RECORDING, None),
                 Sep,
                 c("Add Workstation", cmd::ADD_WORKSTATION, None),
                 c("Add ICON2 Workstation (release 5.00)", cmd::ADD_ICON2_WORKSTATION, None),
@@ -413,7 +430,7 @@ mod tests {
     #[test]
     fn every_icon_and_glyph_is_an_svg() {
         use Icon::*;
-        for i in [Power, Capture, FullScreen, Keys, Diskette, HardDisk, Files, Printer, Nvram, Network, Trouble, Fileserver, Workstation, Add, Remove, Rom, Monitor, Properties] {
+        for i in [Power, Capture, FullScreen, Keys, Diskette, HardDisk, Files, Printer, Nvram, Network, Trouble, Fileserver, Workstation, Add, Remove, Rom, Monitor, Properties, CopyScreenshot, SaveScreenshot, Record, Stop] {
             assert!(i.svg().starts_with("<svg") && i.svg().contains("viewBox=\"0 0 24 24\""), "{i:?}");
         }
         use Glyph as G;
