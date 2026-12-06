@@ -545,15 +545,14 @@ f_30:   call sysword
 f_31:   call sysword
         mov ax, [es:bx + 80h]
         jmp out
-; fn 32h (&a, &b): the trackball position, +82h then +80h.
+; fn 32h (&a, &b): the trackball position, +82h then +80h; AX = +80h too.
 f_32:   call sysword
         mov ax, [es:bx + 82h]
         mov di, [bp + 0Eh]
         mov [di], ax
-        mov ax, [es:bx + 80h]
-        mov di, [bp + 10h]
-        mov [di], ax
-        xor ax, ax
+        mov ax, [es:bx + 80h]   ; Y is also the answer: misl.icon3r leaves it in
+        mov di, [bp + 10h]      ; AX, and the ICON programs' /sys/win_mgr takes
+        mov [di], ax            ; its Y from there (code 35ED-35F3)
         jmp out
 ; Kernel calls, shaped like the C stubs (argument above the return address).
 k70_4:  mov ax, 4
