@@ -15,6 +15,7 @@ use objc2_foundation::{NSNotification, NSRunLoop, NSRunLoopCommonModes, NSTimer}
 
 use icon_gui_core::controller::app::{AppAction, AppController};
 use icon_gui_core::controller::keys::STRIP;
+use icon_gui_core::controller::pacer::FramePacer;
 use icon_gui_core::controller::script::{self, Step};
 use icon_gui_core::controller::{Answer, Controller, Effect};
 
@@ -45,6 +46,8 @@ thread_local! {
     static DELEGATE: RefCell<Option<Retained<Delegate>>> = const { RefCell::new(None) };
     static TARGET: RefCell<Option<Retained<Target>>> = const { RefCell::new(None) };
     static TIMER: RefCell<Option<Retained<NSTimer>>> = const { RefCell::new(None) };
+    /// When the next frame is due.
+    static PACER: RefCell<FramePacer> = RefCell::new(FramePacer::new());
     /// Test hook: the steps of `ICON_APPKIT_SCRIPT` (`controller::script`).
     static SCRIPT: RefCell<script::Runner> = RefCell::default();
 }
@@ -124,9 +127,10 @@ fn start(mtm: MainThreadMarker) {
     let (app, fx) = AppController::new();
     let win = MainWindow::new(mtm, target.clone(), &app);
     SHELL.with(|s| *s.borrow_mut() = Some(Shell { app, win, may_quit: false, busy: None, files: None, editor: None, printer: None, props: None, nvram: None, newnet: None, typing: None, full: None }));
-    // 60 frames a second, in every run-loop mode, so the machines keep
-    // running while a menu is open or a panel is up.
-    let timer = unsafe { NSTimer::timerWithTimeInterval_target_selector_userInfo_repeats(1.0 / 60.0, &target, sel!(frame:), None, true) };
+    // Fires twice a frame (`tick` runs the frames that are due), in every
+    // run-loop mode, so the machines keep running while a menu is open or a
+    // panel is up.
+    let timer = unsafe { NSTimer::timerWithTimeInterval_target_selector_userInfo_repeats(1.0 / 120.0, &target, sel!(frame:), None, true) };
     unsafe { NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
     TIMER.with(|t| *t.borrow_mut() = Some(timer));
     set_icon(mtm);
@@ -420,8 +424,16 @@ pub fn editor_save() {
 /// Apply an action, refresh, then carry out its effects.
 pub fn send(action: AppAction) {
     let select = matches!(action, AppAction::Select(_) | AppAction::Power(_));
+    // Keys and the trackball come many times a frame and change nothing the
+    // windows show (the frame timer draws the screen), unless they end
+    // exclusive mode or full screen.
+    let input = matches!(action, AppAction::KeyDown(_) | AppAction::KeyUp(_) | AppAction::MouseMoved { .. } | AppAction::MouseButton { .. });
     let fx = with(|s| {
+        let mode = (s.app.captured(), s.app.full_screen());
         let fx = s.app.apply(action);
+        if input && mode == (s.app.captured(), s.app.full_screen()) {
+            return fx;
+        }
         s.win.refresh(&s.app);
         sync_windows(s);
         if select {
@@ -429,7 +441,15 @@ pub fn send(action: AppAction) {
         }
         fx
     });
+    validate_toolbar();
     run_effects(fx.unwrap_or_default());
+}
+
+/// Validate the toolbar after a refresh, with the shell not borrowed.
+fn validate_toolbar() {
+    if let Some(tb) = with(|s| s.win.take_validate()).flatten() {
+        tb.validateVisibleItems();
+    }
 }
 
 /// A button or menu item, by its widget id.
@@ -488,12 +508,21 @@ fn keep_awake(s: &mut Shell) {
     }
 }
 
-/// The frame timer: run the machines one frame and redraw.
+/// The frame timer: run the frames that are due, so the machines keep real
+/// time however late it fires (`icon_gui_core::controller::pacer`), then
+/// redraw once.
 pub fn tick() {
-    script_step();
-    let fx = with(|s| {
+    let frames = PACER.with(|p| p.borrow_mut().due(std::time::Instant::now()));
+    if frames == 0 {
+        return;
+    }
+    for _ in 0..frames {
+        script_step();
+        let fx = with(|s| s.app.tick());
+        run_effects(fx.unwrap_or_default());
+    }
+    with(|s| {
         keep_awake(s);
-        let fx = s.app.tick();
         s.win.draw(&s.app);
         if let Some(f) = &s.full {
             f.display.show(&s.app.screen(s.app.selected()));
@@ -509,7 +538,6 @@ pub fn tick() {
         if s.full.is_some() != s.app.full_screen() {
             sync_windows(s);
         }
-        fx
     });
-    run_effects(fx.unwrap_or_default());
+    validate_toolbar();
 }
