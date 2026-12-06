@@ -454,6 +454,10 @@ impl Server {
                         let p = |x: u16| b.ports.get(&x).copied().unwrap_or(0);
                         Ok(json!(format!("F700 {:02X} F708 {:02X}{:02X} trap F720 {:04X} pending {}", p(0xF700), p(0xF709), p(0xF708), b.trap_ctl, b.traps.len())))
                     }
+                    "traps" => {
+                        let l: Vec<String> = m.board.trap_log.drain(..).map(|(p, r, d, (cs, ip))| format!("{p:04X} {} {d:04X} at {cs:04X}:{ip:04X}", if r { "in " } else { "out" })).collect();
+                        Ok(json!(l))
+                    }
                     "atlog" => {
                         // The AT disk's last commands: (command, cylinder, head, sector, count).
                         let d = m.board.atdisk.as_mut().ok_or("no AT disk")?;

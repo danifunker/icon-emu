@@ -62,6 +62,8 @@ pub struct Board {
     pub traps: Vec<(u16, u16, u16)>,
     /// Raise the NMI after the instruction that trapped.
     pub trap_nmi: bool,
+    /// Debugging: the last trapped accesses (port, read, data, CS:IP).
+    pub trap_log: std::collections::VecDeque<(u16, bool, u16, (u16, u16))>,
     pub disk_cmd_pcs: Vec<((u16, u16), u8)>,
     /// The Disk card's AT hard disk (1F0-1F7, 3F6), if one is attached.
     pub atdisk: Option<crate::devices::atdisk::AtDisk>,
@@ -206,7 +208,7 @@ pub const NET_CONTROL: u16 = 0xF7F8;
 impl Board {
     pub fn new(rom: Vec<u8>) -> Self {
         assert_eq!(rom.len(), ROM_SIZE, "an ICON2 ROM is 32 KB");
-        Self { ram: vec![0; RAM_TOP as usize], rom, arcnet: Com9026::default(), ports: HashMap::new(), port_log: Vec::new(), cycles: 0, node_reg: 0, kbd_queue: Default::default(), kbd_byte: None, kbd_next_at: 0, kbd_sending: false, rtc: crate::devices::rtc::Msm5832::new(0), rtc_reg: 0, rtc_data: 0, variant: Variant::default(), scsi: Default::default(), fdc: Default::default(), serial_rtc: Default::default(), atdisk: None, last_pc: (0, 0), disk_cmd_pcs: Vec::new(), trap_ctl: 0, traps: Vec::new(), trap_nmi: false }
+        Self { ram: vec![0; RAM_TOP as usize], rom, arcnet: Com9026::default(), ports: HashMap::new(), port_log: Vec::new(), cycles: 0, node_reg: 0, kbd_queue: Default::default(), kbd_byte: None, kbd_next_at: 0, kbd_sending: false, rtc: crate::devices::rtc::Msm5832::new(0), rtc_reg: 0, rtc_data: 0, variant: Variant::default(), scsi: Default::default(), fdc: Default::default(), serial_rtc: Default::default(), atdisk: None, last_pc: (0, 0), disk_cmd_pcs: Vec::new(), trap_ctl: 0, traps: Vec::new(), trap_nmi: false, trap_log: Default::default() }
     }
 }
 
@@ -237,6 +239,10 @@ impl Board {
 
     /// Record a trapped access; `data` already on its byte lanes.
     fn trap(&mut self, port: u16, read: bool, data: u16) {
+        if self.trap_log.len() == 20000 {
+            self.trap_log.pop_front();
+        }
+        self.trap_log.push_back((port, read, data, self.last_pc));
         if self.traps.len() < TRAP_MAX {
             self.traps.push((port, 0x80 | if read { 0x40 } else { 0 }, data));
         }
