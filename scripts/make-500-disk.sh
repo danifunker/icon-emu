@@ -141,6 +141,9 @@ ICON_CLI="$ICON_CLI" python3 "$(dirname "$0")/icon_look_menus.py" "$work" "$TMP"
 for f in $(ls "$work/icon_look" | grep -E '_DBASE\.|^GLOBALS\.'); do
     disk "$TMP" put "$work/icon_look/$f" "/config/icon_look/$f" --replace >/dev/null
 done
+for f in $(ls "$work/if"); do
+    disk "$TMP" put "$work/if/$f" "/icon_look/if/$f" --replace >/dev/null
+done
 disk "$TMP" rm '/user/16$' >/dev/null 2>&1 || true
 disk "$TMP" mkdir '/user/16$' >/dev/null
 for f in DISPLAY_SPACE STUDENT_LIST; do

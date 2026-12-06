@@ -56,6 +56,12 @@ pub struct Board {
     /// Debugging: CS:IP of the instruction being run, and each AT disk
     /// command with it.
     pub last_pc: (u16, u16),
+    /// The I/O-trap unit: F720 (what traps), and the accesses trapped since
+    /// F722 was last written, as (port, status, data).
+    pub trap_ctl: u16,
+    pub traps: Vec<(u16, u16, u16)>,
+    /// Raise the NMI after the instruction that trapped.
+    pub trap_nmi: bool,
     pub disk_cmd_pcs: Vec<((u16, u16), u8)>,
     /// The Disk card's AT hard disk (1F0-1F7, 3F6), if one is attached.
     pub atdisk: Option<crate::devices::atdisk::AtDisk>,
@@ -200,12 +206,61 @@ pub const NET_CONTROL: u16 = 0xF7F8;
 impl Board {
     pub fn new(rom: Vec<u8>) -> Self {
         assert_eq!(rom.len(), ROM_SIZE, "an ICON2 ROM is 32 KB");
-        Self { ram: vec![0; RAM_TOP as usize], rom, arcnet: Com9026::default(), ports: HashMap::new(), port_log: Vec::new(), cycles: 0, node_reg: 0, kbd_queue: Default::default(), kbd_byte: None, kbd_next_at: 0, kbd_sending: false, rtc: crate::devices::rtc::Msm5832::new(0), rtc_reg: 0, rtc_data: 0, variant: Variant::default(), scsi: Default::default(), fdc: Default::default(), serial_rtc: Default::default(), atdisk: None, last_pc: (0, 0), disk_cmd_pcs: Vec::new() }
+        Self { ram: vec![0; RAM_TOP as usize], rom, arcnet: Com9026::default(), ports: HashMap::new(), port_log: Vec::new(), cycles: 0, node_reg: 0, kbd_queue: Default::default(), kbd_byte: None, kbd_next_at: 0, kbd_sending: false, rtc: crate::devices::rtc::Msm5832::new(0), rtc_reg: 0, rtc_data: 0, variant: Variant::default(), scsi: Default::default(), fdc: Default::default(), serial_rtc: Default::default(), atdisk: None, last_pc: (0, 0), disk_cmd_pcs: Vec::new(), trap_ctl: 0, traps: Vec::new(), trap_nmi: false }
+    }
+}
+
+/// The ICON2's I/O-trap unit, as release 5.00's `/sys/icon_emul` drives it
+/// to run ICON programs (docs/input_video.md §5; its NMI handler at
+/// icon_emul 0x314): F720 = C002h turns trapping on (0 off), F722 = FFFFh
+/// clears the trapped accesses, F702 bit 1 lets them raise the NMI (vector
+/// 2) after the instruction, F704 bit 1 says one is waiting, and each one is
+/// a record at F724 + 6k: port, status (bit 7 valid, bit 6 an IN) and data
+/// (a byte at an odd port on the high byte lane). For an IN the CPU reads
+/// FFh and the handler puts the answer in the saved AX. Which ports trap is
+/// inferred from what icon_emul handles: the ICON's F9xx devices (PPI,
+/// palette, keyboard) and its 80186 control block at FFxx, which on the
+/// ICON2 sits at F600.
+pub const TRAP_CTL: u16 = 0xF720;
+pub const TRAP_CLEAR: u16 = 0xF722;
+pub const TRAP_NMI_ENABLE: u16 = 0xF702;
+pub const TRAP_STATUS: u16 = 0xF704;
+pub const TRAP_RECORDS: u16 = 0xF724;
+const TRAP_MAX: usize = 8;
+const TRAP_STATUS_HI: u16 = TRAP_STATUS + 1;
+const TRAP_CTL_HI: u16 = TRAP_CTL + 1;
+
+impl Board {
+    fn trapped(&self, port: u16) -> bool {
+        self.trap_ctl != 0 && ((0xF900..=0xF9FF).contains(&port) || port >= 0xFF00)
+    }
+
+    /// Record a trapped access; `data` already on its byte lanes.
+    fn trap(&mut self, port: u16, read: bool, data: u16) {
+        if self.traps.len() < TRAP_MAX {
+            self.traps.push((port, 0x80 | if read { 0x40 } else { 0 }, data));
+        }
+        if self.ports.get(&TRAP_NMI_ENABLE).copied().unwrap_or(0) & 2 != 0 {
+            self.trap_nmi = true;
+        }
+    }
+
+    /// F724–F757: the trapped accesses' records.
+    fn trap_record_byte(&self, port: u16) -> u8 {
+        let off = (port - TRAP_RECORDS) as usize;
+        let (k, field) = (off / 6, off % 6);
+        let Some(&(p, status, data)) = self.traps.get(k) else { return 0 };
+        let w = [p, status, data][field / 2];
+        if field % 2 == 0 { w as u8 } else { (w >> 8) as u8 }
     }
 }
 
 impl CpuBus for Board {
     fn io_read16(&mut self, port: u16) -> u16 {
+        if self.trapped(port) {
+            self.trap(port, true, 0);
+            return 0xFFFF;
+        }
         if port == 0x1F0 && self.variant == Variant::Disk {
             return self.atdisk.as_mut().map_or(0xFFFF, |d| d.read16());
         }
@@ -213,6 +268,9 @@ impl CpuBus for Board {
     }
 
     fn io_write16(&mut self, port: u16, val: u16) {
+        if self.trapped(port) {
+            return self.trap(port, false, val);
+        }
         if port == 0x1F0 && self.variant == Variant::Disk {
             if let Some(d) = self.atdisk.as_mut() {
                 d.write16(val);
@@ -243,7 +301,14 @@ impl CpuBus for Board {
     }
 
     fn io_read8(&mut self, port: u16) -> u8 {
+        if self.trapped(port) {
+            self.trap(port, true, 0);
+            return 0xFF;
+        }
         match port {
+            TRAP_STATUS => return if self.traps.is_empty() { 0 } else { 2 },
+            TRAP_STATUS_HI => return 0,
+            p if (TRAP_RECORDS..TRAP_RECORDS + 6 * TRAP_MAX as u16).contains(&p) => return self.trap_record_byte(p),
             NET_STATUS => return self.arcnet.read_status(),
             NET_NODE => return self.node_reg,
             // Bit 7 always reads 1: the ICON2's video can show 640 x 240 x 4
@@ -294,7 +359,13 @@ impl CpuBus for Board {
     }
 
     fn io_write8(&mut self, port: u16, val: u8) {
+        if self.trapped(port) {
+            return self.trap(port, false, if port & 1 != 0 { (val as u16) << 8 } else { val as u16 });
+        }
         match port {
+            TRAP_CTL => self.trap_ctl = (self.trap_ctl & 0xFF00) | val as u16,
+            TRAP_CTL_HI => self.trap_ctl = (self.trap_ctl & 0x00FF) | (val as u16) << 8,
+            TRAP_CLEAR => self.traps.clear(),
             NET_STATUS => return self.arcnet.write_mask(val),
             KBD_STATUS => self.kbd_sending = val & 7 == 7,
             0x1F0..=0x1F7 | 0x3F6 if self.variant == Variant::Disk => {
@@ -657,13 +728,16 @@ pub struct Icon2 {
     /// Debugging: a RAM word to watch for writes, its last value, and each
     /// change as (cycles, CS:IP of the instruction, new value).
     pub watch_write: Option<(u32, u16, Vec<(u64, u16, u16, u16)>)>,
+    /// Debugging: when set, how many instructions ran at each CS (by CS:IP
+    /// rounded to 16 bytes), to see where a stuck program spins.
+    pub profile: Option<std::collections::HashMap<(u16, u16), u64>>,
 }
 
 impl Icon2 {
     pub fn new(rom: Vec<u8>) -> Self {
         let mut cpu = I80186::default();
         cpu.reset();
-        Self { cpu, board: Board::new(rom), boot_entry: None, watch: Vec::new(), watch_log: Vec::new(), trace: None, watch_write: None }
+        Self { cpu, board: Board::new(rom), boot_entry: None, watch: Vec::new(), watch_log: Vec::new(), trace: None, watch_write: None, profile: None }
     }
 
     /// One instruction; returns its clocks.
@@ -673,6 +747,9 @@ impl Icon2 {
             self.watch_log.push((self.board.cycles, pc, self.cpu.regs()));
         }
         let before = self.cpu.regs();
+        if let Some(p) = self.profile.as_mut() {
+            *p.entry((before.cs, before.ip & !15)).or_default() += 1;
+        }
         if let Some(t) = self.trace.as_mut() {
             if t.len() == 400 {
                 t.pop_front();
@@ -683,6 +760,10 @@ impl Icon2 {
         let from_rom = pc >= ROM_BASE;
         self.board.last_pc = (before.cs, before.ip);
         let c = self.cpu.step(&mut self.board);
+        if std::mem::take(&mut self.board.trap_nmi) {
+            self.cpu.set_nmi(true);
+            self.cpu.set_nmi(false);
+        }
         if from_rom && self.boot_entry.is_none() && self.cpu.pc() < RAM_TOP {
             self.boot_entry = Some(self.cpu.regs());
         }
@@ -732,6 +813,31 @@ mod tests {
         rom[..code.len()].copy_from_slice(code);
         rom[0x7FF0..0x7FF5].copy_from_slice(&[0xEA, 0x00, 0x00, 0x00, 0xF8]); // jmp F800:0000
         rom
+    }
+
+    /// The trap unit as /sys/icon_emul drives it: an ICON program's IN from
+    /// the PPI and OUT to its PCB become records and an NMI.
+    #[test]
+    fn icon_ports_trap_to_records_and_the_nmi() {
+        let mut b = Board::new(BUNDLED_ROM.to_vec());
+        assert_eq!(b.io_read8(0xF985), 0xFF);
+        assert!(b.traps.is_empty(), "nothing traps until F720 is set");
+        b.io_write16(TRAP_NMI_ENABLE, 2);
+        b.io_write16(TRAP_CTL, 0xC002);
+        assert_eq!(b.io_read8(0xF985), 0xFF);
+        assert!(std::mem::take(&mut b.trap_nmi));
+        assert_eq!(b.io_read16(TRAP_STATUS) & 2, 2);
+        assert_eq!((b.io_read16(TRAP_RECORDS), b.io_read16(TRAP_RECORDS + 2)), (0xF985, 0xC0));
+        b.io_write8(0xF983, 0x5A);
+        b.io_write16(0xFF58, 0x1234);
+        assert_eq!((b.io_read16(TRAP_RECORDS + 6), b.io_read16(TRAP_RECORDS + 8), b.io_read16(TRAP_RECORDS + 10)), (0xF983, 0x80, 0x5A00), "an odd port's byte on the high lane");
+        assert_eq!((b.io_read16(TRAP_RECORDS + 12), b.io_read16(TRAP_RECORDS + 16)), (0xFF58, 0x1234));
+        assert_eq!(b.io_read16(TRAP_RECORDS + 20), 0, "no fourth record");
+        b.io_write16(TRAP_CLEAR, 0xFFFF);
+        assert_eq!(b.io_read16(TRAP_STATUS) & 2, 0);
+        b.io_write16(TRAP_CTL, 0);
+        b.io_write8(0xF983, 1);
+        assert!(b.traps.is_empty());
     }
 
     #[test]

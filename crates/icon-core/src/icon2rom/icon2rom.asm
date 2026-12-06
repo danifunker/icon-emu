@@ -484,7 +484,7 @@ fn_table:
         dw R(f_1c),   R(f_1d),   R(f_zero), R(f_zero), R(f_zero), R(f_zero)  ; 1C-21
         dw R(f_zero), R(f_zero), R(f_24),   R(f_25),   R(f_zero), R(f_zero)  ; 22-27
         dw R(f_zero), R(f_zero), R(f_zero), R(f_zero), R(f_zero), R(f_2d)    ; 28-2D
-        dw R(f_2e),   R(f_2f),   R(f_zero), R(f_zero), R(f_32),   R(f_33)    ; 2E-33
+        dw R(f_2e),   R(f_2f),   R(f_30),   R(f_31),   R(f_32),   R(f_33)    ; 2E-33
         dw R(f_34),   R(f_35),   R(f_zero), R(f_zero), R(f_zero), R(f_39)    ; 34-39
         dw R(f_zero), R(f_3b),   R(f_3c),   R(f_3d),   R(f_3e),   R(f_zero)  ; 3A-3F
         dw R(f_40),   R(f_zero), R(f_42),   R(f_zero), R(f_44),   R(f_zero)  ; 40-45
@@ -536,6 +536,14 @@ f_2f:   push word 15h
 .one:   mov ax, 1
         jmp out
 .neg:   mov ax, 0FFFFh
+        jmp out
+; fn 30h, 31h: the trackball's X (+82h) and Y (+80h). /sys/icon_emul drives
+; the ICON's two counter chips from them (docs/input_video.md §3.2).
+f_30:   call sysword
+        mov ax, [es:bx + 82h]
+        jmp out
+f_31:   call sysword
+        mov ax, [es:bx + 80h]
         jmp out
 ; fn 32h (&a, &b): the trackball position, +82h then +80h.
 f_32:   call sysword

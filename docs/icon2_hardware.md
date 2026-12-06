@@ -320,3 +320,18 @@ Read from the 5.00.02 kernel's Disk-card paths and `misl.icon2`, and checked by 
 - **Booting from the hard disk [C for the kernel, our design for the ROM]**: boot type 20 is `icon2_dcio_boot` with `ws_icon2.cfg`, `misl.icon2`, `icon2_hd.auxi` and `icon2_fd.auxi`. A 5.00 kernel mounts its root from the hand-off: AX = node:node, CX = 0102h (hard disk, partition 1), 0060:00FD = 1; netbooted with AX = node:server it mounts nothing from the disk. icon-emu's ROM boots the AT disk the way the ICON ROM boots the WD1002: drive record in sector 0, loader at +2 (1-based block) for +4 sectors to 7000:0000, a near call to POP AX at its start, far call with DS = SS = 7000. `atload.asm` (MIT, lexload's parameter block) reads the kernel image and hands over. `icon-cli disk IMG icon2 OUT` installs it (sectors from 1, type 20). Made for node 1, with the NVRAM booting the hard disk only, the ICON2 runs standalone: no fileserver on the network, its own cluster, login, ICON-LOOK files, writes kept on its disk.
 - **Not done**: the floppy's DMA path (no drive is attached), the UARTs and the printer port.
 
+## 15. The I/O-trap unit and ICON programs (plan B14)
+
+Release 5.00 runs the ICON's own programs (the OESS courseware, anything ICON-LOOK starts with the `+icon1` transform in its `/icon_look/if/PROGRAM` interface file) under `/sys/icon_emul`, which answers the ICON's I/O ports in software. It gets them through the ICON2's trap hardware; this is how its NMI handler (icon_emul 0x314) and its port handlers use it [C], and how icon-emu models it (`icon2::Board::trap`):
+
+| Port | Use |
+|---|---|
+| F720 | Trapping on (C002h) or off (0) |
+| F722 | Written FFFFh at the end of each NMI: clears the trapped accesses |
+| F702 bit 1 | Lets a trapped access raise the NMI (vector 2), after the instruction |
+| F704 | Read in the NMI: bit 1 = a trapped access is waiting (bit 0 set: not a trap, chain to the old handler) |
+| F706 | Written 3 at start, 2 at the end of each NMI |
+| F724 + 6k | Record k: port; +2 status (bit 7 valid, bit 6 an IN); +4 data. A byte at an odd port is on the high byte lane |
+
+For an IN the handler writes the answer into the interrupted program's saved AX. icon_emul's table (0x2D2) handles the PPI (F981–F987: vertical sync, toggled on every read of F985 bit 7; the Microwire NVRAM and trackball counters; the display page; the speaker), the palette (F900–F906), the keyboard (F920) and the 80186 control block (FF20–FFFF, forwarded to port − 900h, the ICON2's PCB at F600) [C]. Which ports the hardware traps is inferred from that table: icon-emu traps F900–F9FF and FF00–FFFF while F720 is non-zero [I]. Before this the OESS programs stopped at "please wait...", waiting for F985 bit 7 to change, and their palettes were lost. icon_emul drives the counters from int 5Ch 30h (X) and 31h (Y), which the ROM now answers from sysblock +82h/+80h.
+
