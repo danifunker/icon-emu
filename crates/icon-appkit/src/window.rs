@@ -187,19 +187,22 @@ fn network_row(mtm: MainThreadMarker, n: &icon_gui_core::controller::app::Networ
     Retained::into_super(row)
 }
 
-/// A library row: the machine's picture (tinted green while it runs, red
-/// with its trouble light on), its name and its node.
-fn machine_row(mtm: MainThreadMarker, r: &MachineRow) -> Retained<NSView> {
-    let pic = NSImageView::new(mtm);
-    pic.setImage(crate::glyphs::image(r.icon, &r.name, 20.0).as_deref());
-    let tint = if r.trouble {
+fn machine_tint(r: &MachineRow) -> Retained<NSColor> {
+    if r.trouble {
         NSColor::systemRedColor()
     } else if r.running {
         NSColor::systemGreenColor()
     } else {
         NSColor::secondaryLabelColor()
-    };
-    pic.setContentTintColor(Some(&tint));
+    }
+}
+
+/// A library row: the machine's picture (tinted green while it runs, red
+/// with its trouble light on), its name and its node.
+fn machine_row(mtm: MainThreadMarker, r: &MachineRow) -> Retained<NSView> {
+    let pic = NSImageView::new(mtm);
+    pic.setImage(crate::glyphs::image(r.icon, &r.name, 20.0).as_deref());
+    pic.setContentTintColor(Some(&machine_tint(r)));
     manual(&pic);
     pic.widthAnchor().constraintEqualToConstant(28.0).setActive(true);
     let name = label(mtm, &r.name, 13.0);
@@ -272,6 +275,8 @@ pub struct MainWindow {
     pub display: Retained<DisplayView>,
     target: Retained<Target>,
     toolbar: Retained<NSToolbar>,
+    /// The toolbar's items need validating (`take_validate`).
+    validate: bool,
     _toolbar_delegate: Retained<crate::toolbar::Delegate>,
     _split: Retained<NSSplitViewController>,
     library: Retained<NSTableView>,
@@ -285,6 +290,9 @@ pub struct MainWindow {
     lights: Retained<NSStackView>,
     light_buttons: Vec<(&'static str, Retained<NSButton>)>,
     lights_shown: Vec<Light>,
+    /// When the status bar's text (it has the program counter, new every
+    /// frame) was last set.
+    state_at: Option<std::time::Instant>,
     /// The exit keys, always shown in the status bar.
     exit_keys: Retained<NSTextField>,
     _delegate: Retained<WindowDelegate>,
@@ -475,6 +483,8 @@ impl MainWindow {
             state,
             toast,
             toast_until: None,
+            state_at: None,
+            validate: true,
             lights,
             light_buttons: Vec::new(),
             lights_shown: Vec::new(),
@@ -629,17 +639,30 @@ impl MainWindow {
         self.window.setTitle(&ns(&app.machine_label(app.selected())));
         self.window.setSubtitle(&ns(&format!("{} · {}", if on { "Running" } else { "Off" }, app.network_name())));
         crate::toolbar::refresh(&self.toolbar, app.toolbar());
-        self.toolbar.validateVisibleItems();
+        self.validate = true;
+        self.state_at = None;
         self.draw_status(app);
+    }
+
+    /// The toolbar, if its items need validating since the last call. The
+    /// caller does it once the shell is no longer borrowed: validation asks
+    /// the controller (`app::state_of`), and while it is borrowed every item
+    /// would come out disabled.
+    pub fn take_validate(&mut self) -> Option<Retained<NSToolbar>> {
+        std::mem::take(&mut self.validate).then(|| self.toolbar.clone())
     }
 
     fn draw_status(&mut self, app: &AppController) {
         self.hint.show(if app.full_screen() { None } else { app.capture_hint() });
         let bar = app.status_bar();
-        if self.lights_shown.iter().map(|l| l.id).ne(bar.lights.iter().map(|l| l.id)) {
+        let rebuilt = self.lights_shown.iter().map(|l| l.id).ne(bar.lights.iter().map(|l| l.id));
+        if rebuilt {
             self.build_lights(&bar.lights);
         }
-        for ((_, b), l) in self.light_buttons.iter().zip(&bar.lights) {
+        for (i, ((_, b), l)) in self.light_buttons.iter().zip(&bar.lights).enumerate() {
+            if !rebuilt && self.lights_shown.get(i) == Some(l) {
+                continue;
+            }
             b.setEnabled(l.enabled);
             b.setToolTip(Some(&ns(&l.tooltip)));
             let tint = if l.fault {
@@ -654,10 +677,47 @@ impl MainWindow {
             b.setContentTintColor(Some(&tint));
         }
         self.lights_shown = bar.lights;
-        self.state.setStringValue(&ns(&bar.state));
+        // Ten times a second is plenty to read, and each change lays the bar out.
+        let now = std::time::Instant::now();
+        if self.state_at.is_none_or(|t| now.duration_since(t).as_millis() >= 100) {
+            self.state_at = Some(now);
+            self.state.setStringValue(&ns(&bar.state));
+        }
         if self.exit_keys.stringValue().to_string() != bar.exit_keys {
             self.exit_keys.setStringValue(&ns(&bar.exit_keys));
         }
+    }
+
+    /// Bring the open network's machines in the library up to date without
+    /// reading the other networks' files. The trouble light blinks with the
+    /// machine's work, so it only re-tints the row's picture. False when
+    /// something else changed and the library needs a `refresh`.
+    fn sync_machines(&self, app: &AppController) -> bool {
+        let mut rows = self.library_data.ivars().rows.borrow_mut();
+        let machines = app.machines();
+        let mut seen = 0;
+        for (i, item) in rows.iter_mut().enumerate() {
+            let LibraryItem::Machine { network, row } = item else { continue };
+            if network != app.network_id() {
+                continue;
+            }
+            let Some(now) = machines.get(seen) else { return false };
+            seen += 1;
+            if row == now {
+                continue;
+            }
+            if *row != (MachineRow { trouble: row.trouble, ..now.clone() }) {
+                return false;
+            }
+            row.trouble = now.trouble;
+            // No view: the row is scrolled out, and is built from `rows` when it shows.
+            let view = self.library.viewAtColumn_row_makeIfNecessary(0, i as isize, false);
+            if let Some(pic) = view.and_then(|v| v.subviews().iter().find_map(|s| s.downcast::<NSImageView>().ok())) {
+                pic.setContentTintColor(Some(&machine_tint(row)));
+            }
+        }
+        // None listed: the network is folded.
+        seen == 0 || seen == machines.len()
     }
 
     /// The per-frame part: the screen, the library's dots and the status bar.
@@ -665,8 +725,7 @@ impl MainWindow {
         if app.is_on(app.selected()) {
             self.display.show(&app.screen(app.selected()));
         }
-        let rows = app.library();
-        if *self.library_data.ivars().rows.borrow() != rows || self.screen.isHidden() == app.is_on(app.selected()) {
+        if !self.sync_machines(app) || self.screen.isHidden() == app.is_on(app.selected()) {
             self.refresh(app);
         } else {
             self.draw_status(app);
