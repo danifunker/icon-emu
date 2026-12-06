@@ -229,17 +229,21 @@ fi
 export MENU_DROP="grolier showntell qspread_ctl spec.exe"
 "$(dirname "$0")/make-500-disk.sh" "$1" "$4" "${5:-256}"
 
-# ICON2_OUT: also the standalone ICON2 copy (the Disk card, node 1). On it
-# ICON-LOOK's database administrator (cem_dba) runs on the ICON2 itself,
-# and QDOS stops any it finds on its own node (/util/stop_dbase) and starts
-# a new one when DOS ends; ICON-LOOK keeps talking to the old one and says
-# "Error Number 13 ... Unable to read your database record" for good. On a
-# workstation the administrator is on the fileserver and QDOS leaves it
-# alone. So the copy's /util/stop_dbase is not executable: QDOS goes on
-# without it. (The Backup toolbox's configuration restore and /sys/env_mgr
-# also run it; on this copy they leave the administrator running.)
+# QDOS stops a database administrator (cem_dba) it finds on its own node
+# (/util/stop_dbase) and starts a new one when DOS ends; ICON-LOOK keeps
+# talking to the old one and says "Error Number 13 ... Unable to read your
+# database record" for good. A workstation's administrator is on the
+# fileserver and QDOS leaves it alone, but on the standalone ICON2 (and on
+# the fileserver's own console) it is ICON-LOOK's own. So /util/stop_dbase
+# is not executable on either disk, the same on both: QDOS goes on without
+# it. (The Backup toolbox's configuration restore and /sys/env_mgr also run
+# it; on these disks they leave the administrator running.) After the rdf
+# step, which sets it back.
+ICON_CLI=${ICON_CLI:-target/release/icon-cli}
+"$ICON_CLI" disk "$4" chmod /util/stop_dbase rm - - >/dev/null
+
+# ICON2_OUT: also the standalone ICON2 copy (the Disk card, node 1), made
+# from OUT, so the two disks hold the same files.
 if [ -n "${ICON2_OUT:-}" ]; then
-    ICON_CLI=${ICON_CLI:-target/release/icon-cli}
     "$ICON_CLI" disk "$4" icon2 "$ICON2_OUT" --node 1 --replace
-    "$ICON_CLI" disk "$ICON2_OUT" chmod /util/stop_dbase rm - - >/dev/null
 fi
