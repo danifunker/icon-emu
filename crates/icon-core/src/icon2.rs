@@ -48,6 +48,10 @@ pub struct Board {
     /// asks for while QDOS runs (docs/icon2_hardware.md §16).
     kbd_cmd: u8,
     pub kbd_xt: bool,
+    /// Trackball packet bytes still to pass through untranslated (XT mode).
+    kbd_raw_left: u8,
+    /// Debugging: the last bytes sent to the keyboard.
+    pub kbd_sent: std::collections::VecDeque<u8>,
     /// The 4-bit real-time clock (an MSM5832, as on the ICON) on PPI #1:
     /// F032 = (data << 4) | register, F034 bit 4 = read (the value comes
     /// back in F034's low nibble), bit 5 = write strobe. `misl.icon2` drives
@@ -76,6 +80,17 @@ pub struct Board {
     frame_next_at: u64,
     /// F700 bit 3 (`pc_pixel_order`).
     pc_pixels: bool,
+    /// Sound (docs/icon2_hardware.md §16): the sample clock's next tick and
+    /// its request to DMA channel 0, the DAC (F7E8) and speaker (F7E0 bit
+    /// 4) levels, and their changes (cycle, level) not yet rendered.
+    snd_next_at: u64,
+    pub snd_drq: bool,
+    dac: f32,
+    snd_events: Vec<(u64, f32)>,
+    audio_cursor: u64,
+    audio_level_at_cursor: f32,
+    audio_dc: f32,
+    audio_prev: f32,
     /// F722 bit 7: the CGA's memory (B8000-BFFFF) was written since the bit
     /// was last cleared. `/sys/xtm` redraws the DOS screen only when it is set.
     pub cga_dirty: bool,
@@ -153,6 +168,12 @@ pub const RTC_CTRL: u16 = 0xF034;
 /// Keyboard ports (docs/icon2_hardware.md §11).
 pub const KBD_STATUS: u16 = 0xF7F0;
 pub const KBD_DATA: u16 = 0xF7F2;
+/// Sound: F7E0 control (bit 0 the sample clock, bit 4 the speaker), F7E4
+/// the clock's period, F7E8 the DAC (a word, by DMA
+/// channel 0). docs/icon2_hardware.md §16.
+pub const SOUND_CTL: u16 = 0xF7E0;
+pub const SOUND_PERIOD: u16 = 0xF7E4;
+pub const SOUND_DAC: u16 = 0xF7E8;
 /// A frame: 1/60 s.
 const FRAME_CYCLES: u64 = crate::machine::CPU_HZ as u64 / 60;
 /// INT1's source register (docs/icon2_hardware.md §5).
@@ -221,7 +242,8 @@ pub fn key_for(c: char) -> Option<(u8, bool)> {
 }
 
 /// The PC XT scan code for an ICON2 key number, as the keyboard sends it in
-/// XT mode (docs/icon2_hardware.md §16): the keys the two layouts share.
+/// XT mode (docs/icon2_hardware.md §16): the keys the two layouts share,
+/// and the trackball's buttons.
 pub fn xt_scan_code(key: u8) -> Option<u8> {
     Some(match key {
         0x01 => 0x29,               // `
@@ -241,6 +263,11 @@ pub fn xt_scan_code(key: u8) -> Option<u8> {
         0x44 => 0x01,               // Esc
         0x4A..=0x53 => key - 0x0F,  // F1 to F10
         0x57 => 0x45,               // Num Lock
+        // The trackball's buttons: xtm's mouse driver takes 58h as the left
+        // button (int 33h bit 0) and 57h as the right; without it they are
+        // Enter (xtm 0x0941, 0x09BC).
+        0x56 => 0x58,
+        0x49 => 0x57,
         _ => return None,
     })
 }
@@ -254,7 +281,7 @@ pub const NET_CONTROL: u16 = 0xF7F8;
 impl Board {
     pub fn new(rom: Vec<u8>) -> Self {
         assert_eq!(rom.len(), ROM_SIZE, "an ICON2 ROM is 32 KB");
-        Self { ram: vec![0; RAM_TOP as usize], rom, arcnet: Com9026::default(), ports: HashMap::new(), port_log: Vec::new(), cycles: 0, node_reg: 0, kbd_queue: Default::default(), kbd_byte: None, kbd_next_at: 0, kbd_sending: false, kbd_last: 0, kbd_cmd: 0, kbd_xt: false, rtc: crate::devices::rtc::Msm5832::new(0), rtc_reg: 0, rtc_data: 0, variant: Variant::default(), scsi: Default::default(), fdc: Default::default(), serial_rtc: Default::default(), atdisk: None, last_pc: (0, 0), disk_cmd_pcs: Vec::new(), trap_ctl: 0, traps: Vec::new(), trap_nmi: false, frame_flag: false, frame_next_at: 0, pc_pixels: false, cga_dirty: true, trap_log: Default::default() }
+        Self { ram: vec![0; RAM_TOP as usize], rom, arcnet: Com9026::default(), ports: HashMap::new(), port_log: Vec::new(), cycles: 0, node_reg: 0, kbd_queue: Default::default(), kbd_byte: None, kbd_next_at: 0, kbd_sending: false, kbd_last: 0, kbd_cmd: 0, kbd_xt: false, kbd_raw_left: 0, kbd_sent: Default::default(), rtc: crate::devices::rtc::Msm5832::new(0), rtc_reg: 0, rtc_data: 0, variant: Variant::default(), scsi: Default::default(), fdc: Default::default(), serial_rtc: Default::default(), atdisk: None, last_pc: (0, 0), disk_cmd_pcs: Vec::new(), trap_ctl: 0, traps: Vec::new(), trap_nmi: false, frame_flag: false, frame_next_at: 0, pc_pixels: false, snd_next_at: 0, snd_drq: false, dac: 0.0, snd_events: Vec::new(), audio_cursor: 0, audio_level_at_cursor: 0.0, audio_dc: 0.0, audio_prev: 0.0, cga_dirty: true, trap_log: Default::default() }
     }
 }
 
@@ -378,6 +405,9 @@ impl CpuBus for Board {
                 d.write16(val);
             }
             return;
+        }
+        if port == SOUND_DAC {
+            return self.dac_sample(val);
         }
         self.io_write8(port, val as u8);
         self.io_write8(port.wrapping_add(1), (val >> 8) as u8);
@@ -504,6 +534,24 @@ impl CpuBus for Board {
                 return;
             }
             VIDEO_MODE => self.pc_pixels = val & 8 != 0,
+            SOUND_CTL => {
+                let before = self.ports.get(&SOUND_CTL).copied().unwrap_or(0);
+                self.ports.insert(port, val);
+                if val & 1 != 0 && before & 1 == 0 {
+                    self.snd_next_at = self.cycles + self.sample_period();
+                }
+                if val & 1 == 0 {
+                    self.snd_drq = false;
+                    self.dac = 0.0;
+                }
+                self.sound_changed();
+                return;
+            }
+            SOUND_DAC => return self.dac_sample((self.ports.get(&(SOUND_DAC + 1)).copied().unwrap_or(0) as u16) << 8 | val as u16),
+            p if p == SOUND_DAC + 1 => {
+                self.ports.insert(port, val);
+                return self.dac_sample((val as u16) << 8);
+            }
             TRAP_CLEAR => {
                 if val & 2 != 0 {
                     self.traps.clear();
@@ -550,6 +598,10 @@ impl CpuBus for Board {
             // and the two ID bytes after F2h.
             KBD_DATA if self.kbd_sending => {
                 self.kbd_sending = false;
+                if self.kbd_sent.len() == 32 {
+                    self.kbd_sent.pop_front();
+                }
+                self.kbd_sent.push_back(val);
                 if self.kbd_cmd == 0xF0 {
                     self.kbd_xt = val == 1;
                     self.kbd_cmd = 0;
@@ -747,7 +799,14 @@ impl Board {
                     break;
                 }
                 // XT mode: key numbers become scan codes (a release sets bit
-                // 7); trackball packets and keys with no XT code are dropped.
+                // 7); keys with no XT code are dropped. Trackball packets
+                // (F1h-F4h and two counts) come through as they are: xtm
+                // reads them itself (its 0x06DC).
+                if self.kbd_raw_left > 0 {
+                    self.kbd_raw_left -= 1;
+                    self.kbd_byte = Some(b);
+                    break;
+                }
                 match b {
                     keys::BREAK => {
                         if let Some(c) = self.kbd_queue.pop_front().and_then(xt_scan_code) {
@@ -756,7 +815,9 @@ impl Board {
                         }
                     }
                     0xF1..=0xF4 => {
-                        self.kbd_queue.drain(..2.min(self.kbd_queue.len()));
+                        self.kbd_raw_left = 2;
+                        self.kbd_byte = Some(b);
+                        break;
                     }
                     k => {
                         if let Some(c) = xt_scan_code(k) {
@@ -820,6 +881,93 @@ impl Board {
     /// INT1: a keyboard byte is waiting.
     fn int1(&self) -> bool {
         self.kbd_byte.is_some() || self.frame_flag
+    }
+
+    /// CPU cycles between samples: F7E4 ticks of the sound clock, the CPU
+    /// clock / 6 (1.193182 MHz, as a PC's timer) [I: the pitch xtm's tables
+    /// then give is the PC's, to 1%]. F7E2 (xtm: 0Fh) and F7E6 (xtm: twice
+    /// F7E4) are not understood. 0 = stopped.
+    fn sample_period(&self) -> u64 {
+        self.ports.get(&SOUND_PERIOD).copied().unwrap_or(0) as u64 * 6
+    }
+
+    /// The sample clock: while F7E0 bit 0 is set, it asks DMA channel 0
+    /// for the next sample.
+    fn service_sound(&mut self) {
+        if self.ports.get(&SOUND_CTL).copied().unwrap_or(0) & 1 == 0 || self.cycles < self.snd_next_at {
+            return;
+        }
+        let period = self.sample_period();
+        if period == 0 {
+            return;
+        }
+        self.snd_drq = true;
+        self.snd_next_at = (self.snd_next_at + period).max(self.cycles + 1);
+    }
+
+    /// A word for the DAC: signed, full scale 8000h.
+    fn dac_sample(&mut self, w: u16) {
+        self.snd_drq = false;
+        self.dac = w as i16 as f32 / 32768.0;
+        self.sound_changed();
+    }
+
+    fn sound_level(&self) -> f32 {
+        let spk = if self.ports.get(&SOUND_CTL).copied().unwrap_or(0) & 0x10 != 0 { 0.5 } else { -0.5 };
+        self.dac + spk
+    }
+
+    fn sound_changed(&mut self) {
+        if self.snd_events.len() < 1 << 18 {
+            let l = self.sound_level();
+            self.snd_events.push((self.cycles, l));
+        }
+    }
+
+    /// The sound since the last call (or since `audio_restart`) as mono
+    /// samples at `rate` Hz: the DAC plus the speaker, box-filtered, DC
+    /// removed, as the ICON's speaker (`Machine::take_audio`).
+    pub fn take_audio(&mut self, rate: u32) -> Vec<f32> {
+        let per = crate::machine::CPU_HZ as f64 / rate as f64;
+        let n = ((self.cycles.saturating_sub(self.audio_cursor)) as f64 / per) as usize;
+        let mut out = Vec::with_capacity(n);
+        let mut events = std::mem::take(&mut self.snd_events).into_iter().peekable();
+        while events.peek().is_some_and(|&(c, _)| (c as f64) < self.audio_cursor as f64) {
+            events.next();
+        }
+        let mut level = self.audio_level_at_cursor;
+        for i in 0..n {
+            let start = self.audio_cursor as f64 + i as f64 * per;
+            let end = start + per;
+            let (mut sum, mut t) = (0.0, start);
+            while let Some(&(c, l)) = events.peek() {
+                let c = c as f64;
+                if c >= end {
+                    break;
+                }
+                sum += level as f64 * (c.max(t) - t);
+                t = c.max(t);
+                level = l;
+                events.next();
+            }
+            sum += level as f64 * (end - t);
+            let x = (sum / per) as f32;
+            let y = x - self.audio_prev + 0.995 * self.audio_dc;
+            self.audio_prev = x;
+            self.audio_dc = y;
+            out.push(y * 0.25);
+        }
+        self.audio_level_at_cursor = level;
+        self.audio_cursor += (n as f64 * per) as u64;
+        self.snd_events = events.collect();
+        out
+    }
+
+    /// Forget the sound so far: the next `take_audio` starts now.
+    pub fn audio_restart(&mut self) {
+        self.snd_events.clear();
+        self.audio_cursor = self.cycles;
+        self.audio_level_at_cursor = self.sound_level();
     }
 
     /// Start a frame every 1/60 s: the frame interrupt.
@@ -964,6 +1112,8 @@ impl Icon2 {
         self.board.arcnet.tick(self.board.cycles);
         self.board.service_keyboard();
         self.board.service_frame();
+        self.board.service_sound();
+        self.cpu.set_drq(0, self.board.snd_drq);
         self.cpu.set_int_line(1, self.board.int1());
         self.cpu.set_int_line(2, self.board.arcnet.irq());
         match self.board.variant {
@@ -1071,6 +1221,28 @@ mod tests {
         assert_eq!(b.ram[fb as usize], 0x80);
     }
 
+    /// The sample clock asks DMA channel 0 for a word every F7E4 x 6 cycles
+    /// while F7E0 bit 0 is set; the word goes to the DAC.
+    #[test]
+    fn the_sound_clock_requests_samples_for_the_dac() {
+        let mut b = Board::new(BUNDLED_ROM.to_vec());
+        b.io_write8(SOUND_PERIOD, 100);
+        b.io_write8(SOUND_CTL, 1);
+        b.cycles += 599;
+        b.service_sound();
+        assert!(!b.snd_drq);
+        b.cycles += 1;
+        b.service_sound();
+        assert!(b.snd_drq);
+        b.io_write16(SOUND_DAC, 0x4000);
+        assert!(!b.snd_drq);
+        assert_eq!(b.dac, 0.5);
+        b.io_write8(SOUND_CTL, 0);
+        b.cycles += 10_000;
+        b.service_sound();
+        assert!(!b.snd_drq, "stopped");
+    }
+
     /// After `F0 01` the keyboard sends XT scan codes; `F0 04` ends it.
     #[test]
     fn the_keyboard_sends_xt_scan_codes_in_xt_mode() {
@@ -1092,6 +1264,10 @@ mod tests {
         b.kbd_queue.extend([0x4A]); // F1
         assert_eq!((read(&mut b), read(&mut b), read(&mut b)), (0x39, 0xB9, 0x3B));
         assert_eq!(b.io_read8(KBD_DATA), 0x3B, "F7F2 keeps its byte");
+        b.trackball_raw(5, -3);
+        b.tap(0x56);
+        let got: Vec<u8> = (0..5).map(|_| read(&mut b)).collect();
+        assert_eq!(got, [0xF2, 5, 3, 0x58, 0xD8], "a packet as it is, then the left button");
         send(&mut b, 0xF0);
         send(&mut b, 0x04);
         assert_eq!((read(&mut b), read(&mut b)), (0xFA, 0xFA));
