@@ -2,15 +2,19 @@
 """Build fresh ICON-LOOK menus for a release 5.00 disk, offline.
 
     icon_look_menus.py WORK IMAGE SOURCE_DIR... [--tool DIR/NAME:TITLE:LIKE[:BAG[:MEMORY]]]...
-                       [--drop NAME]... [--users USER_DBASE --enrol NAME...]
+                       [--drop NAME]... [--dos NAME]... [--title NAME:TITLE]...
+                       [--users USER_DBASE --enrol NAME...]
 
 WORK/icon_look holds copies of the new disk's /config/icon_look databases;
 they are rewritten here, keeping only their key descriptors and headers.
 IMAGE is the new disk, read (with icon-cli, ICON_CLI) to check that every
 tool's program is on it. Each SOURCE_DIR holds another disk's
 /config/icon_look; their tools are merged in order, the first of a name
-kept, leaving out DOS programs (/dos_cmds), tools whose program is missing
-and a second tool of the same title.
+kept, leaving out DOS programs (/dos_cmds) but those named with --dos,
+tools whose program is missing and a second tool of the same title. A DOS
+tool's interface file runs /icon_look/cmds/check_dos with its /dos_cmds
+script, which starts QDOS with the program's pseudo-disks. --title gives
+tool NAME a new title, in its tool record and in the class's.
 
   TOOL_DBASE   the merged tools, numbered from 1, and each --tool: a
                program DIR/NAME titled TITLE, set up like the tool LIKE,
@@ -88,13 +92,18 @@ class Disk:
 
 
 def main(argv):
-    pos, tools_extra, enrol_names, user_db, drop = [], [], [], None, set()
+    pos, tools_extra, enrol_names, user_db, drop, dos, retitle = [], [], [], None, set(), set(), {}
     it = iter(argv)
     for a in it:
         if a == '--tool':
             tools_extra.append(next(it))
         elif a == '--drop':
             drop.add(next(it).encode())
+        elif a == '--dos':
+            dos.add(next(it).encode())
+        elif a == '--title':
+            n, _, t = next(it).partition(':')
+            retitle[n.encode()] = t.encode('latin1')
         elif a == '--users':
             user_db = next(it)
         elif a == '--enrol':
@@ -121,7 +130,7 @@ def main(argv):
             if name in drop:
                 print(f'  left out {name.decode()}: asked to (--drop)')
                 continue
-            if folder == b'/dos_cmds':
+            if folder == b'/dos_cmds' and name not in dos:
                 print(f'  left out {name.decode()}: a DOS program')
                 continue
             if not disk.has((folder + b'/' + name).decode('latin1')):
@@ -151,6 +160,9 @@ def main(argv):
         if len(more) > 1:
             struct.pack_into('<H', r, 0x85, int(more[1]))      # memory, as OESS_LIST gives it
         tools.append(r)
+    for r in tools:
+        if cstr(r[5:22]) in retitle:
+            put(r, 0x16, 36, retitle[cstr(r[5:22])])
     for i, r in enumerate(tools, 1):
         struct.pack_into('<I', r, 0, i)
         put(r, 0xC0, 9, NODE)
@@ -192,6 +204,8 @@ def main(argv):
             a[0x4A:0x73] = r[0x3A:0x63]
             a[0x73] = 2
         a = bytearray(a)
+        if name in retitle:
+            a[29:65] = r[0x16:0x3A]
         struct.pack_into('<III', a, 0, len(axes) + 1, CLASS_ID, struct.unpack_from('<I', r, 0)[0])
         axes.append(a)
     write_dat(os.path.join(out, 'AXES_DBASE'), axes, 0x75)

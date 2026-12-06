@@ -425,6 +425,25 @@ impl Server {
                 m.board.type_text(&s("text")?);
                 Ok(json!("ok"))
             }
+            // ICON2 key numbers (hex, bit 7 = release; docs/icon2_hardware.md
+            // §11): a lone key is pressed and released, e.g. 4A = F1.
+            "icon2-key" => {
+                let k = a["k"].as_u64().unwrap_or(0) as usize;
+                let m = self.rig.lan.icon2.get_mut(k).and_then(|m| m.as_mut()).ok_or(format!("ICON2 {k} is off"))?;
+                let codes: Vec<u8> = a["keys"].as_str().unwrap_or("").split(|c: char| c == ',' || c == ' ').filter_map(|x| u8::from_str_radix(x.trim(), 16).ok()).collect();
+                if let [one] = codes.as_slice() {
+                    m.board.tap(*one);
+                } else {
+                    for c in codes {
+                        if c & 0x80 != 0 {
+                            m.board.kbd_queue.extend([icon_core::icon2::keys::BREAK, c & 0x7F]);
+                        } else {
+                            m.board.kbd_queue.push_back(c);
+                        }
+                    }
+                }
+                Ok(json!("ok"))
+            }
             // Debugging a stuck ICON2: `watch` HEX,… linear addresses (the
             // ROM's int 5Ch entry is FF000), `profile` starts counting where
             // the CPU runs, `dump` reports both and clears them.
@@ -452,7 +471,7 @@ impl Server {
                     "video" => {
                         let b = &m.board;
                         let p = |x: u16| b.ports.get(&x).copied().unwrap_or(0);
-                        Ok(json!(format!("F700 {:02X} F708 {:02X}{:02X} trap F720 {:04X} pending {}", p(0xF700), p(0xF709), p(0xF708), b.trap_ctl, b.traps.len())))
+                        Ok(json!(format!("F700 {:02X} F708 {:02X}{:02X} trap F720 {:04X} pending {} keyboard{} queue {} waiting {:?}", p(0xF700), p(0xF709), p(0xF708), b.trap_ctl, b.traps.len(), if b.kbd_xt { " XT" } else { "" }, b.kbd_queue.len(), b.kbd_byte)))
                     }
                     "traps" => {
                         let l: Vec<String> = m.board.trap_log.drain(..).map(|(p, r, d, (cs, ip))| format!("{p:04X} {} {d:04X} at {cs:04X}:{ip:04X}", if r { "in " } else { "out" })).collect();
