@@ -10,16 +10,20 @@
 #
 #   scripts/make-courseware-disk.sh DISK1.img DISK2.img TOUR.img OUT.img [MB]
 #
+# With ICON2_OUT=FILE it also writes the standalone ICON2 copy (below); with
+# CROSSCOUNTRY_ZIP=FILE it adds Crosscountry Canada (below).
+#
 # DISK1 gives the system folders and both disks give the courseware, DISK1
 # first and DISK2 replacing what they share (/oess, /french, /amb, the
 # /school_board applications, the few /user_cmds the courseware runs and
 # ICON-LOOK's interface files, /icon_look/if, which start each tool).
 # TOUR is a LEXICON disk with /oess/tourcntrl and /oess/tour. Nothing of the
 # schools' own is copied: no home folders or class folders, no class lists,
-# class records or rosters the courseware kept, no DOS programs or disk
-# images, no site programs (anything outside the lists below). OUT boots the
-# emulated LEXICON as it is; `icon-cli disk OUT icon2 OUT2` makes an ICON2
-# Disk card copy. The result holds the publishers' software and licences:
+# class records or rosters the courseware kept, no DOS work disks, no site
+# programs (anything outside the lists below). Of the DOS programs only
+# those in DOS_TOOLS come, with MS-DOS and an empty work disk. OUT boots the
+# emulated LEXICON as it is; ICON2_OUT (or `icon-cli disk OUT icon2 OUT2`)
+# is an ICON2 Disk card copy. The result holds the publishers' software and licences:
 # keep it out of the repository.
 set -eu
 
@@ -97,6 +101,70 @@ if [ "${COURSEWARE_PHASE:-}" = copy ]; then
         rmq "/oess/tando/m2v1/units/$f"
     done
 
+    # DOS programs, which ICON-LOOK starts through QDOS (docs/REBUILD.md):
+    # each one's /dos_cmds script and pseudo-disk, QDOS's MS-DOS boot disk
+    # and the empty work disk the scripts copy into the user's folder. Only
+    # these, from the second disk: its /dos also holds the schools' own DOS
+    # work disks. Their free space is zeroed (dos_disk.py clean), so nothing
+    # deleted on them comes along.
+    disk "$TMP" mkdir /dos >/dev/null 2>&1 || true
+    for f in MSDOS.pf work.ph $(for t in $DOS_TOOLS; do echo "$t.ph"; done); do
+        disk "$CW_DISK2" get "/dos/$f" "$work/$f" >/dev/null
+        python3 "$CW_SCRIPTS/dos_disk.py" clean "$work/$f" >/dev/null
+        disk "$TMP" put "$work/$f" "/dos/$f" --replace >/dev/null
+        disk "$TMP" chmod "/dos/$f" rwa-m r r >/dev/null
+        echo "copied /dos/$f from $(basename "$CW_DISK2")"
+    done
+    # ICON-LOOK starts a DOS tool through /icon_look/cmds/check_dos, which
+    # only the second disk lets everyone run (the first: its owner only).
+    disk "$TMP" chmod /icon_look/cmds/check_dos rem e e >/dev/null
+    # The scripts refuse to run on a fileserver (`/sys/machine_test +f`:
+    # "must be run on a workstation"), and a standalone ICON2 is its own
+    # fileserver, so that check is left out of the copies.
+    for t in $DOS_TOOLS; do
+        disk "$CW_DISK2" cp "/dos_cmds/$t" "$TMP" /dos_cmds --replace >/dev/null
+        disk "$TMP" get "/dos_cmds/$t" "$work/dos_cmd" --text >/dev/null
+        awk '$0 == "/sys/machine_test +f" { skip = 1 } !skip { print } skip && $1 == "endif" { skip = 0 }' \
+            "$work/dos_cmd" > "$work/dos_cmd.new"
+        disk "$TMP" put "$work/dos_cmd.new" "/dos_cmds/$t" --text --replace >/dev/null
+        disk "$TMP" chmod "/dos_cmds/$t" rwaem re re >/dev/null
+        echo "copied /dos_cmds/$t from $(basename "$CW_DISK2")"
+    done
+    # Crosscountry Canada (Didatech, 1991; never an ICON title on these
+    # disks), from the archive.org zip in CROSSCOUNTRY_ZIP: its files in
+    # C:\CROSSCOU of a new pseudo hard disk, with a GO.BAT, which MS-DOS's
+    # AUTOEXEC.BAT runs from C:. CCAN.EXE stops unless DOS has 615Dh
+    # paragraphs (about 390K) free; QDOS gives MS-DOS about 405K on an
+    # ICON2, of which the boot disk's FILES=40 and BUFFERS=20 take 15K, so
+    # it boots from a copy with FILES=20 and BUFFERS=10, MSDOSsmall.pf. With
+    # less than 488K it asks for Enter ("reduced response time").
+    if [ -n "${CROSSCOUNTRY_ZIP:-}" ]; then
+        rm -rf "$work/ccan" "$work/ccanzip"
+        mkdir -p "$work/ccan/CROSSCOU" "$work/ccanzip"
+        unzip -q "$CROSSCOUNTRY_ZIP" -d "$work/ccanzip"
+        (cd "$work/ccanzip/Crosscou" && cp -Rp AUTHOR.EXE C2.EXE CCAN.EXE CCANDEMO.EXE CCANPARM.DAT CONFIG.EXE \
+            XDATA.DAT XGR.DAT CCANDAT "$work/ccan/CROSSCOU/")
+        printf 'c:\r\ncd \\crosscou\r\nccan\r\na:qnx\r\n' > "$work/ccan/GO.BAT"
+        python3 "$CW_SCRIPTS/dos_disk.py" make "$work/CrossCanada.ph" 1024 "$work/ccan" >/dev/null
+        disk "$TMP" put "$work/CrossCanada.ph" /dos/CrossCanada.ph --replace >/dev/null
+        disk "$TMP" chmod /dos/CrossCanada.ph rwa-m r r >/dev/null
+        cp "$work/MSDOS.pf" "$work/MSDOSsmall.pf"
+        printf 'device=ansi_con.sys\r\nfiles=20\r\nbuffers=10\r\n' > "$work/config.sys"
+        python3 "$CW_SCRIPTS/dos_disk.py" put "$work/MSDOSsmall.pf" CONFIG.SYS "$work/config.sys" >/dev/null
+        disk "$TMP" put "$work/MSDOSsmall.pf" /dos/MSDOSsmall.pf --replace >/dev/null
+        disk "$TMP" chmod /dos/MSDOSsmall.pf rwa-m r r >/dev/null
+        # Its /dos_cmds script, as install_dos_pgm writes them (BigSplash,
+        # without the workstation check): the program's disk read-only as C:.
+        printf '%s\n' \
+            '!qdos a=[1]/dos/MSDOSsmall.pf,r c=[1]/dos/CrossCanada.ph,r  p1=$sp,[1]/spool/parallel s1=$sp,[1]/spool/parallel #1 #2 #3 #4 #5 #6 #7 #8 #9' \
+            > "$work/CrossCanada"
+        disk "$TMP" put "$work/CrossCanada" /dos_cmds/CrossCanada --text --replace >/dev/null
+        disk "$TMP" chmod /dos_cmds/CrossCanada rwaem re re >/dev/null
+        printf '"ICON_LOOK\036swr QNX_R -ui\036!/icon_look/cmds/check_dos $ADRIVE:/dos_cmds/CrossCanada\036' > "$work/ccan_if"
+        disk "$TMP" put "$work/ccan_if" /icon_look/if/CrossCanada --replace >/dev/null
+        echo "made /dos/CrossCanada.ph and /dos/MSDOSsmall.pf from $(basename "$CROSSCOUNTRY_ZIP")"
+    fi
+
     # The OESS menu (/amb's add_oess and classes read it): both disks'
     # programs and the tour, one line each, by title.
     i=0
@@ -120,13 +188,28 @@ EOF
     return 0
 fi
 
-[ $# -ge 4 ] || { sed -n '2,24p' "$0"; exit 2; }
+[ $# -ge 4 ] || { sed -n '2,27p' "$0"; exit 2; }
 export COURSEWARE_PHASE=copy CW_DISK1="$1" CW_DISK2="$2" CW_TOUR="$3"
+export CW_SCRIPTS="$(cd "$(dirname "$0")" && pwd)"
+# DOS tools (/dos_cmds on the second disk) that run on the emulated ICON2:
+# Ernie's Big Splash (Children's Television Workshop, 1987), CGA.
+export DOS_TOOLS="BigSplash"
+export MENU_DOS="$DOS_TOOLS"
+# The second disk calls it "Big Splash".
+export MENU_TITLES="BigSplash:Ernie's Big Splash"
+# Optional, from outside: CROSSCOUNTRY_ZIP, Crosscountry_Canada_1991.zip
+# from https://archive.org/details/msdos_Crosscountry_Canada_1991 (above).
 export EXTRA="$0" MENU_SOURCES="$2"
 export USERS="admin:password:4:255.255 teacher:password:2:2.1 student:password:1:2.2"
 # The tour (its interface file is written above). Foodfare (tandoffexec)
 # is left out by itself: only an empty folder of it is on either disk.
 export MENU_TOOLS="/oess/tourcntrl:TOUR OF THE UNIVERSE:micro_news:tour_bag:1045"
+if [ -n "${CROSSCOUNTRY_ZIP:-}" ]; then
+    CROSSCOUNTRY_ZIP=$(cd "$(dirname "$CROSSCOUNTRY_ZIP")" && pwd)/$(basename "$CROSSCOUNTRY_ZIP")
+    export CROSSCOUNTRY_ZIP
+    MENU_TOOLS="$MENU_TOOLS
+/dos_cmds/CrossCanada:Crosscountry Canada:BigSplash"
+fi
 # Not on this disk: Grolier is a DOS program on CD-ROM (it wants a DOS work
 # disk and QDOS); Show N' Tell's program, /user_cmds/snt, is on neither
 # school disk; QSPREAD's language and font files (/elsid.lib/qss.txt.e,
@@ -137,4 +220,19 @@ export MENU_TOOLS="/oess/tourcntrl:TOUR OF THE UNIVERSE:micro_news:tour_bag:1045
 # directory entry and the school's fileserver serial number, so a copy says
 # "no access to run unit file". It needs its installer to run elsewhere.
 export MENU_DROP="grolier showntell qspread_ctl spec.exe"
-exec "$(dirname "$0")/make-500-disk.sh" "$1" "$4" "${5:-256}"
+"$(dirname "$0")/make-500-disk.sh" "$1" "$4" "${5:-256}"
+
+# ICON2_OUT: also the standalone ICON2 copy (the Disk card, node 1). On it
+# ICON-LOOK's database administrator (cem_dba) runs on the ICON2 itself,
+# and QDOS stops any it finds on its own node (/util/stop_dbase) and starts
+# a new one when DOS ends; ICON-LOOK keeps talking to the old one and says
+# "Error Number 13 ... Unable to read your database record" for good. On a
+# workstation the administrator is on the fileserver and QDOS leaves it
+# alone. So the copy's /util/stop_dbase is not executable: QDOS goes on
+# without it. (The Backup toolbox's configuration restore and /sys/env_mgr
+# also run it; on this copy they leave the administrator running.)
+if [ -n "${ICON2_OUT:-}" ]; then
+    ICON_CLI=${ICON_CLI:-target/release/icon-cli}
+    "$ICON_CLI" disk "$4" icon2 "$ICON2_OUT" --node 1 --replace
+    "$ICON_CLI" disk "$ICON2_OUT" chmod /util/stop_dbase rm - - >/dev/null
+fi

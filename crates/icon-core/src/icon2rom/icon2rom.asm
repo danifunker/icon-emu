@@ -891,4 +891,8 @@ nvram:                          ; the 32-word NVRAM image (filled in by the emul
 reset:
         jmp 0F800h:start
         db 'ICON2 MIT'
+        times 7FFEh - ($ - $$) db 0FFh
+        db 0FBh                 ; F000:FFFE, the PC model byte: QDOS's HRDTYP.EXE
+                                ; reads FFh as an ICON, FBh as an ICON2, FCh as
+                                ; a PW300 or ICON3 (docs/icon2_hardware.md §16)
         times 8000h - ($ - $$) db 0FFh

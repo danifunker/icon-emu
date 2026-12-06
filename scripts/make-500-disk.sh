@@ -4,7 +4,8 @@
 #
 #   scripts/make-500-disk.sh SOURCE.img OUT.img [MB]
 #
-# Optional: USERS, MENU_SOURCES, MENU_TOOLS and EXTRA (below);
+# Optional: USERS, MENU_SOURCES, MENU_TOOLS, MENU_DROP, MENU_DOS, MENU_TITLES and
+# EXTRA (below);
 # scripts/make-courseware-disk.sh sets them all.
 #
 # SOURCE is any hard-disk image with a release 5.00 QNX volume (for example a
@@ -151,6 +152,14 @@ IFS=$old_ifs
 for t in ${MENU_DROP:-}; do
     set -- "$@" --drop "$t"
 done
+for t in ${MENU_DOS:-}; do     # DOS tools (/dos_cmds) to keep, by name
+    set -- "$@" --dos "$t"
+done
+IFS=$nl
+for t in ${MENU_TITLES:-}; do  # NAME:TITLE, one a line: a tool's new title
+    set -- "$@" --title "$t"
+done
+IFS=$old_ifs
 ICON_CLI="$ICON_CLI" python3 "$(dirname "$0")/icon_look_menus.py" "$work" "$TMP" $srcs "$@" \
     --users "$db/user_dbase" --enrol $names
 for f in $(ls "$work/icon_look" | grep -E '_DBASE\.|^GLOBALS\.'); do

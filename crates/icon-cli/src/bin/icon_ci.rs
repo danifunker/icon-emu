@@ -28,6 +28,7 @@
 //!                                  IMG is its AT hard disk and it boots from it)
 //!   icon2-hd-save K FILE           write the Disk card's hard disk to FILE
 //!   icon2-type K 'TEXT'            type (\r = Enter)
+//!   icon2-key K HEX[,HEX…]         press keys by ICON2 key number (one: tap; several: as given, bit 7 = release)
 //!   icon2-mouse K DX DY [click]    move the trackball (+DY down) and click its button
 //!   icon2-debug K watch|profile|dump [HEX,...]   where a stuck ICON2 runs
 //!   icon2-screenshot K FILE.ppm    its screen (640x240, each line twice: 640x480)
@@ -166,6 +167,7 @@ fn exec(sock: &mut UnixStream, reader: &mut BufReader<UnixStream>, words: &[Stri
             ("icon2".into(), a)
         }
         "icon2-type" => ("icon2-type".into(), json!({"k": num(1, 0), "text": unescape(&w(2))})),
+        "icon2-key" => ("icon2-key".into(), json!({"k": num(1, 0), "keys": w(2)})),
         "icon2-debug" => ("icon2-debug".into(), json!({"k": num(1, 0), "what": w(2), "arg": w(3)})),
         "icon2-mouse" => {
             let int = |i: usize| w(i).parse::<i64>().map_err(|_| format!("{:?}: expected a number", w(i)));

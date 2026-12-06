@@ -41,6 +41,13 @@ pub struct Board {
     kbd_next_at: u64,
     /// The kernel is sending a byte to the keyboard (F7F0 = 07h was written).
     kbd_sending: bool,
+    /// The last byte F7F2 received: it stays readable after the kernel took it.
+    kbd_last: u8,
+    /// The last command byte sent to the keyboard, and whether it is in XT
+    /// mode (after `F0 01`): it then sends PC XT scan codes, as `/sys/xtm`
+    /// asks for while QDOS runs (docs/icon2_hardware.md §16).
+    kbd_cmd: u8,
+    pub kbd_xt: bool,
     /// The 4-bit real-time clock (an MSM5832, as on the ICON) on PPI #1:
     /// F032 = (data << 4) | register, F034 bit 4 = read (the value comes
     /// back in F034's low nibble), bit 5 = write strobe. `misl.icon2` drives
@@ -62,6 +69,16 @@ pub struct Board {
     pub traps: Vec<(u16, u16, u16)>,
     /// Raise the NMI after the instruction that trapped.
     pub trap_nmi: bool,
+    /// The frame interrupt (INT1, F7FC bit 2), 60 times a second: set when
+    /// a frame starts, cleared when F7FC is read or written. The kernel's
+    /// int 5Dh is an IRET; QDOS's /sys/xtm redraws the DOS screen in it.
+    pub frame_flag: bool,
+    frame_next_at: u64,
+    /// F700 bit 3 (`pc_pixel_order`).
+    pc_pixels: bool,
+    /// F722 bit 7: the CGA's memory (B8000-BFFFF) was written since the bit
+    /// was last cleared. `/sys/xtm` redraws the DOS screen only when it is set.
+    pub cga_dirty: bool,
     /// Debugging: the last trapped accesses (port, read, data, CS:IP).
     pub trap_log: std::collections::VecDeque<(u16, bool, u16, (u16, u16))>,
     pub disk_cmd_pcs: Vec<((u16, u16), u8)>,
@@ -136,6 +153,10 @@ pub const RTC_CTRL: u16 = 0xF034;
 /// Keyboard ports (docs/icon2_hardware.md §11).
 pub const KBD_STATUS: u16 = 0xF7F0;
 pub const KBD_DATA: u16 = 0xF7F2;
+/// A frame: 1/60 s.
+const FRAME_CYCLES: u64 = crate::machine::CPU_HZ as u64 / 60;
+/// INT1's source register (docs/icon2_hardware.md §5).
+pub const INT1_SOURCE: u16 = 0xF7FC;
 /// The keyboard sends a byte at most every ~2 ms.
 const KBD_GAP: u64 = 15_000;
 /// ICON2 key numbers (docs/icon2_hardware.md §11).
@@ -199,6 +220,31 @@ pub fn key_for(c: char) -> Option<(u8, bool)> {
     }
 }
 
+/// The PC XT scan code for an ICON2 key number, as the keyboard sends it in
+/// XT mode (docs/icon2_hardware.md §16): the keys the two layouts share.
+pub fn xt_scan_code(key: u8) -> Option<u8> {
+    Some(match key {
+        0x01 => 0x29,               // `
+        0x02..=0x0D => key,         // 1 to =
+        0x0E | 0x0F => key,         // Backspace, Tab
+        0x10..=0x1B => key,         // q to ]
+        0x1C => 0x2B,               // backslash
+        0x1D => 0x1D,               // Ctrl
+        0x1E..=0x28 => key,         // a to '
+        0x29 => 0x1C,               // Enter
+        0x2A => 0x2A,               // left Shift
+        0x2B..=0x34 => key + 1,     // z to /
+        0x35 => 0x36,               // right Shift
+        0x37 => 0x38,               // Alt
+        0x38 => 0x39,               // space
+        0x39 => 0x3A,               // Caps Lock
+        0x44 => 0x01,               // Esc
+        0x4A..=0x53 => key - 0x0F,  // F1 to F10
+        0x57 => 0x45,               // Num Lock
+        _ => return None,
+    })
+}
+
 /// ARCNET ports (docs/icon2_hardware.md §3).
 pub const NET_NODE: u16 = 0xF7EC;
 pub const NET_STATUS: u16 = 0xF7EE;
@@ -208,21 +254,26 @@ pub const NET_CONTROL: u16 = 0xF7F8;
 impl Board {
     pub fn new(rom: Vec<u8>) -> Self {
         assert_eq!(rom.len(), ROM_SIZE, "an ICON2 ROM is 32 KB");
-        Self { ram: vec![0; RAM_TOP as usize], rom, arcnet: Com9026::default(), ports: HashMap::new(), port_log: Vec::new(), cycles: 0, node_reg: 0, kbd_queue: Default::default(), kbd_byte: None, kbd_next_at: 0, kbd_sending: false, rtc: crate::devices::rtc::Msm5832::new(0), rtc_reg: 0, rtc_data: 0, variant: Variant::default(), scsi: Default::default(), fdc: Default::default(), serial_rtc: Default::default(), atdisk: None, last_pc: (0, 0), disk_cmd_pcs: Vec::new(), trap_ctl: 0, traps: Vec::new(), trap_nmi: false, trap_log: Default::default() }
+        Self { ram: vec![0; RAM_TOP as usize], rom, arcnet: Com9026::default(), ports: HashMap::new(), port_log: Vec::new(), cycles: 0, node_reg: 0, kbd_queue: Default::default(), kbd_byte: None, kbd_next_at: 0, kbd_sending: false, kbd_last: 0, kbd_cmd: 0, kbd_xt: false, rtc: crate::devices::rtc::Msm5832::new(0), rtc_reg: 0, rtc_data: 0, variant: Variant::default(), scsi: Default::default(), fdc: Default::default(), serial_rtc: Default::default(), atdisk: None, last_pc: (0, 0), disk_cmd_pcs: Vec::new(), trap_ctl: 0, traps: Vec::new(), trap_nmi: false, frame_flag: false, frame_next_at: 0, pc_pixels: false, cga_dirty: true, trap_log: Default::default() }
     }
 }
 
-/// The ICON2's I/O-trap unit, as release 5.00's `/sys/icon_emul` drives it
-/// to run ICON programs (docs/input_video.md §5; its NMI handler at
-/// icon_emul 0x314): F720 = C002h turns trapping on (0 off), F722 = FFFFh
-/// clears the trapped accesses, F702 bit 1 lets them raise the NMI (vector
-/// 2) after the instruction, F704 bit 1 says one is waiting, and each one is
-/// a record at F724 + 6k: port, status (bit 7 valid, bit 6 an IN) and data
-/// (a byte at an odd port on the high byte lane). For an IN the CPU reads
-/// FFh and the handler puts the answer in the saved AX. Which ports trap is
-/// inferred from what icon_emul handles: the ICON's F9xx devices (PPI,
-/// palette, keyboard) and its 80186 control block at FFxx, which on the
-/// ICON2 sits at F600.
+/// The ICON2's I/O-trap unit, as release 5.00's `/sys/icon_emul` (ICON
+/// programs) and `/sys/xtm` (QDOS's PC) drive it (docs/icon2_hardware.md
+/// §15, §16). F720 says what traps: bit 1 turns trapping on (both clear it
+/// while they change interrupt vectors), bits 14-15 (C002h, icon_emul) the
+/// ICON's F9xx devices and its 80186 control block at FFxx, bit 8 (0102h,
+/// xtm) the PC's ports 0000-03FFh and memory writes to some interrupt
+/// vectors (`mem_trapped`). F702 bit 1 lets a trapped access raise the NMI
+/// (vector 2) after the instruction, F704 bit 1 says one is waiting, and
+/// each one is a record at F724 + 6k: port or address, status (bit 7 valid,
+/// bit 6 an IN, bit 5 a memory write, bit 4 a byte) and data (a byte at an
+/// odd port on the high byte lane). For an IN the CPU reads FFh and the
+/// handler puts the answer in the saved AX; a memory write is made. F722
+/// reads bit 7 = the CGA's memory was written (see `cga_dirty`); a write
+/// clears the trapped accesses if bit 1 is set (icon_emul writes FFFFh, xtm
+/// 012Ah) and the CGA bit if bit 7 is. Which ports and addresses trap is
+/// inferred from what the two handle [I].
 pub const TRAP_CTL: u16 = 0xF720;
 pub const TRAP_CLEAR: u16 = 0xF722;
 pub const TRAP_NMI_ENABLE: u16 = 0xF702;
@@ -231,20 +282,65 @@ pub const TRAP_RECORDS: u16 = 0xF724;
 const TRAP_MAX: usize = 8;
 const TRAP_STATUS_HI: u16 = TRAP_STATUS + 1;
 const TRAP_CTL_HI: u16 = TRAP_CTL + 1;
+const TRAP_CLEAR_HI: u16 = TRAP_CLEAR + 1;
 
 impl Board {
     fn trapped(&self, port: u16) -> bool {
-        self.trap_ctl != 0 && ((0xF900..=0xF9FF).contains(&port) || port >= 0xFF00)
+        let c = self.trap_ctl;
+        if c & 2 == 0 {
+            return false;
+        }
+        if c & 0xC000 != 0 && ((0xF900..=0xF9FF).contains(&port) || port >= 0xFF00) {
+            return true;
+        }
+        // The PC's ports, except those the Disk card answers itself.
+        c & 0x0100 != 0
+            && port < 0x400
+            && !(self.variant == Variant::Disk && matches!(port, 0x1F0..=0x1F7 | 0x2F8..=0x2FF | 0x378..=0x37A | 0x3F0..=0x3F7))
     }
 
-    /// Record a trapped access; `data` already on its byte lanes.
+    /// F700 bit 3: bytes written to the frame buffer arrive in the PC's
+    /// pixel order (leftmost pixel in the high bits) and are stored in the
+    /// ICON2's (leftmost in the low bits). QDOS's /sys/xtm sets it only
+    /// while it copies CGA memory into the frame buffer [I].
+    fn pc_pixel_order(&self) -> bool {
+        self.pc_pixels
+    }
+
+    fn from_pc_pixels(&self, addr: u32, v: u8) -> u8 {
+        let fb = (self.port16(VIDEO_HEADER) as u32 + 2) * 16;
+        if !(fb..fb + 0x12C00).contains(&addr) {
+            return v;
+        }
+        match self.ports.get(&VIDEO_MODE).copied().unwrap_or(0) & 7 {
+            0 => v.reverse_bits(),
+            1 | 4 => (v >> 6) | (v >> 2) & 0x0C | (v << 2) & 0x30 | v << 6,
+            _ => v.rotate_left(4),
+        }
+    }
+
+    /// A memory write that traps, under F720 bit 8: the vectors xtm
+    /// follows, int 09h (keyboard), 0Ch (COM1) and 11h, and 0000:0180, the
+    /// kernel's pointer to its sysblock, which it puts back. Not their
+    /// neighbours: xtm itself writes int 0Ah's and 5Fh's with trapping on.
+    fn mem_trapped(&self, addr: u32) -> bool {
+        self.trap_ctl & 0x0102 == 0x0102 && matches!(addr, 0x24..=0x27 | 0x30..=0x33 | 0x44..=0x47 | 0x180..=0x18F)
+    }
+
+    /// Record a trapped access; `data` already on its byte lanes; `status`
+    /// bit 5 a memory write, bit 4 a byte.
     fn trap(&mut self, port: u16, read: bool, data: u16) {
+        self.trap_with(port, if read { 0x40 } else { 0 }, data);
+    }
+
+    fn trap_with(&mut self, port: u16, status: u16, data: u16) {
+        let read = status & 0x40 != 0;
         if self.trap_log.len() == 20000 {
             self.trap_log.pop_front();
         }
         self.trap_log.push_back((port, read, data, self.last_pc));
         if self.traps.len() < TRAP_MAX {
-            self.traps.push((port, 0x80 | if read { 0x40 } else { 0 }, data));
+            self.traps.push((port, 0x80 | status, data));
         }
         if self.ports.get(&TRAP_NMI_ENABLE).copied().unwrap_or(0) & 2 != 0 {
             self.trap_nmi = true;
@@ -297,8 +393,16 @@ impl CpuBus for Board {
         }
     }
 
-    fn mem_write8(&mut self, addr: u32, val: u8) {
+    fn mem_write8(&mut self, addr: u32, mut val: u8) {
         let addr = addr & 0xF_FFFF;
+        if self.pc_pixel_order() {
+            val = self.from_pc_pixels(addr, val);
+        }
+        if (0xB8000..0xC0000).contains(&addr) {
+            self.cga_dirty = true;
+        } else if self.mem_trapped(addr) {
+            self.trap_with(addr as u16, 0x30, if addr & 1 != 0 { (val as u16) << 8 } else { val as u16 });
+        }
         match addr {
             a if a < RAM_TOP => self.ram[a as usize] = val,
             a if (ARCNET_RAM..ROM_BASE).contains(&a) => self.arcnet.ram[(a - ARCNET_RAM) as usize] = val,
@@ -306,14 +410,28 @@ impl CpuBus for Board {
         }
     }
 
+    fn mem_write16(&mut self, addr: u32, val: u16) {
+        let addr = addr & 0xF_FFFF;
+        if addr & 1 == 0 && addr < RAM_TOP && self.mem_trapped(addr) && !self.pc_pixel_order() {
+            self.trap_with(addr as u16, 0x20, val);
+            self.ram[addr as usize] = val as u8;
+            self.ram[addr as usize + 1] = (val >> 8) as u8;
+            return;
+        }
+        self.mem_write8(addr, val as u8);
+        self.mem_write8((addr + 1) & 0xF_FFFF, (val >> 8) as u8);
+    }
+
     fn io_read8(&mut self, port: u16) -> u8 {
         if self.trapped(port) {
-            self.trap(port, true, 0);
+            self.trap_with(port, 0x50, 0);
             return 0xFF;
         }
         match port {
             TRAP_STATUS => return if self.traps.is_empty() { 0 } else { 2 },
             TRAP_STATUS_HI => return 0,
+            TRAP_CLEAR => return (self.cga_dirty as u8) << 7,
+            TRAP_CLEAR_HI => return 0,
             p if (TRAP_RECORDS..TRAP_RECORDS + 6 * TRAP_MAX as u16).contains(&p) => return self.trap_record_byte(p),
             NET_STATUS => return self.arcnet.read_status(),
             NET_NODE => return self.node_reg,
@@ -350,12 +468,22 @@ impl CpuBus for Board {
                 }
                 return latch;
             }
+            // INT1's sources: bits 0-1 a keyboard byte, bit 2 a new frame
+            // (int 5Dh). Reading takes the frame bit (the kernel's handler
+            // only reads); a write acknowledges it too (QDOS's /sys/xtm
+            // writes it after its int 5Dh) and is not read back [I].
+            INT1_SOURCE => {
+                let v = 0xF8 | (std::mem::take(&mut self.frame_flag) as u8) << 2 | if self.kbd_byte.is_some() { 3 } else { 0 };
+                return v;
+            }
             // Bit 4: a byte is waiting in F7F2.
             KBD_STATUS => return if self.kbd_byte.is_some() { 0x10 } else { 0 },
             KBD_DATA => {
-                let b = self.kbd_byte.take().unwrap_or(0);
-                self.kbd_next_at = self.cycles + KBD_GAP;
-                return b;
+                if let Some(b) = self.kbd_byte.take() {
+                    self.kbd_last = b;
+                    self.kbd_next_at = self.cycles + KBD_GAP;
+                }
+                return self.kbd_last;
             }
             _ => {}
         }
@@ -366,12 +494,24 @@ impl CpuBus for Board {
 
     fn io_write8(&mut self, port: u16, val: u8) {
         if self.trapped(port) {
-            return self.trap(port, false, if port & 1 != 0 { (val as u16) << 8 } else { val as u16 });
+            return self.trap_with(port, 0x10, if port & 1 != 0 { (val as u16) << 8 } else { val as u16 });
         }
         match port {
             TRAP_CTL => self.trap_ctl = (self.trap_ctl & 0xFF00) | val as u16,
             TRAP_CTL_HI => self.trap_ctl = (self.trap_ctl & 0x00FF) | (val as u16) << 8,
-            TRAP_CLEAR => self.traps.clear(),
+            INT1_SOURCE => {
+                self.frame_flag = false;
+                return;
+            }
+            VIDEO_MODE => self.pc_pixels = val & 8 != 0,
+            TRAP_CLEAR => {
+                if val & 2 != 0 {
+                    self.traps.clear();
+                }
+                if val & 0x80 != 0 {
+                    self.cga_dirty = false;
+                }
+            }
             NET_STATUS => return self.arcnet.write_mask(val),
             KBD_STATUS => self.kbd_sending = val & 7 == 7,
             0x1F0..=0x1F7 | 0x3F6 if self.variant == Variant::Disk => {
@@ -410,6 +550,12 @@ impl CpuBus for Board {
             // and the two ID bytes after F2h.
             KBD_DATA if self.kbd_sending => {
                 self.kbd_sending = false;
+                if self.kbd_cmd == 0xF0 {
+                    self.kbd_xt = val == 1;
+                    self.kbd_cmd = 0;
+                } else {
+                    self.kbd_cmd = val;
+                }
                 self.kbd_queue.push_front(0xFA);
                 if val == 0xF2 {
                     self.kbd_queue.extend([0xAB, 0x83]);
@@ -595,8 +741,30 @@ impl Board {
     /// Move the next keyboard byte into F7F2 once the last one was read.
     fn service_keyboard(&mut self) {
         if self.kbd_byte.is_none() && self.cycles >= self.kbd_next_at {
-            if let Some(b) = self.kbd_queue.pop_front() {
-                self.kbd_byte = Some(b);
+            while let Some(b) = self.kbd_queue.pop_front() {
+                if !self.kbd_xt || b == 0xFA {
+                    self.kbd_byte = Some(b);
+                    break;
+                }
+                // XT mode: key numbers become scan codes (a release sets bit
+                // 7); trackball packets and keys with no XT code are dropped.
+                match b {
+                    keys::BREAK => {
+                        if let Some(c) = self.kbd_queue.pop_front().and_then(xt_scan_code) {
+                            self.kbd_byte = Some(c | 0x80);
+                            break;
+                        }
+                    }
+                    0xF1..=0xF4 => {
+                        self.kbd_queue.drain(..2.min(self.kbd_queue.len()));
+                    }
+                    k => {
+                        if let Some(c) = xt_scan_code(k) {
+                            self.kbd_byte = Some(c);
+                            break;
+                        }
+                    }
+                }
             }
         }
     }
@@ -651,7 +819,15 @@ impl Board {
 
     /// INT1: a keyboard byte is waiting.
     fn int1(&self) -> bool {
-        self.kbd_byte.is_some()
+        self.kbd_byte.is_some() || self.frame_flag
+    }
+
+    /// Start a frame every 1/60 s: the frame interrupt.
+    fn service_frame(&mut self) {
+        if self.cycles >= self.frame_next_at {
+            self.frame_next_at = self.cycles + FRAME_CYCLES;
+            self.frame_flag = true;
+        }
     }
 
     /// The text console (mode 0) decoded back into characters, as
@@ -787,6 +963,7 @@ impl Icon2 {
         }
         self.board.arcnet.tick(self.board.cycles);
         self.board.service_keyboard();
+        self.board.service_frame();
         self.cpu.set_int_line(1, self.board.int1());
         self.cpu.set_int_line(2, self.board.arcnet.irq());
         match self.board.variant {
@@ -833,10 +1010,10 @@ mod tests {
         assert_eq!(b.io_read8(0xF985), 0xFF);
         assert!(std::mem::take(&mut b.trap_nmi));
         assert_eq!(b.io_read16(TRAP_STATUS) & 2, 2);
-        assert_eq!((b.io_read16(TRAP_RECORDS), b.io_read16(TRAP_RECORDS + 2)), (0xF985, 0xC0));
+        assert_eq!((b.io_read16(TRAP_RECORDS), b.io_read16(TRAP_RECORDS + 2)), (0xF985, 0xD0), "a byte IN");
         b.io_write8(0xF983, 0x5A);
         b.io_write16(0xFF58, 0x1234);
-        assert_eq!((b.io_read16(TRAP_RECORDS + 6), b.io_read16(TRAP_RECORDS + 8), b.io_read16(TRAP_RECORDS + 10)), (0xF983, 0x80, 0x5A00), "an odd port's byte on the high lane");
+        assert_eq!((b.io_read16(TRAP_RECORDS + 6), b.io_read16(TRAP_RECORDS + 8), b.io_read16(TRAP_RECORDS + 10)), (0xF983, 0x90, 0x5A00), "an odd port's byte on the high lane");
         assert_eq!((b.io_read16(TRAP_RECORDS + 12), b.io_read16(TRAP_RECORDS + 16)), (0xFF58, 0x1234));
         assert_eq!(b.io_read16(TRAP_RECORDS + 20), 0, "no fourth record");
         b.io_write16(TRAP_CLEAR, 0xFFFF);
@@ -844,6 +1021,82 @@ mod tests {
         b.io_write16(TRAP_CTL, 0);
         b.io_write8(0xF983, 1);
         assert!(b.traps.is_empty());
+    }
+
+    /// The trap unit as QDOS's /sys/xtm drives it: the PC's ports and the
+    /// interrupt vectors trap, the ICON's ports don't, F722 bit 7 says the
+    /// CGA's memory changed, and xtm's 012Ah clears the records but not it.
+    #[test]
+    fn pc_ports_and_vector_writes_trap_for_xtm() {
+        let mut b = Board::new(BUNDLED_ROM.to_vec());
+        b.io_write16(TRAP_CLEAR, 0xFFFF);
+        assert_eq!(b.io_read16(TRAP_CLEAR) & 0x80, 0);
+        b.io_write16(TRAP_CTL, 0x0102);
+        b.io_write8(0x3D8, 0x29);
+        b.io_write8(0xF985, 0);
+        b.mem_write16(0x24, 0x1234);
+        b.mem_write8(0x2000, 1);
+        b.mem_write16(0x17C, 1);
+        b.mem_write16(0x28, 1);
+        assert_eq!(b.traps, vec![(0x3D8, 0x90, 0x29), (0x24, 0xA0, 0x1234)]);
+        assert_eq!(b.ram[0x24..0x26], [0x34, 0x12], "the vector is written");
+        b.mem_write8(0xB8000, 0x41);
+        assert_eq!(b.io_read16(TRAP_CLEAR) & 0x80, 0x80);
+        b.io_write16(TRAP_CLEAR, 0x012A);
+        assert!(b.traps.is_empty());
+        assert_eq!(b.io_read16(TRAP_CLEAR) & 0x80, 0x80);
+        b.io_write16(TRAP_CLEAR, 0x80);
+        assert_eq!(b.io_read16(TRAP_CLEAR) & 0x80, 0);
+        b.io_write16(TRAP_CTL, 0x0100);
+        b.io_write8(0x3D8, 0x29);
+        assert!(b.traps.is_empty(), "bit 1 clear: nothing traps");
+    }
+
+    /// F700 bit 3 stores bytes written to the frame buffer in the ICON2's
+    /// pixel order, by the mode's pixel size; elsewhere they are unchanged.
+    #[test]
+    fn f700_bit_3_turns_pc_pixels_around() {
+        let mut b = Board::new(BUNDLED_ROM.to_vec());
+        b.io_write16(VIDEO_HEADER, 0x8000);
+        let fb = 0x80020;
+        for (mode, want) in [(0x0C, 0b1000_0000), (0x08, 0b0000_0001), (0x0A, 0b1001_0000)] {
+            b.io_write8(VIDEO_MODE, mode);
+            b.mem_write8(fb, if mode == 0x0A { 0b0000_1001 } else if mode == 0x0C { 0b0000_0010 } else { 0b1000_0000 });
+            assert_eq!(b.ram[fb as usize], want, "mode {mode:02X}");
+        }
+        b.mem_write8(0x1000, 0x80);
+        assert_eq!(b.ram[0x1000], 0x80);
+        b.io_write8(VIDEO_MODE, 0x04);
+        b.mem_write8(fb, 0x80);
+        assert_eq!(b.ram[fb as usize], 0x80);
+    }
+
+    /// After `F0 01` the keyboard sends XT scan codes; `F0 04` ends it.
+    #[test]
+    fn the_keyboard_sends_xt_scan_codes_in_xt_mode() {
+        let mut b = Board::new(BUNDLED_ROM.to_vec());
+        let send = |b: &mut Board, byte: u8| {
+            b.io_write8(KBD_STATUS, 7);
+            b.io_write8(KBD_DATA, byte);
+        };
+        let read = |b: &mut Board| {
+            b.cycles += KBD_GAP;
+            b.service_keyboard();
+            b.io_read8(KBD_DATA)
+        };
+        send(&mut b, 0xF0);
+        send(&mut b, 0x01);
+        assert_eq!((read(&mut b), read(&mut b)), (0xFA, 0xFA));
+        b.icon_key(0x40); // space
+        b.icon_key(0xC0);
+        b.kbd_queue.extend([0x4A]); // F1
+        assert_eq!((read(&mut b), read(&mut b), read(&mut b)), (0x39, 0xB9, 0x3B));
+        assert_eq!(b.io_read8(KBD_DATA), 0x3B, "F7F2 keeps its byte");
+        send(&mut b, 0xF0);
+        send(&mut b, 0x04);
+        assert_eq!((read(&mut b), read(&mut b)), (0xFA, 0xFA));
+        b.tap(0x4A);
+        assert_eq!(read(&mut b), 0x4A);
     }
 
     #[test]
