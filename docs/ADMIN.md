@@ -126,7 +126,7 @@ House has its own QNX shell window, so this keeps students out of the prompt *af
 
 - **The shell:** the `$` prompt. This is the default.
 - **House** (`house`, which is `/util/house` running `/sys/ui`): the doors-and-notebooks desktop from system software 3.00 onwards. Rooms and doors are directories, notebooks are files. It's built on the Cemcorp Window Manager.
-- **ICON_LOOK** is the later graphical login and desktop (about 1991). 4.10.01's `sys.init` supports it, but the package is **not** in the YorkU set.
+- **ICON_LOOK** is the later graphical login and desktop (about 1991). 4.10.01's `sys.init` supports it, but the package is **not** in the YorkU set. Release 5.00's package [runs on 4.10.05](REBUILD.md#icon-look-on-41005).
 - **Full-screen programs** you can launch from either: `edit`, `logo` (and the French version), the languages, and `qdos` (MS-DOS).
 
 ### Using House

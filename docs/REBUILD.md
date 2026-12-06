@@ -169,3 +169,15 @@ Two details found on the way, for anyone building such a disk by hand: release 5
 **A standalone ICON2.** The same disk can boot an ICON2 with the Disk card on its own, from its AT hard disk: `icon-cli disk lexicon-500.img icon2 icon2-solo.img --node 1` writes a copy with icon-emu's ICON2 disk loader (`atload`, MIT) and the type 20 kernel (`icon2_dcio_boot` with both disk drivers), sectors numbered from 1 as an AT disk numbers them. Give it node 1, so the machine is its own cluster (`icon-ci`: `icon2 0 on 1 disk icon2-solo.img`); its NVRAM then boots the hard disk only. The volume itself is the same, so `icon-cli disk` reads and writes it as before.
 
 Workstations netboot release 5.00 from it with the Rel 2.11 ROM (boot type 2, `icon1_ws_boot`). The 5.00 login is graphical (the ICONIX logo with Login and Password fields); type only once it is showing. A workstation's first boot after the fileserver starts can stop on the watch cursor: power it on a second time and it reaches the login (with `icon-ci`: `power 1 --no-wait`, `idle 180`, `power 1 --no-wait`, `idle 150`).
+
+### ICON-LOOK on 4.10.05
+
+System software 4.10.05 starts ICON-LOOK if it finds it, but its diskettes don't have the package. Release 5.00's works, with no 4.10.05 program replaced: the start-up script already runs `start_env_mgr`, and the two releases' user databases have the same layout. With every machine off, copy from a 5.00 disk made as above (`icon-cli disk 500.img cp PATH 410.img DIR`):
+
+- `/icon_look` and `/config/icon_look` (3.3 MB);
+- `/icons/il_icons` and `icons.SB`, without which every button is blank, and the fonts 4.10.05 lacks (`7x7`, `censored`, `countdown`, `drip`, `emphasized`, `primary`, `simple`, `spaces`);
+- `/config/user_dbase.dat`, `.kds` and `.kya` to `.kyd`, and the users' home folders and the class folder, `/user/16$`. This **replaces** the 4.10.05 disk's own users.
+
+Then rebuild the menus with `scripts/icon_look_menus.py`, so they list only programs the disk has, and copy each program's data too: several OESS programs need `/oess/ontsmall` or `/oess/sheridan`. Tour of the Universe's `/oess/tour_start` needs a last line, `/util/stop_win_mgr`: on 4.10.05 the window manager otherwise keeps the trackball and ICON-LOOK can't come back ("UI_MGR: Trackball already in use").
+
+Checked in icon-emu with 1 MB machines, on an ICON workstation and on a LEXICON on its own (`icon-cli disk 410.img solo OUT`): the graphical login, the student's desktop and class list, Array Game, Bar Graphs and Tour of the Universe, Site Administration and its staff and student list. House still runs from root's shell. Not tried: changing users or classes there, DOS programs from its menus, 512 KB machines, or the ICON2.
