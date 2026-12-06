@@ -36,6 +36,10 @@ const USAGE: &str = "icon-cli disk IMAGE [--part N] COMMAND
                                      ICON2 with the Disk card from its AT disk: atload and the
                                      kernel for --type (default 20, icon2_dcio_boot); sectors
                                      numbered from 1; --node is the ICON2's node (default 1)
+  solo OUT [--replace]               write a copy of a fileserver's hard disk set up for a
+                                     LEXICON used on its own, as the app's Prepare the Disk
+                                     for Solo Use does: release 4.10.05 or 5.00 (which needs
+                                     the 1 MB card). A standalone ICON2's disk is solo already
   fix-starts OUT [--to one-based|zero-based] [--replace]
                                      write a copy of a hard disk with its QNX partition
                                      starts in the other convention: 0-based is release
@@ -172,6 +176,25 @@ fn run(argv: Vec<String>) -> Result<(), String> {
         let (target, default_type) = if cmd == "icon2" { (Target::Icon2Disk, 20) } else { (Target::Lexicon, 0) };
         let opts = Options { node, partition: part, boot_type: boot_type.unwrap_or(default_type), target };
         return lexicon(&path, img, &arg(2)?, opts, replace);
+    }
+    if cmd == "solo" {
+        let out = arg(2)?;
+        if std::fs::canonicalize(&out).ok() == std::fs::canonicalize(&path).ok() {
+            return Err("the output is the input; pick another file (the original is never changed)".into());
+        }
+        if std::path::Path::new(&out).exists() && !replace {
+            return Err(format!("{out} already exists; pass --replace to overwrite it"));
+        }
+        let off = files::select(&img, part)?;
+        let done = icon_core::solo::prepare_disk(&mut img, off, now())?;
+        let tmp = format!("{out}.tmp");
+        std::fs::write(&tmp, &img).map_err(|x| format!("{tmp}: {x}"))?;
+        std::fs::rename(&tmp, &out).map_err(|x| format!("{out}: {x}"))?;
+        println!("{out}:");
+        for d in done {
+            println!("  {d}");
+        }
+        return Ok(());
     }
     let off = files::select(&img, part)?;
     let get_is_dir = cmd == "get" && pos.get(2).is_some_and(|p| files::open(&mut img.clone(), off).ok().and_then(|mut v| v.lookup(p).ok()).is_some_and(|x| x.is_dir));

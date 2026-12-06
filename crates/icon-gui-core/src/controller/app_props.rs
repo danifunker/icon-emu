@@ -247,7 +247,7 @@ impl AppController {
                         }),
                     )
                     .help(if self.settings.solo {
-                        "Solo use (4.10.05): patches the fileserver kernel so House's editor and other large programs run and QDOS shows MS-DOS, and starts the workstation tasks, speech and ICON keyboard mode. The originals are kept."
+                        "Solo use (4.10.05): patches the fileserver kernel so House's editor and other large programs run and QDOS shows MS-DOS, and starts the workstation tasks, speech and ICON keyboard mode. Release 5.00 (1 MB): starts ICON-LOOK on this machine, without the 300K disk cache. The originals are kept."
                     } else {
                         ""
                     }),

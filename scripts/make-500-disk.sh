@@ -65,6 +65,10 @@ done
 for f in $(disk "$TMP" ls /config | awk '{print $NF}' | grep -E '^(u_sys|u_dfs)\.'); do
     disk "$TMP" rm "/config/$f" >/dev/null
 done
+# The same per-node files again, as a site kept them in /config/init.
+for f in $(disk "$TMP" ls /config/init 2>/dev/null | awk '{print $NF}' | grep -E '^u_(sys|dfs)\.'); do
+    disk "$TMP" rm "/config/init/$f" >/dev/null
+done
 work=$(mktemp -d)
 for f in user_dbase.dat user_dbase.kds user_dbase.kya user_dbase.kyb user_dbase.kyc user_dbase.kyd \
          hw_dbase.dat hw_dbase.kds hw_dbase.kya hw_dbase.kyb hw_dbase.kyc; do
