@@ -39,6 +39,10 @@ pub const W1_SERIAL2: u16 = 1 << 5;
 pub const W1_FLOPPY_PORT: u16 = 1 << 6;
 pub const W1_HD_PORT: u16 = 1 << 7;
 pub const W1_HARD_DISK: u16 = 1 << 8;
+/// Word 1 bit 3 set: no real-time clock. misl.icon2's int 5Ch 4Ah/4Bh return
+/// FFFFh without touching the clock (0x67–0x77); nv_config doesn't show it.
+pub const W1_NO_RTC: u16 = 1 << 3;
+const W1_PORTS: u16 = W1_SCSI | W1_SERIAL1 | W1_PARALLEL | W1_SERIAL2 | W1_FLOPPY_PORT | W1_HD_PORT | W1_HARD_DISK;
 
 /// The word-1 options: (field name, bit, label as nv_config prints it).
 pub const PORTS: [(&str, u16, &str); 7] = [
@@ -86,11 +90,13 @@ pub fn card_ports(card: Variant) -> u16 {
     }
 }
 
-/// Fit `card`: its code in w0 and its ports in w1 (other ports absent).
+/// Fit `card`: its code in w0 and its ports in w1 (the other ports absent;
+/// w1's other bits kept).
 pub fn set_card(w: &mut Words, card: Variant) {
     w[0] = (w[0] & 0x0FFF) | card_code(card) << W0_CARD_SHIFT;
     let keep_disk = w[1] & W1_HARD_DISK == 0 && card == Variant::Disk;
-    w[1] = !card_ports(card) & !if keep_disk { W1_HARD_DISK } else { 0 };
+    let ports = card_ports(card) | if keep_disk { W1_HARD_DISK } else { 0 };
+    w[1] = (w[1] & !W1_PORTS) | (W1_PORTS & !ports);
 }
 
 /// A network workstation: node `node`, booting from `server`, 1 MB, keyboard,
@@ -101,6 +107,7 @@ pub fn workstation(node: u8, server: u8, card: Variant) -> Words {
     // Bits 2, 3, 5, 10 and 11 as the ICON workstation preset has them;
     // nv_config doesn't read them on an ICON2.
     w[0] = 0x0C2C | W0_NO_FPU;
+    w[1] = !W1_NO_RTC;
     set_card(&mut w, card);
     let ws = crate::devices::nvram::presets::workstation();
     w[3..16].copy_from_slice(&ws[3..16]);
@@ -155,6 +162,8 @@ pub fn fields(w: &Words) -> Vec<Field> {
         let yes = w[0] & bit == 0;
         f(name, if yes { "yes" } else { "no" }.into(), format!("{what}: {}", if yes { "yes" } else { "no" }));
     }
+    let rtc = w[1] & W1_NO_RTC == 0;
+    f("rtc", if rtc { "yes" } else { "no" }.into(), format!("Real-time clock: {}", if rtc { "yes" } else { "no (int 5Ch 4Ah answers FFFFh)" }));
     for (name, bit, what) in PORTS {
         let yes = w[1] & bit == 0;
         f(name, if yes { "yes" } else { "no" }.into(), format!("{what}: {}", if yes { "installed" } else { "not installed" }));
@@ -208,6 +217,7 @@ pub fn set(w: &mut Words, name: &str, value: &str) -> Result<(), String> {
             "1024" => w[0] &= !W0_MEM_512,
             _ => return Err(format!("{v:?}: expected 512 or 1024")),
         },
+        "rtc" => w[1] = if yes_no(v)? { w[1] & !W1_NO_RTC } else { w[1] | W1_NO_RTC },
         "keyboard" | "fpu" => {
             let bit = if name == "keyboard" { W0_NO_KEYBOARD } else { W0_NO_FPU };
             w[0] = if yes_no(v)? { w[0] & !bit } else { w[0] | bit };
@@ -261,6 +271,10 @@ mod tests {
         let d = workstation(24, 1, Variant::Disk);
         assert_eq!(d[0] >> 12, 2);
         assert_eq!(d[1] & (W1_SERIAL2 | W1_HD_PORT | W1_FLOPPY_PORT), 0);
+        assert_eq!(d[1] & W1_NO_RTC, 0, "a clock");
+        let mut x = d;
+        set_card(&mut x, Variant::Io);
+        assert_eq!((x[1] & W1_NO_RTC, x[1] & W1_SCSI, x[1] & W1_FLOPPY_PORT != 0), (0, 0, true), "the card changes only the ports");
     }
 
     #[test]

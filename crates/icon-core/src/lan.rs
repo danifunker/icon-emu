@@ -135,7 +135,13 @@ impl Lan {
                 let (start, end) = if packet[2] != 0 { (packet[2] as usize, 256) } else { (packet[3] as usize, 512) };
                 let d = &packet[start..end];
                 let hex: String = d.iter().take(24).map(|b| format!("{b:02x}")).collect();
-                eprintln!("NET t={:.3}s {sid:>3} -> {did:>3} len {:>3}: {hex}", now as f64 / crate::machine::CPU_HZ as f64, d.len());
+                // Readable runs (file names in open requests).
+                let text: Vec<String> = d
+                    .split(|b| !(0x20..0x7F).contains(b))
+                    .filter(|r| r.len() >= 5)
+                    .map(|r| String::from_utf8_lossy(r).into_owned())
+                    .collect();
+                eprintln!("NET t={:.3}s {sid:>3} -> {did:>3} len {:>3}: {hex} {}", now as f64 / crate::machine::CPU_HZ as f64, d.len(), text.join(" | "));
             }
             if did == 0 {
                 for j in (0..self.stations()).filter(|&j| j != i) {
