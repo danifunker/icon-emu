@@ -153,10 +153,17 @@ if [ "${COURSEWARE_PHASE:-}" = copy ]; then
         python3 "$CW_SCRIPTS/dos_disk.py" put "$work/MSDOSsmall.pf" CONFIG.SYS "$work/config.sys" >/dev/null
         disk "$TMP" put "$work/MSDOSsmall.pf" /dos/MSDOSsmall.pf --replace >/dev/null
         disk "$TMP" chmod /dos/MSDOSsmall.pf rwa-m r r >/dev/null
-        # Its /dos_cmds script, as install_dos_pgm writes them (BigSplash,
-        # without the workstation check): the program's disk read-only as C:.
+        # Its /dos_cmds script, after install_dos_pgm's (BigSplash, without
+        # the workstation check). The game keeps its saved games
+        # (CCANDAT\*.UMG), options (CCANPARM.DAT) and TIMING.DAT in its own
+        # folder, so each user gets a copy of its disk in their folder the
+        # first time, mounted read-write as C:, as the work disks are.
         printf '%s\n' \
-            '!qdos a=[1]/dos/MSDOSsmall.pf,r c=[1]/dos/CrossCanada.ph,r  p1=$sp,[1]/spool/parallel s1=$sp,[1]/spool/parallel #1 #2 #3 #4 #5 #6 #7 #8 #9' \
+            'if +f CrossCanada.ph goto have' \
+            'type Making your copy of Crosscountry Canada, please wait.' \
+            'copy [1]1:/dos/CrossCanada.ph CrossCanada.ph' \
+            ':have' \
+            '!qdos a=[1]/dos/MSDOSsmall.pf,r c=CrossCanada.ph,rw  p1=$sp,[1]/spool/parallel s1=$sp,[1]/spool/parallel #1 #2 #3 #4 #5 #6 #7 #8 #9' \
             > "$work/CrossCanada"
         disk "$TMP" put "$work/CrossCanada" /dos_cmds/CrossCanada --text --replace >/dev/null
         disk "$TMP" chmod /dos_cmds/CrossCanada rwaem re re >/dev/null

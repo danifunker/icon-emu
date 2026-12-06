@@ -425,6 +425,39 @@ impl Server {
                 m.board.type_text(&s("text")?);
                 Ok(json!("ok"))
             }
+            // Sound: `start` forgets what was played so far, `save FILE.wav`
+            // writes what was played since (mono, 16-bit, 22050 Hz).
+            "icon2-audio" => {
+                let k = a["k"].as_u64().unwrap_or(0) as usize;
+                let m = self.rig.lan.icon2.get_mut(k).and_then(|m| m.as_mut()).ok_or(format!("ICON2 {k} is off"))?;
+                match a["what"].as_str().unwrap_or("") {
+                    "start" => {
+                        m.board.audio_restart();
+                        Ok(json!("recording"))
+                    }
+                    "save" => {
+                        let path = s("path")?;
+                        let rate = 22050u32;
+                        let samples = m.board.take_audio(rate);
+                        let mut w = Vec::with_capacity(44 + samples.len() * 2);
+                        let data = (samples.len() * 2) as u32;
+                        w.extend_from_slice(b"RIFF");
+                        w.extend_from_slice(&(36 + data).to_le_bytes());
+                        w.extend_from_slice(b"WAVEfmt ");
+                        for v in [16u32, 1 | 1 << 16, rate, rate * 2, 2 | 16 << 16] {
+                            w.extend_from_slice(&v.to_le_bytes());
+                        }
+                        w.extend_from_slice(b"data");
+                        w.extend_from_slice(&data.to_le_bytes());
+                        for x in &samples {
+                            w.extend_from_slice(&((x.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
+                        }
+                        std::fs::write(&path, w).map_err(|e| format!("{path}: {e}"))?;
+                        Ok(json!({"path": path, "samples": samples.len(), "rate": rate}))
+                    }
+                    _ => Err("icon2-audio K start|save FILE.wav".into()),
+                }
+            }
             // ICON2 key numbers (hex, bit 7 = release; docs/icon2_hardware.md
             // §11): a lone key is pressed and released, e.g. 4A = F1.
             "icon2-key" => {
@@ -471,7 +504,7 @@ impl Server {
                     "video" => {
                         let b = &m.board;
                         let p = |x: u16| b.ports.get(&x).copied().unwrap_or(0);
-                        Ok(json!(format!("F700 {:02X} F708 {:02X}{:02X} trap F720 {:04X} pending {} keyboard{} queue {} waiting {:?}", p(0xF700), p(0xF709), p(0xF708), b.trap_ctl, b.traps.len(), if b.kbd_xt { " XT" } else { "" }, b.kbd_queue.len(), b.kbd_byte)))
+                        Ok(json!(format!("F700 {:02X} F708 {:02X}{:02X} trap F720 {:04X} pending {} keyboard{} queue {} waiting {:?} sound F7E0 {:02X} E2 {:02X} E4 {:02X} E6 {:02X} sent {:02X?}", p(0xF700), p(0xF709), p(0xF708), b.trap_ctl, b.traps.len(), if b.kbd_xt { " XT" } else { "" }, b.kbd_queue.len(), b.kbd_byte, p(0xF7E0), p(0xF7E2), p(0xF7E4), p(0xF7E6), b.kbd_sent)))
                     }
                     "traps" => {
                         let l: Vec<String> = m.board.trap_log.drain(..).map(|(p, r, d, (cs, ip))| format!("{p:04X} {} {d:04X} at {cs:04X}:{ip:04X}", if r { "in " } else { "out" })).collect();

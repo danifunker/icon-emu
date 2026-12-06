@@ -402,11 +402,12 @@ impl Network {
         }
     }
 
-    /// Speaker audio from all machines, mixed, since the last call.
+    /// Speaker audio from all machines (ICON2s too), mixed, since the last call.
     pub fn audio(&mut self, rate: u32) -> Vec<f32> {
         let mut mix: Vec<f32> = Vec::new();
-        for m in self.lan.nodes.iter_mut().flatten() {
-            let a = m.board.take_audio(rate);
+        let blocks = self.lan.nodes.iter_mut().flatten().map(|m| m.board.take_audio(rate)).collect::<Vec<_>>();
+        let icon2 = self.lan.icon2.iter_mut().flatten().map(|m| m.board.take_audio(rate)).collect::<Vec<_>>();
+        for a in blocks.into_iter().chain(icon2) {
             if mix.len() < a.len() {
                 mix.resize(a.len(), 0.0);
             }
