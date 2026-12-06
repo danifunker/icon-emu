@@ -241,7 +241,12 @@ impl Machine {
 
     /// Run for at least `cycles` CPU clocks.
     pub fn run(&mut self, cycles: u64) {
-        let end = self.board.cycles + cycles;
+        self.run_until(self.board.cycles + cycles);
+    }
+
+    /// Run until the clock (`board.cycles`) reaches `end`. The last
+    /// instruction may take it a little past; not at all if it is there.
+    pub fn run_until(&mut self, end: u64) {
         while self.board.cycles < end {
             self.step();
         }
@@ -311,6 +316,15 @@ impl Board {
             self.speech_samples.push(chip.sample());
             self.speech_next += per;
         }
+    }
+
+    /// Forget the sound so far: the next `take_audio` starts now.
+    pub fn audio_restart(&mut self) {
+        self.audio_cursor = self.cycles;
+        self.speaker_edges.clear();
+        self.speech_samples.clear();
+        self.speech_next = self.cycles as f64;
+        self.speech_base = self.speech_next;
     }
 
     /// Render the speaker output from the last call up to now as mono

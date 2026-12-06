@@ -22,6 +22,11 @@ pub struct Lan {
     /// (`tx_seen`, `activity`) counts them after `nodes`: station
     /// `nodes.len() + k` is `icon2[k]`.
     pub icon2: Vec<Option<Icon2>>,
+    /// The segment's time in CPU cycles. Machines run up to it, so one that
+    /// went past the end of a slice (an instruction is never split) runs that
+    /// much less in the next: counted from each machine's own clock, every
+    /// slice added its overshoot and the machines ran 1 to 2% fast.
+    clock: u64,
     /// Per node: when its current transmit was first seen.
     tx_seen: Vec<Option<u64>>,
     pub packets: u64,
@@ -31,7 +36,7 @@ pub struct Lan {
 
 impl Lan {
     pub fn new(slots: usize) -> Self {
-        Self { nodes: (0..slots).map(|_| None).collect(), icon2: Vec::new(), tx_seen: vec![None; slots], packets: 0, activity: vec![0; slots] }
+        Self { nodes: (0..slots).map(|_| None).collect(), icon2: Vec::new(), clock: 0, tx_seen: vec![None; slots], packets: 0, activity: vec![0; slots] }
     }
 
     /// Keep internal per-slot state in step after `nodes` grows.
@@ -44,7 +49,9 @@ impl Lan {
     /// Power on an ICON2 in its own slot `k` (slots grow as needed).
     pub fn power_on_icon2(&mut self, k: usize, mut m: Icon2) {
         m.board.arcnet.networked = true;
-        m.board.cycles = self.now();
+        self.restart_if_all_off();
+        m.board.cycles = self.clock;
+        m.board.audio_restart();
         if self.icon2.len() <= k {
             self.icon2.resize_with(k + 1, || None);
         }
@@ -70,8 +77,9 @@ impl Lan {
     pub fn power_on(&mut self, slot: usize, mut m: Machine) {
         m.board.arcnet.networked = true;
         // Line up the new machine's clock with the others so delivery timing works.
-        let now = self.now();
-        m.board.cycles = now;
+        self.restart_if_all_off();
+        m.board.cycles = self.clock;
+        m.board.audio_restart();
         self.nodes[slot] = Some(m);
         self.tx_seen[slot] = None;
     }
@@ -81,9 +89,11 @@ impl Lan {
         self.nodes[slot].take()
     }
 
-    fn now(&self) -> u64 {
-        let icons = self.nodes.iter().flatten().map(|m| m.board.cycles);
-        icons.chain(self.icon2.iter().flatten().map(|m| m.board.cycles)).max().unwrap_or(0)
+    /// Time starts afresh with the first machine switched on.
+    fn restart_if_all_off(&mut self) {
+        if self.nodes.iter().all(Option::is_none) && self.icon2.iter().all(Option::is_none) {
+            self.clock = 0;
+        }
     }
 
     /// Run every powered machine for `cycles` CPU clocks.
@@ -91,11 +101,12 @@ impl Lan {
         let mut left = cycles;
         while left > 0 {
             let n = left.min(SLICE);
+            self.clock += n;
             for m in self.nodes.iter_mut().flatten() {
-                m.run(n);
+                m.run_until(self.clock);
             }
             for m in self.icon2.iter_mut().flatten() {
-                m.run(n);
+                m.run_until(self.clock);
             }
             self.network();
             left -= n;
@@ -177,5 +188,55 @@ impl Lan {
         self.tx_seen[i] = None;
         self.packets += 1;
         self.activity[i] += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::machine::{Config, CPU_HZ, STRAPS_NORMAL};
+
+    /// An ICON whose ROM is one endless loop of slow instructions.
+    fn looping() -> Machine {
+        let mut rom = vec![0x90; 0x8000];
+        rom[..6].copy_from_slice(&[0xB1, 0x1F, 0xD3, 0xE0, 0xEB, 0xFC]); // mov cl,31; shl ax,cl; jmp $-2
+        rom[0x7FF0..0x7FF5].copy_from_slice(&[0xEA, 0x00, 0x00, 0x00, 0xF8]); // jmp F800:0000
+        Machine::new(Config { rom, patch_800k_floppy: false, ram_kb: 512, nvram: crate::devices::nvram::presets::workstation(), straps: STRAPS_NORMAL, host_time: 0, disk_controller: false })
+    }
+
+    /// Slices do not add up their overshoot: after ten seconds each machine
+    /// is within an instruction or so of ten seconds, and they stay together.
+    #[test]
+    fn machines_keep_the_segments_time() {
+        let mut lan = Lan::new(2);
+        lan.power_on(0, looping());
+        let frame = CPU_HZ as u64 / 60;
+        for i in 0..600u64 {
+            if i == 300 {
+                lan.power_on(1, looping());
+            }
+            lan.run(frame);
+        }
+        for m in lan.nodes.iter().flatten() {
+            let over = m.board.cycles - 600 * frame;
+            assert!(over < 200, "{over} cycles ahead");
+        }
+    }
+
+    /// A machine switched on later has only its own time's sound to give,
+    /// and time starts again once every machine has been off.
+    #[test]
+    fn a_later_machine_starts_its_sound_at_power_on() {
+        let mut lan = Lan::new(2);
+        lan.power_on(0, looping());
+        lan.run(CPU_HZ as u64);
+        lan.power_on(1, looping());
+        lan.run(CPU_HZ as u64 / 10);
+        let n = lan.nodes[1].as_mut().unwrap().board.take_audio(48_000).len();
+        assert!((4_700..4_900).contains(&n), "{n} samples for a tenth of a second");
+        lan.power_off(0);
+        lan.power_off(1);
+        lan.power_on(0, looping());
+        assert_eq!(lan.nodes[0].as_ref().unwrap().board.cycles, 0);
     }
 }

@@ -1129,7 +1129,12 @@ impl Icon2 {
 
     /// Run for at least `cycles` CPU clocks.
     pub fn run(&mut self, cycles: u64) {
-        let end = self.board.cycles + cycles;
+        self.run_until(self.board.cycles + cycles);
+    }
+
+    /// Run until the clock (`board.cycles`) reaches `end`. The last
+    /// instruction may take it a little past; not at all if it is there.
+    pub fn run_until(&mut self, end: u64) {
         while self.board.cycles < end {
             self.step();
         }
