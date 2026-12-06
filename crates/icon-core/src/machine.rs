@@ -74,6 +74,10 @@ pub struct Board {
     /// FA88 output (beeper / trouble LED) and a log of its edges.
     pub fa88: u8,
     pub fa88_edges: u64,
+    /// The ROM wrote FA88 last: the light is the self-test's. The kernels
+    /// drive it from their timer interrupt (4.10 on and off, 5.00's
+    /// fileserver only ever on), which says nothing about trouble.
+    pub fa88_by_rom: bool,
     /// Keyboard: raw key codes waiting to be sent, and the byte on the F920
     /// latch (the bus carries the complement of the code). PA7 is high while
     /// a byte is pending; any write to F920 acknowledges it.
@@ -166,6 +170,7 @@ impl Machine {
             straps: cfg.straps & 0x1F,
             fa88: 0,
             fa88_edges: 0,
+            fa88_by_rom: false,
             cycles: 0,
             io_log: None,
             watch: None,
@@ -823,6 +828,7 @@ impl Board {
                     self.fa88_edges += 1;
                 }
                 self.fa88 = val;
+                self.fa88_by_rom = self.cur_pc >= 0xF8000;
             }
             0xFAC1 | 0xFAC3 | 0xFAC5 | 0xFAC7 => {
                 let reg = ((port - 0xFAC1) >> 1) as u8;

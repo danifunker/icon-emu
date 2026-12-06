@@ -150,6 +150,9 @@ if [ "${COURSEWARE_PHASE:-}" = copy ]; then
         unzip -q "$CROSSCOUNTRY_ZIP" -d "$work/ccanzip"
         (cd "$work/ccanzip/Crosscou" && cp -Rp AUTHOR.EXE C2.EXE CCAN.EXE CCANDEMO.EXE CCANPARM.DAT CONFIG.EXE \
             XDATA.DAT XGR.DAT CCANDAT "$work/ccan/CROSSCOU/")
+        # Under QDOS its music stops on the first note without this.
+        chmod u+w "$work/ccan/CROSSCOU/CCAN.EXE"
+        python3 "$CW_SCRIPTS/crosscountry_music.py" "$work/ccan/CROSSCOU/CCAN.EXE"
         printf 'c:\r\ncd \\crosscou\r\nccan\r\na:qnx\r\n' > "$work/ccan/GO.BAT"
         python3 "$CW_SCRIPTS/dos_disk.py" make "$work/CrossCanada.ph" 1024 "$work/ccan" >/dev/null
         disk "$TMP" put "$work/CrossCanada.ph" /dos/CrossCanada.ph --replace >/dev/null
