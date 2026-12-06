@@ -55,6 +55,24 @@ pub const PORTS: [(&str, u16, &str); 7] = [
     ("hard-disk", W1_HARD_DISK, "Hard disk"),
 ];
 
+/// Word 12 bits 8-11: the loaders that may NOT run, as int 5Ch 39h reports
+/// them to nv_config (0x129F): bit 0 network, 1 diskette, 2 hard disk;
+/// nv_config lists them in the order diskette, fileserver, hard disk. The
+/// ICON keeps this nibble in w0 bits 12-15, which hold the card on an ICON2,
+/// so icon-emu's ROM keeps it here (a choice, not a finding) and follows it:
+/// the network first, then the hard disk once no server answers.
+pub const W12_LOADERS_SHIFT: u16 = 8;
+const NO_NETWORK: u16 = 1;
+const NO_FLOPPY: u16 = 2;
+const NO_HD: u16 = 4;
+const LOADER_BITS: [(&str, u16); 3] = [("floppy", NO_FLOPPY), ("network", NO_NETWORK), ("hd", NO_HD)];
+
+/// The loaders enabled, in the order nv_config lists them.
+pub fn loaders(w: &Words) -> Vec<&'static str> {
+    let off = (w[12] >> W12_LOADERS_SHIFT) & 0xF;
+    LOADER_BITS.iter().filter(|(_, b)| off & b == 0).map(|(n, _)| *n).collect()
+}
+
 /// Words icon-emu's ROM gives the hardware serial number (int 5Ch fn 3Ch,
 /// high word first). Word 1 holds the ports on an ICON2, so the real ROM
 /// must keep its serial elsewhere; where is not known.
@@ -113,7 +131,9 @@ pub fn workstation(node: u8, server: u8, card: Variant) -> Words {
     w[3..16].copy_from_slice(&ws[3..16]);
     w[2] = 0xFFFF; // only bit 8 (workstation) is known
     w[10] = (node as u16) << 8 | server as u16;
-    w[12] = 16;
+    // Boot type 16 (icon2_ws_boot); the Disk card may also boot its hard disk.
+    let off = NO_FLOPPY | if card == Variant::Disk { 0 } else { NO_HD };
+    w[12] = 16 | off << W12_LOADERS_SHIFT;
     w[13] = (w[13] & !0x000C) | 2 << 2; // Standard Analog
     w[15] = 0xB000;
     w[16] = 0xFFF0;
@@ -168,6 +188,9 @@ pub fn fields(w: &Words) -> Vec<Field> {
         let yes = w[1] & bit == 0;
         f(name, if yes { "yes" } else { "no" }.into(), format!("{what}: {}", if yes { "installed" } else { "not installed" }));
     }
+    let l = loaders(w);
+    f("loaders", if l.is_empty() { "none".into() } else { l.join(",") },
+      format!("boot: {}", if l.is_empty() { "nothing to boot from".to_string() } else { l.iter().map(|n| match *n { "floppy" => "local diskette (not in icon-emu's ROM)", "network" => "remote fileserver", _ => "local hard disk" }).collect::<Vec<_>>().join(", then ") }));
     let (node, server) = (w[10] >> 8, w[10] & 0xFF);
     f("node", node.to_string(), format!("Network node number {node}"));
     f("server", server.to_string(), format!("boots from the fileserver on node {server}"));
@@ -203,6 +226,15 @@ pub fn set(w: &mut Words, name: &str, value: &str) -> Result<(), String> {
     let num = |max: u32| v.parse::<u32>().ok().filter(|n| *n <= max).ok_or_else(|| format!("{v:?}: expected 0 to {max}"));
     let hex = || u16::from_str_radix(v.trim_start_matches("0x"), 16).map_err(|_| format!("{v:?}: expected a hex word"));
     match name {
+        "loaders" => {
+            let mut off = NO_NETWORK | NO_FLOPPY | NO_HD;
+            // "rom" (the ICON's ROM-slot loader) has no ICON2 counterpart: ignored.
+            for l in v.split(',').map(str::trim).filter(|l| !l.is_empty() && !matches!(*l, "none" | "rom")) {
+                let (_, bit) = LOADER_BITS.iter().find(|(n, _)| *n == l).ok_or_else(|| format!("{l:?}: expected network, hd or floppy"))?;
+                off &= !bit;
+            }
+            w[12] = (w[12] & !(0xF << W12_LOADERS_SHIFT)) | off << W12_LOADERS_SHIFT;
+        }
         "card" => {
             let c = CARDS.iter().find(|c| c.0 == v).ok_or_else(|| format!("{v:?}: expected io, video or disk"))?;
             set_card(w, c.1);
@@ -272,6 +304,10 @@ mod tests {
         assert_eq!(d[0] >> 12, 2);
         assert_eq!(d[1] & (W1_SERIAL2 | W1_HD_PORT | W1_FLOPPY_PORT), 0);
         assert_eq!(d[1] & W1_NO_RTC, 0, "a clock");
+        assert_eq!((loaders(&w), loaders(&d)), (vec!["network"], vec!["network", "hd"]));
+        let mut h = d;
+        set(&mut h, "loaders", "hd").unwrap();
+        assert_eq!((loaders(&h), h[12] & 0x1F), (vec!["hd"], 16), "the boot type stays");
         let mut x = d;
         set_card(&mut x, Variant::Io);
         assert_eq!((x[1] & W1_NO_RTC, x[1] & W1_SCSI, x[1] & W1_FLOPPY_PORT != 0), (0, 0, true), "the card changes only the ports");

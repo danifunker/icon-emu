@@ -45,6 +45,24 @@ v_attempt   equ 3
 v_last      equ 4               ; last block, FFFFh until seen
 v_entry     equ 6               ; IP, CS, BX, ES
 v_bitmap    equ 10h             ; one bit per block, 1024 blocks
+v_tries     equ 0A0h            ; requests no server has answered
+v_got       equ 0A1h            ; 1 once any reply came
+v_loaders   equ 0A2h            ; loaders disabled: bit 0 network, 1 diskette, 2 hard disk
+v_spc       equ 0A4h            ; the hard disk's geometry, from its drive record
+v_spt       equ 0A6h
+v_first     equ 0A8h
+v_ss        equ 0AAh            ; the ROM's stack while a disk loader runs
+v_sp        equ 0ACh
+
+; ---- The Disk card's AT hard disk (the task file at 1F0)
+AT_DATA     equ 1F0h
+AT_COUNT    equ 1F2h
+AT_SEC      equ 1F3h
+AT_CYLLO    equ 1F4h
+AT_CYLHI    equ 1F5h
+AT_SDH      equ 1F6h
+AT_CMD      equ 1F7h
+LOADER_SEG  equ 7000h           ; where a disk loader runs, as the ICON ROM puts it
 
 ; ---- ROM layout
 INT5C_AT    equ 7000h           ; paragraph-aligned: F000:F000 = FF00:0000
@@ -69,7 +87,7 @@ start:
         mov ds, ax
         mov es, ax
         xor di, di
-        mov cx, 90h
+        mov cx, 0B0h
         xor ax, ax
         rep stosb
         mov word [v_last], 0FFFFh
@@ -90,6 +108,13 @@ start:
         and al, 1Fh
         mov [v_type], al
         mov byte [v_attempt], 5
+        ; Which loaders may run (int 5Ch 39h reports the same nibble): w12
+        ; bits 8-11, set = disabled: bit 0 network, 1 diskette, 2 hard disk.
+        ; The ICON keeps this in w0 bits 12-15, which hold the card on an
+        ; ICON2 (icon2nv.rs).
+        mov al, [cs:NVRAM_AT + 12 * 2 + 1]
+        and al, 0Fh
+        mov [v_loaders], al
 
         ; The COM9026: reset with the node ID latched, then run.
         mov dx, NET_NODE
@@ -108,6 +133,14 @@ start:
         mov al, 02h             ; receiver off
         out dx, al
 
+        test byte [v_loaders], 1
+        jz request
+disk_only:                      ; the network is disabled: the hard disk or nothing
+        call disk_boot
+.halt:
+        hlt
+        jmp .halt
+
 request:
         call send_request
         call arm_receive
@@ -123,8 +156,19 @@ request:
         dec bx
         jnz .poll
         inc byte [v_attempt]
+        ; No server has answered for about 3 s: try the hard disk, if enabled.
+        cmp byte [v_got], 0
+        jne request
+        inc byte [v_tries]
+        cmp byte [v_tries], 10
+        jb request
+        mov byte [v_tries], 0
+        test byte [v_loaders], 4
+        jnz request
+        call disk_boot          ; returns when it can't boot the disk
         jmp request
 .got:
+        mov byte [v_got], 1
         call take_reply         ; CF = 1 when the whole image is in
         jc boot
         call arm_receive
@@ -138,6 +182,145 @@ boot:
         mov es, cx
         xor cx, cx
         jmp far [v_entry]
+
+; ---- Hard-disk boot (the Disk card's AT disk), as the ICON ROM boots its
+; WD1002 disk: sector 0 holds the ICON drive record (+10h = 2, 55AA at the
+; end); +2 is the loader's first block (1-based) and +4 its length. The
+; loader is read to 7000:0000, must start with a near call to a POP AX, and
+; is far-called with DS = SS = 7000. atload.asm (MIT) is such a loader.
+; Returns if there is no disk, no drive record or no loader, or if the
+; loader returns (AX = its error).
+disk_boot:
+        mov dx, AT_CMD
+        in al, dx
+        cmp al, 0FFh            ; nothing at 1F7: no AT disk
+        je .none
+        mov word [v_spc], 1     ; sector 0 = cylinder 0, head 0, sector 1
+        mov word [v_spt], 1
+        mov word [v_first], 1
+        mov ax, LOADER_SEG
+        mov es, ax
+        xor si, si
+        call at_read
+        jc .none
+        cmp byte [es:10h], 2
+        jne .none
+        cmp word [es:1FEh], 0AA55h
+        jne .none
+        mov ax, [es:18h]
+        or ax, ax
+        jz .none
+        mov [v_spc], ax
+        mov ax, [es:1Ch]
+        or ax, ax
+        jz .none
+        mov [v_spt], ax
+        mov ax, [es:1Eh]
+        mov [v_first], ax
+        mov si, [es:2]
+        or si, si
+        jz .none
+        dec si                  ; 1-based block -> 0-based sector
+        mov cx, [es:4]
+        jcxz .none
+.load:
+        push cx
+        call at_read
+        pop cx
+        jc .none
+        mov ax, es
+        add ax, 20h
+        mov es, ax
+        inc si
+        loop .load
+        mov ax, LOADER_SEG
+        mov es, ax
+        cmp byte [es:0], 0E8h   ; call
+        jne .none
+        mov bx, [es:1]
+        add bx, 3
+        cmp byte [es:bx], 58h   ; pop ax
+        jne .none
+        mov [v_ss], ss
+        mov [v_sp], sp
+        mov ax, LOADER_SEG
+        cli
+        mov ss, ax
+        mov sp, 0FFFEh
+        mov ds, ax
+        push cs                 ; far call 7000:0000
+        mov ax, .back
+        push ax
+        push word LOADER_SEG
+        push word 0
+        retf
+.back:
+        mov bx, WORK_SEG
+        mov ds, bx
+        cli
+        mov ss, [v_ss]
+        mov sp, [v_sp]
+.none:
+        mov ax, WORK_SEG
+        mov ds, ax
+        ret
+
+; Read 0-based sector SI of the AT disk to ES:0000 (geometry in v_spc,
+; v_spt, v_first). CF = 1 on error.
+at_read:
+        push bx
+        mov ax, si
+        xor dx, dx
+        div word [v_spc]        ; AX = cylinder, DX = sector in cylinder
+        mov bx, ax
+        mov ax, dx
+        xor dx, dx
+        div word [v_spt]        ; AX = head, DX = sector in track
+        add dx, [v_first]
+        mov ah, al
+        mov al, dl
+        mov dx, AT_SEC
+        out dx, al
+        mov al, bl
+        mov dx, AT_CYLLO
+        out dx, al
+        mov al, bh
+        mov dx, AT_CYLHI
+        out dx, al
+        mov al, ah
+        and al, 0Fh
+        or al, 0A0h
+        mov dx, AT_SDH
+        out dx, al
+        mov al, 1
+        mov dx, AT_COUNT
+        out dx, al
+        mov al, 20h             ; READ SECTORS
+        mov dx, AT_CMD
+        out dx, al
+        mov cx, 0
+.wait:
+        in al, dx
+        test al, 80h
+        jz .ready
+        loop .wait
+        jmp .err
+.ready:
+        test al, 01h
+        jnz .err
+        test al, 08h
+        jz .err
+        mov dx, AT_DATA
+        xor di, di
+        mov cx, 256
+        rep insw
+        pop bx
+        clc
+        ret
+.err:
+        pop bx
+        stc
+        ret
 
 ; Send the boot request from page 0.
 send_request:
@@ -559,8 +742,10 @@ f_35:   mov ax, NV(10)          ; own node
         mov al, ah
         xor ah, ah
         jmp out
-f_39:   mov ax, NV(0)           ; loader-disable nibble
-        shr ax, 12
+f_39:   mov ax, NV(12)          ; loader-disable nibble: on an ICON2 in w12
+        mov al, ah              ; bits 8-11 (w0 bits 12-15 hold the card)
+        xor ah, ah
+        and al, 0Fh
         jmp out
 f_3b:   mov ax, NV(4)           ; software serial number
         mov dx, NV(3)

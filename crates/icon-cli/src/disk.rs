@@ -25,6 +25,11 @@ const USAGE: &str = "icon-cli disk IMAGE [--part N] COMMAND
                                      the kernel /config/boot_config names for --type (default
                                      0, the ICON1 fileserver) in the sectors before the first
                                      partition; --node is the fileserver's node (default 1)
+  icon2 OUT [--node N] [--type N] [--replace]
+                                     write a copy of a release 5.00 hard disk that boots an
+                                     ICON2 with the Disk card from its AT disk: atload and the
+                                     kernel for --type (default 20, icon2_dcio_boot); sectors
+                                     numbered from 1; --node is the ICON2's node (default 1)
   fix-starts OUT [--to one-based|zero-based] [--replace]
                                      write a copy of a hard disk with its QNX partition
                                      starts in the other convention: 0-based is release
@@ -51,7 +56,11 @@ fn lexicon(path: &str, mut img: Vec<u8>, out: &str, opts: icon_core::lexicon::Op
     std::fs::rename(&tmp, out).map_err(|x| format!("{out}: {x}"))?;
     println!("{out}: {} heads x {} sectors x {} cylinders; boots {} from partition {}", r.heads, r.sectors_per_track, r.cylinders, r.kernel, r.partition);
     println!("  with {} ({} sectors from sector {})", r.auxi.join(", "), r.image_sectors, icon_core::lexicon::IMAGE_SECTOR);
-    println!("  needs the 1 MB memory card (ram 1024) on the fileserver");
+    if opts.target == icon_core::lexicon::Target::Icon2Disk {
+        println!("  boots an ICON2 with the Disk card (icon2 K on NODE disk, NVRAM boot from the hard disk)");
+    } else {
+        println!("  needs the 1 MB memory card (ram 1024) on the fileserver");
+    }
     Ok(())
 }
 
@@ -108,14 +117,14 @@ fn run(argv: Vec<String>) -> Result<(), String> {
     let mut to_base = None;
     let mut node = 1u8;
     let mut mb = icon_core::lexicon::NEW_MB;
-    let mut boot_type = 0u32;
+    let mut boot_type = None;
     let mut it = argv.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--part" => part = it.next().and_then(|n| n.parse().ok()).ok_or("--part needs a number")?,
             "--mb" => mb = it.next().and_then(|n| n.parse().ok()).ok_or("--mb needs a size in MB")?,
             "--node" => node = it.next().and_then(|n| n.parse().ok()).filter(|&n| n > 0).ok_or("--node needs a node number, 1-255")?,
-            "--type" => boot_type = it.next().and_then(|n| n.parse().ok()).ok_or("--type needs a boot_config machine type")?,
+            "--type" => boot_type = Some(it.next().and_then(|n| n.parse().ok()).ok_or("--type needs a boot_config machine type")?),
             "--to" => {
                 let v = it.next().ok_or("--to needs one-based or zero-based")?;
                 to_base = Some(files::StartBase::parse(v).ok_or_else(|| format!("--to takes one-based or zero-based, not {v:?}"))?);
@@ -151,8 +160,11 @@ fn run(argv: Vec<String>) -> Result<(), String> {
     if cmd == "fix-starts" {
         return fix_starts(&path, &raw, &img, &arg(2)?, to_base, replace);
     }
-    if cmd == "lexicon" {
-        return lexicon(&path, img, &arg(2)?, icon_core::lexicon::Options { node, partition: part, boot_type }, replace);
+    if cmd == "lexicon" || cmd == "icon2" {
+        use icon_core::lexicon::{Options, Target};
+        let (target, default_type) = if cmd == "icon2" { (Target::Icon2Disk, 20) } else { (Target::Lexicon, 0) };
+        let opts = Options { node, partition: part, boot_type: boot_type.unwrap_or(default_type), target };
+        return lexicon(&path, img, &arg(2)?, opts, replace);
     }
     let off = files::select(&img, part)?;
     if padded && matches!(cmd.as_str(), "put" | "mkdir" | "rm" | "fix-watcom") {

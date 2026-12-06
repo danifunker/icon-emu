@@ -22,9 +22,11 @@
 //!
 //! ICON2 workstations (their own slots, 0.., on the same network; the bundled
 //! MIT ROM; the fileserver needs release 5.00, see docs/PLAN-icon2.md):
-//!   icon2 K on [NODE [io|video|disk [CD.iso]]] | icon2 K off   power ICON2 K (default
+//!   icon2 K on [NODE [io|video|disk [IMG]]] | icon2 K off   power ICON2 K (default
 //!                                  node 24, Video card; the card decides the kernel's board
-//!                                  probe; with io, CD.iso is a CD-ROM drive at SCSI ID 1)
+//!                                  probe; with io, IMG is a CD-ROM at SCSI ID 1; with disk,
+//!                                  IMG is its AT hard disk and it boots from it)
+//!   icon2-hd-save K FILE           write the Disk card's hard disk to FILE
 //!   icon2-type K 'TEXT'            type (\r = Enter)
 //!   icon2-screenshot K FILE.ppm    its screen (640x240, each line twice: 640x480)
 //!   icon2-screen K                 its text console, decoded (mode 0)
@@ -154,12 +156,15 @@ fn exec(sock: &mut UnixStream, reader: &mut BufReader<UnixStream>, words: &[Stri
         "icon2" => {
             let mut a = json!({"k": num(1, 0), "on": w(2) != "off", "node": num(3, 24), "card": if w(4).is_empty() { "video".to_string() } else { w(4) }});
             if !w(5).is_empty() {
-                // A CD-ROM image for the I/O card's SCSI bus (ID 1); the server runs elsewhere, so an absolute path.
-                a["cdrom"] = json!(std::path::absolute(w(5)).map(|p| p.display().to_string()).unwrap_or(w(5)));
+                // A CD-ROM image for the I/O card's SCSI bus (ID 1), or the Disk card's AT
+                // hard disk; the server runs elsewhere, so an absolute path.
+                let key = if w(4) == "disk" { "atdisk" } else { "cdrom" };
+                a[key] = json!(std::path::absolute(w(5)).map(|p| p.display().to_string()).unwrap_or(w(5)));
             }
             ("icon2".into(), a)
         }
         "icon2-type" => ("icon2-type".into(), json!({"k": num(1, 0), "text": unescape(&w(2))})),
+        "icon2-hd-save" => ("icon2-hd-save".into(), json!({"k": num(1, 0), "path": std::path::absolute(w(2)).map(|p| p.display().to_string()).unwrap_or(w(2))})),
         "icon2-screenshot" => ("icon2-screenshot".into(), json!({"k": num(1, 0), "path": w(2)})),
         "icon2-screen" => ("icon2-screen".into(), json!({"k": num(1, 0)})),
         "hd-save" | "floppy-save" => (w(0), json!({"path": w(1)})),

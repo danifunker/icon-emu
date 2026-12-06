@@ -9,7 +9,7 @@
 //! falling edge; a write shifts in eight more bits. Raising chip select ends
 //! the transfer. Registers 20h–26h: seconds, minutes, hours (bit 7 = 12-hour
 //! mode, bit 5 = PM; this clock keeps 24 hours), weekday + 1, date, month,
-//! year (two digits), all binary.
+//! year (two digits), all BCD (the board's side does the conversion).
 
 #[derive(Debug, Default, Clone)]
 pub struct SerialRtc {

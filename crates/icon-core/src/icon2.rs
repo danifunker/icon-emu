@@ -53,6 +53,12 @@ pub struct Board {
     pub scsi: crate::devices::wd33c93::Wd33c93,
     /// The Disk card's PC floppy controller (3F2-3F7).
     pub fdc: crate::devices::fdc765::Fdc765,
+    /// Debugging: CS:IP of the instruction being run, and each AT disk
+    /// command with it.
+    pub last_pc: (u16, u16),
+    pub disk_cmd_pcs: Vec<((u16, u16), u8)>,
+    /// The Disk card's AT hard disk (1F0-1F7, 3F6), if one is attached.
+    pub atdisk: Option<crate::devices::atdisk::AtDisk>,
     /// The Disk card's serial real-time clock (F040, data back on F042 bit 6).
     pub serial_rtc: crate::devices::serial_rtc::SerialRtc,
 }
@@ -74,15 +80,25 @@ struct SerialClock<'a> {
     secs: i64,
 }
 
+// The serial clock's registers are BCD: the 5.00 kernel shows 20 h stored
+// as 14h as 2 pm, and takes year 94 stored as 5Eh for invalid (1980).
+fn bcd(v: u32) -> u8 {
+    ((v / 10) << 4 | v % 10) as u8
+}
+fn unbcd(v: u8) -> u32 {
+    (v >> 4) as u32 * 10 + (v & 0x0F) as u32
+}
+
 impl crate::devices::serial_rtc::Clock for SerialClock<'_> {
     fn get(&mut self) -> [u8; 7] {
         let (y, mo, d, h, mi, s, wd) = self.rtc.fields(self.secs);
-        [s as u8, mi as u8, h as u8, wd as u8 + 1, d as u8, mo as u8, y.rem_euclid(100) as u8]
+        [bcd(s), bcd(mi), bcd(h), bcd(wd + 1), bcd(d), bcd(mo), bcd(y.rem_euclid(100) as u32)]
     }
     fn set(&mut self, r: [u8; 7]) {
-        let y = if r[6] >= 70 { 1900 + r[6] as i64 } else { 2000 + r[6] as i64 };
-        let h = if r[2] & 0x80 != 0 { (r[2] & 0x1F) % 12 + if r[2] & 0x20 != 0 { 12 } else { 0 } } else { r[2] & 0x3F };
-        self.rtc.set_fields((y, r[5] as u32, r[4] as u32, h as u32, r[1] as u32, r[0] as u32), self.secs);
+        let yy = unbcd(r[6]) as i64;
+        let y = if yy >= 70 { 1900 + yy } else { 2000 + yy };
+        let h = if r[2] & 0x80 != 0 { unbcd(r[2] & 0x1F) % 12 + if r[2] & 0x20 != 0 { 12 } else { 0 } } else { unbcd(r[2] & 0x3F) };
+        self.rtc.set_fields((y, unbcd(r[5]), unbcd(r[4]), h, unbcd(r[1]), unbcd(r[0])), self.secs);
     }
 }
 
@@ -184,11 +200,29 @@ pub const NET_CONTROL: u16 = 0xF7F8;
 impl Board {
     pub fn new(rom: Vec<u8>) -> Self {
         assert_eq!(rom.len(), ROM_SIZE, "an ICON2 ROM is 32 KB");
-        Self { ram: vec![0; RAM_TOP as usize], rom, arcnet: Com9026::default(), ports: HashMap::new(), port_log: Vec::new(), cycles: 0, node_reg: 0, kbd_queue: Default::default(), kbd_byte: None, kbd_next_at: 0, kbd_sending: false, rtc: crate::devices::rtc::Msm5832::new(0), rtc_reg: 0, rtc_data: 0, variant: Variant::default(), scsi: Default::default(), fdc: Default::default(), serial_rtc: Default::default() }
+        Self { ram: vec![0; RAM_TOP as usize], rom, arcnet: Com9026::default(), ports: HashMap::new(), port_log: Vec::new(), cycles: 0, node_reg: 0, kbd_queue: Default::default(), kbd_byte: None, kbd_next_at: 0, kbd_sending: false, rtc: crate::devices::rtc::Msm5832::new(0), rtc_reg: 0, rtc_data: 0, variant: Variant::default(), scsi: Default::default(), fdc: Default::default(), serial_rtc: Default::default(), atdisk: None, last_pc: (0, 0), disk_cmd_pcs: Vec::new() }
     }
 }
 
 impl CpuBus for Board {
+    fn io_read16(&mut self, port: u16) -> u16 {
+        if port == 0x1F0 && self.variant == Variant::Disk {
+            return self.atdisk.as_mut().map_or(0xFFFF, |d| d.read16());
+        }
+        self.io_read8(port) as u16 | (self.io_read8(port.wrapping_add(1)) as u16) << 8
+    }
+
+    fn io_write16(&mut self, port: u16, val: u16) {
+        if port == 0x1F0 && self.variant == Variant::Disk {
+            if let Some(d) = self.atdisk.as_mut() {
+                d.write16(val);
+            }
+            return;
+        }
+        self.io_write8(port, val as u8);
+        self.io_write8(port.wrapping_add(1), (val >> 8) as u8);
+    }
+
     fn mem_read8(&mut self, addr: u32) -> u8 {
         let addr = addr & 0xF_FFFF;
         match addr {
@@ -215,6 +249,9 @@ impl CpuBus for Board {
             // Bit 7 always reads 1: the ICON2's video can show 640 x 240 x 4
             // (ui_mgr and the ROM's fn 0Fh refuse that mode without it).
             VIDEO_MODE => return self.ports.get(&VIDEO_MODE).copied().unwrap_or(0x20) | 0x80,
+            0x1F0..=0x1F7 | 0x3F6 if self.variant == Variant::Disk => {
+                return self.atdisk.as_mut().map_or(0xFF, |d| d.read8(port));
+            }
             0x3F2..=0x3F7 if self.variant == Variant::Disk => return self.fdc.read(port),
             // The Disk card's PC UARTs aren't modelled: absent, not echoing.
             0x2F8..=0x2FF | 0x3F8..=0x3FF if self.variant == Variant::Disk => return 0xFF,
@@ -224,7 +261,7 @@ impl CpuBus for Board {
             // The Disk card: interrupt requests are active high (none modelled
             // yet) and bit 6 is the serial clock's data line.
             DISK_RTC if self.variant == Variant::Disk => return self.serial_rtc.latch(),
-            INT_REQ if self.variant == Variant::Disk => return (self.serial_rtc.data as u8) << 6,
+            INT_REQ if self.variant == Variant::Disk => return self.disk_requests(),
             // Requests are active low on the I/O card: bit 2 is the SCSI controller.
             INT_REQ if self.variant == Variant::Io => return if self.scsi.irq() { !0x04 } else { 0xFF },
             // The probe: F046 reads FEh/FFh only on the Video-card board, and
@@ -260,6 +297,18 @@ impl CpuBus for Board {
         match port {
             NET_STATUS => return self.arcnet.write_mask(val),
             KBD_STATUS => self.kbd_sending = val & 7 == 7,
+            0x1F0..=0x1F7 | 0x3F6 if self.variant == Variant::Disk => {
+                if port == 0x1F7 && self.disk_cmd_pcs.len() < 400 {
+                    self.disk_cmd_pcs.push((self.last_pc, val));
+                    if std::env::var_os("ATTIME").is_some() {
+                        eprintln!("disk cmd {val:02X} at t={:.4}", self.cycles as f64 / 7_159_090.0);
+                    }
+                }
+                if let Some(d) = self.atdisk.as_mut() {
+                    d.write8(port, val);
+                }
+                return;
+            }
             0x3F2..=0x3F7 if self.variant == Variant::Disk => return self.fdc.write(port, val),
             SCSI_ADDR if self.variant == Variant::Io => return self.scsi.write_address(val),
             SCSI_DATA if self.variant == Variant::Io => return self.scsi.write_data(val),
@@ -477,7 +526,27 @@ impl Board {
 
     /// INT3 on the I/O card: the SCSI controller interrupts while F044 bit 2 (its mask) is clear.
     fn int3(&self) -> bool {
-        self.variant == Variant::Io && self.scsi.irq() && self.ports.get(&INT_MASK).copied().unwrap_or(0xFF) & 0x04 == 0
+        let mask = self.ports.get(&INT_MASK).copied().unwrap_or(0xFF);
+        match self.variant {
+            Variant::Io => self.scsi.irq() && mask & 0x04 == 0,
+            // Active-high requests, bit 0 = the AT disk (kernel CEEE:8F09).
+            Variant::Disk => self.disk_requests() & !mask & 0x1F != 0,
+            Variant::Video => false,
+        }
+    }
+
+    /// F042 on the Disk card: interrupt requests (active high; bit 0 = the AT
+    /// disk, int 66h; bit 1 = the floppy controller, int 54h) and the serial
+    /// clock's data on bit 6.
+    fn disk_requests(&self) -> u8 {
+        let disk = self.atdisk.as_ref().is_some_and(|d| d.irq()) as u8;
+        disk | (self.fdc.irq() as u8) << 1 | (self.serial_rtc.data as u8) << 6
+    }
+
+    /// Attach an AT hard disk image to the Disk card (heads and sectors per
+    /// track as the drive reports them).
+    pub fn attach_at_disk(&mut self, data: Vec<u8>, heads: u8, sectors: u8) {
+        self.atdisk = Some(crate::devices::atdisk::AtDisk::new(data, heads, sectors));
     }
 
     /// Attach a disk image as SCSI target `id` (the I/O card's bus).
@@ -612,11 +681,15 @@ impl Icon2 {
             t.push_back((r.cs, r.ip));
         }
         let from_rom = pc >= ROM_BASE;
+        self.board.last_pc = (before.cs, before.ip);
         let c = self.cpu.step(&mut self.board);
         if from_rom && self.boot_entry.is_none() && self.cpu.pc() < RAM_TOP {
             self.boot_entry = Some(self.cpu.regs());
         }
         self.board.cycles += c as u64;
+        if let Some(d) = self.board.atdisk.as_mut() {
+            d.tick(c);
+        }
         if let Some((addr, last, log)) = self.watch_write.as_mut() {
             let a = *addr as usize;
             let v = u16::from_le_bytes([self.board.ram[a], self.board.ram[a + 1]]);
@@ -629,9 +702,13 @@ impl Icon2 {
         self.board.service_keyboard();
         self.cpu.set_int_line(1, self.board.int1());
         self.cpu.set_int_line(2, self.board.arcnet.irq());
-        if self.board.variant == Variant::Io {
-            self.cpu.set_int_line(3, self.board.int3());
-            self.cpu.set_drq(1, self.board.scsi.drq());
+        match self.board.variant {
+            Variant::Io => {
+                self.cpu.set_int_line(3, self.board.int3());
+                self.cpu.set_drq(1, self.board.scsi.drq());
+            }
+            Variant::Disk => self.cpu.set_int_line(3, self.board.int3()),
+            Variant::Video => {}
         }
         c
     }
@@ -825,7 +902,10 @@ mod tests {
         let mut fs = Machine::new(Config { rom, patch_800k_floppy: false, ram_kb: 1024, nvram: nv, straps: STRAPS_NORMAL, host_time: 0, disk_controller: true });
         fs.board.attach_hard_disk(Some(Disk::hard_auto(std::fs::read(disk).unwrap())));
         let mut lan = crate::lan::Lan::new(1);
-        lan.power_on(0, fs);
+        // NOFS: no fileserver on the network (a standalone ICON2 booting its own disk).
+        if std::env::var_os("NOFS").is_none() {
+            lan.power_on(0, fs);
+        }
         lan.run(40 * 7_159_090);
         let mut nv = workstation_nvram(0x18, 1, Variant::Video);
         if let Ok(w) = std::env::var("NV") { for kv in w.split(',') { let (k, v) = kv.split_once('=').unwrap(); nv[k.parse::<usize>().unwrap()] = u16::from_str_radix(v, 16).unwrap(); } }
@@ -841,6 +921,11 @@ mod tests {
                 Err(_) => i2.board.attach_scsi_disk(id, vec![0; 4 << 20]),
             }
             i2.board.scsi.trace = Some(vec![]);
+        }
+        if let Ok(a) = std::env::var("ATDISK") {
+            let p: Vec<&str> = a.split(',').collect();
+            let (h, spt) = (p.get(1).map_or(8, |x| x.parse().unwrap()), p.get(2).map_or(32, |x| x.parse().unwrap()));
+            i2.board.attach_at_disk(std::fs::read(p[0]).unwrap(), h, spt);
         }
         lan.power_on_icon2(0, i2);
         let secs: u64 = std::env::var("SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(30);
@@ -872,6 +957,12 @@ mod tests {
         eprintln!("packets {}", lan.packets);
         eprintln!("scsi log {:02X?}", m.board.scsi.log);
         eprintln!("fdc log {:02X?}", m.board.fdc.log);
+        eprintln!("disk commands by {:04X?}", &m.board.disk_cmd_pcs[m.board.disk_cmd_pcs.len().saturating_sub(25)..]);
+        if let Some(d) = &m.board.atdisk { eprintln!("atdisk irq {} F044 {:02X?} F042 {:02X}", d.irq(), m.board.ports.get(&INT_MASK), m.board.disk_requests()); }
+        if let Some(d) = &m.board.atdisk {
+            let from: usize = std::env::var("ATLOG_FROM").ok().and_then(|x| x.parse().ok()).unwrap_or(d.log.len().saturating_sub(40));
+            eprintln!("atdisk log ({}) from {from}: {:02X?}", d.log.len(), &d.log[from.min(d.log.len())..d.log.len().min(from + 120)]);
+        }
         let (isr, req, pm, ext) = m.cpu.intr_debug();
         eprintln!("intr in-service {isr:04X} request {req:04X} priority-mask {pm:X} ext {ext:04X?} IF {}", m.cpu.regs().flags & 0x200 != 0);
         if let Some((a, _, log)) = &m.watch_write {

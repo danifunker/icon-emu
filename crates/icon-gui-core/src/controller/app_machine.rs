@@ -317,7 +317,7 @@ mod tests {
         let v = a.nvram().unwrap();
         let get = |v: &NvramView, n: &str| v.rows.iter().find(|r| r.name == n).map(|r| r.value.clone());
         assert_eq!(v.groups, ICON2_GROUPS);
-        assert_eq!((get(&v, "card").as_deref(), get(&v, "scsi").as_deref(), get(&v, "loaders")), (Some("video"), Some("no"), None));
+        assert_eq!((get(&v, "card").as_deref(), get(&v, "scsi").as_deref(), get(&v, "loaders").as_deref()), (Some("video"), Some("no"), Some("network")));
 
         a.apply(AppAction::NvramSet { name: "card".into(), value: "io".into() });
         let v = a.nvram().unwrap();

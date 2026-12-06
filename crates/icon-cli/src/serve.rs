@@ -381,21 +381,43 @@ impl Server {
                         "disk" => icon_core::icon2::Variant::Disk,
                         _ => icon_core::icon2::Variant::Video,
                     };
-                    let mut m = Icon2::new(rom_with_nvram(workstation_nvram(node, 1, card)));
+                    let mut nv = workstation_nvram(node, 1, card);
+                    let atdisk = a["atdisk"].as_str();
+                    if atdisk.is_some() {
+                        // A disk to boot: the hard disk only (made with `icon-cli disk IMG icon2 OUT`).
+                        icon_core::icon2nv::set(&mut nv, "loaders", "hd")?;
+                    }
+                    let mut m = Icon2::new(rom_with_nvram(nv));
                     m.board.variant = card;
+                    if let Some(p) = atdisk {
+                        let data = std::fs::read(p).map_err(|e| format!("{p}: {e}"))?;
+                        m.board.atdisk = Some(icon_core::devices::atdisk::AtDisk::from_image(data));
+                    }
                     if let Some(iso) = a["cdrom"].as_str() {
                         let data = std::fs::read(iso).map_err(|e| format!("{iso}: {e}"))?;
                         m.board.attach_scsi_cdrom(a["scsi_id"].as_u64().unwrap_or(1) as usize, data);
                     }
                     m.board.set_clock(icon_core::devices::rtc::icon_time(crate::local_now()));
                     self.rig.lan.power_on_icon2(k, m);
-                    Ok(json!(format!("ICON2 {k} on as node {node}, booting from node 1")))
+                    Ok(json!(if atdisk.is_some() {
+                        format!("ICON2 {k} on as node {node}, booting from its hard disk")
+                    } else {
+                        format!("ICON2 {k} on as node {node}, booting from node 1")
+                    }))
                 } else {
                     if let Some(m) = self.rig.lan.icon2.get_mut(k) {
                         *m = None;
                     }
                     Ok(json!(format!("ICON2 {k} off")))
                 }
+            }
+            "icon2-hd-save" => {
+                let k = a["k"].as_u64().unwrap_or(0) as usize;
+                let path = s("path")?;
+                let m = self.rig.lan.icon2.get(k).and_then(|m| m.as_ref()).ok_or(format!("ICON2 {k} is off"))?;
+                let d = m.board.atdisk.as_ref().ok_or(format!("ICON2 {k} has no hard disk"))?;
+                std::fs::write(&path, &d.data).map_err(|e| format!("{path}: {e}"))?;
+                Ok(json!({"path": path, "bytes": d.data.len()}))
             }
             "icon2-type" => {
                 let k = a["k"].as_u64().unwrap_or(0) as usize;
