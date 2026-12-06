@@ -29,7 +29,7 @@ pub struct Board {
     pub arcnet: Com9026,
     /// Ports without a device yet: the last value written (FFh until then).
     pub ports: HashMap<u16, u8>,
-    /// Every access to such a port: (port, value, write), for tests and tracing.
+    /// The first accesses to such ports: (port, value, write), for tests and tracing.
     pub port_log: Vec<(u16, u8, bool)>,
     pub cycles: u64,
     /// F7EC: the node ID the COM9026 latches while F7F8 holds it in reset.
@@ -39,6 +39,14 @@ pub struct Board {
     pub kbd_queue: std::collections::VecDeque<u8>,
     pub kbd_byte: Option<u8>,
     kbd_next_at: u64,
+    /// Trackball movement not yet in `kbd_queue` (`trackball_raw`).
+    motion: (i32, i32),
+    /// When the trackball counts as still, to say so once (`service_keyboard`).
+    settle_at: Option<u64>,
+    /// Host movement too small for a count yet (`host_motion`).
+    motion_rest: (i32, i32),
+    /// ICON keys held down (`icon_key`) and the ICON2 keys they became.
+    keys_down: Vec<(u8, u8)>,
     /// The kernel is sending a byte to the keyboard (F7F0 = 07h was written).
     kbd_sending: bool,
     /// The last byte F7F2 received: it stays readable after the kernel took it.
@@ -180,6 +188,10 @@ const FRAME_CYCLES: u64 = crate::machine::CPU_HZ as u64 / 60;
 pub const INT1_SOURCE: u16 = 0xF7FC;
 /// The keyboard sends a byte at most every ~2 ms.
 const KBD_GAP: u64 = 15_000;
+/// The trackball is still this long after its last packet (80 ms).
+const SETTLE: u64 = crate::machine::CPU_HZ as u64 * 8 / 100;
+/// `Board::port_log` stops here, or it would grow for as long as the machine runs.
+const PORT_LOG_MAX: usize = 1 << 20;
 /// ICON2 key numbers (docs/icon2_hardware.md §11).
 pub mod keys {
     pub const SHIFT: u8 = 0x2A;
@@ -188,6 +200,10 @@ pub mod keys {
     pub const TAB: u8 = 0x0F;
     pub const SPACE: u8 = 0x38;
     pub const ESC: u8 = 0x44;
+    /// The trackball's buttons, which are keys.
+    pub const ACTION_LEFT: u8 = 0x49;
+    pub const ACTION_RIGHT: u8 = 0x56;
+    pub const HELP: u8 = 0x43;
     pub const BREAK: u8 = 0xF0;
 }
 
@@ -204,6 +220,31 @@ pub fn from_icon_key(code: u8) -> Option<u8> {
         0x11 => return Some(keys::TAB),
         0x01 => return Some(keys::ESC),
         0x40 => return Some(keys::SPACE),
+        // Paired by the code each gives in release 5.00 (icon1_ws_boot's and
+        // icon2_ws_boot's key maps): FBh and FDh are the ACTION keys, F1h and
+        // F3h the two unlabelled keys beside them.
+        0x45 => return Some(keys::ACTION_LEFT),
+        0x52 => return Some(keys::ACTION_RIGHT),
+        0x46 => return Some(0x54),
+        0x51 => return Some(0x55),
+        0x47..=0x50 => return Some(0x4A + (code - 0x47)), // F1-F10
+        0x3D | 0x44 => return Some(keys::HELP),
+        0x3E => return Some(0x36), // PAUSE
+        0x42 => return Some(0x3A), // RUBOUT
+        0x41 => return Some(0x37), // ALT
+        0x3B => return Some(0x35), // right SHIFT
+        0x3F => return Some(0x39), // CAPS LOCK
+        0x2F => return Some(0x57), // CURSOR LOCK: Num Lock
+        // The keypad types digits on an ICON; the ICON2's moves the cursor
+        // until Num Lock is on, so the digits go to the top row.
+        0x57..=0x59 => return Some(0x08 + (code - 0x57)), // 7 8 9
+        0x5B..=0x5D => return Some(0x05 + (code - 0x5B)), // 4 5 6
+        0x5F..=0x61 => return Some(0x02 + (code - 0x5F)), // 1 2 3
+        0x63 => return Some(0x0B),                        // 0
+        0x65 => return Some(0x33),                        // .
+        0x5E => return Some(0x32),                        // ,
+        0x5A => return Some(0x0C),                        // -
+        0x62 | 0x66 => return Some(0x66),                 // its ENTER
         _ => {}
     }
     (0x21u8..0x7F).find_map(|c| match (k::ascii_to_key(c), key_for(c as char)) {
@@ -261,6 +302,10 @@ pub fn xt_scan_code(key: u8) -> Option<u8> {
         0x38 => 0x39,               // space
         0x39 => 0x3A,               // Caps Lock
         0x44 => 0x01,               // Esc
+        0x45 => 0x48,               // up
+        0x46 => 0x4B,               // left
+        0x47 => 0x50,               // down
+        0x48 => 0x4D,               // right
         0x4A..=0x53 => key - 0x0F,  // F1 to F10
         0x57 => 0x45,               // Num Lock
         // The trackball's buttons: xtm's mouse driver takes 58h as the left
@@ -281,7 +326,7 @@ pub const NET_CONTROL: u16 = 0xF7F8;
 impl Board {
     pub fn new(rom: Vec<u8>) -> Self {
         assert_eq!(rom.len(), ROM_SIZE, "an ICON2 ROM is 32 KB");
-        Self { ram: vec![0; RAM_TOP as usize], rom, arcnet: Com9026::default(), ports: HashMap::new(), port_log: Vec::new(), cycles: 0, node_reg: 0, kbd_queue: Default::default(), kbd_byte: None, kbd_next_at: 0, kbd_sending: false, kbd_last: 0, kbd_cmd: 0, kbd_xt: false, kbd_raw_left: 0, kbd_sent: Default::default(), rtc: crate::devices::rtc::Msm5832::new(0), rtc_reg: 0, rtc_data: 0, variant: Variant::default(), scsi: Default::default(), fdc: Default::default(), serial_rtc: Default::default(), atdisk: None, last_pc: (0, 0), disk_cmd_pcs: Vec::new(), trap_ctl: 0, traps: Vec::new(), trap_nmi: false, frame_flag: false, frame_next_at: 0, pc_pixels: false, snd_next_at: 0, snd_drq: false, dac: 0.0, snd_events: Vec::new(), audio_cursor: 0, audio_level_at_cursor: 0.0, audio_dc: 0.0, audio_prev: 0.0, cga_dirty: true, trap_log: Default::default() }
+        Self { ram: vec![0; RAM_TOP as usize], rom, arcnet: Com9026::default(), ports: HashMap::new(), port_log: Vec::new(), cycles: 0, node_reg: 0, kbd_queue: Default::default(), kbd_byte: None, kbd_next_at: 0, motion: (0, 0), settle_at: None, motion_rest: (0, 0), keys_down: Vec::new(), kbd_sending: false, kbd_last: 0, kbd_cmd: 0, kbd_xt: false, kbd_raw_left: 0, kbd_sent: Default::default(), rtc: crate::devices::rtc::Msm5832::new(0), rtc_reg: 0, rtc_data: 0, variant: Variant::default(), scsi: Default::default(), fdc: Default::default(), serial_rtc: Default::default(), atdisk: None, last_pc: (0, 0), disk_cmd_pcs: Vec::new(), trap_ctl: 0, traps: Vec::new(), trap_nmi: false, frame_flag: false, frame_next_at: 0, pc_pixels: false, snd_next_at: 0, snd_drq: false, dac: 0.0, snd_events: Vec::new(), audio_cursor: 0, audio_level_at_cursor: 0.0, audio_dc: 0.0, audio_prev: 0.0, cga_dirty: true, trap_log: Default::default() }
     }
 }
 
@@ -326,10 +371,13 @@ impl Board {
             && !(self.variant == Variant::Disk && matches!(port, 0x1F0..=0x1F7 | 0x2F8..=0x2FF | 0x378..=0x37A | 0x3F0..=0x3F7))
     }
 
-    /// F700 bit 3: bytes written to the frame buffer arrive in the PC's
-    /// pixel order (leftmost pixel in the high bits) and are stored in the
-    /// ICON2's (leftmost in the low bits). QDOS's /sys/xtm sets it only
-    /// while it copies CGA memory into the frame buffer [I].
+    /// F700 bit 3: the bits of each byte written to the frame buffer are
+    /// stored in reverse. That puts the PC's pixel order (leftmost in the
+    /// high bits) in the ICON2's (leftmost in the low bits), and also swaps
+    /// the two bits of a CGA pixel, which QDOS's /sys/xtm allows for: it
+    /// loads CGA colour 1 (cyan) as palette entry 2 and colour 2 (magenta)
+    /// as entry 1 (its 0x17D1). It sets the bit only while it copies CGA
+    /// memory into the frame buffer.
     fn pc_pixel_order(&self) -> bool {
         self.pc_pixels
     }
@@ -339,11 +387,7 @@ impl Board {
         if !(fb..fb + 0x12C00).contains(&addr) {
             return v;
         }
-        match self.ports.get(&VIDEO_MODE).copied().unwrap_or(0) & 7 {
-            0 => v.reverse_bits(),
-            1 | 4 => (v >> 6) | (v >> 2) & 0x0C | (v << 2) & 0x30 | v << 6,
-            _ => v.rotate_left(4),
-        }
+        v.reverse_bits()
     }
 
     /// A memory write that traps, under F720 bit 8: the vectors xtm
@@ -518,7 +562,7 @@ impl CpuBus for Board {
             _ => {}
         }
         let v = self.ports.get(&port).copied().unwrap_or(0xFF);
-        self.port_log.push((port, v, false));
+        self.log_port(port, v, false);
         v
     }
 
@@ -623,7 +667,7 @@ impl CpuBus for Board {
             _ => {}
         }
         self.ports.insert(port, val);
-        self.port_log.push((port, val, true));
+        self.log_port(port, val, true);
     }
 }
 
@@ -745,13 +789,49 @@ impl Board {
 
     /// An ICON key event (key number, bit 7 = release), as the front ends
     /// send them: pressed and released through `from_icon_key`.
+    ///
+    /// An arrow arrives as the ICON has it, a keypad key with SHIFT held, and
+    /// becomes the ICON2's own arrow. The ICON's lock keys report their state
+    /// (press = locked, release = unlocked); the ICON2's are ordinary keys
+    /// the kernel toggles, so each report is a tap.
     pub fn icon_key(&mut self, code: u8) {
-        if let Some(k) = from_icon_key(code & 0x7F) {
-            if code & 0x80 != 0 {
+        let (icon, up) = (code & 0x7F, code & 0x80 != 0);
+        if matches!(icon, 0x2F | 0x3F) {
+            if let Some(k) = from_icon_key(icon) {
+                self.flush_motion();
+                self.tap(k);
+            }
+            return;
+        }
+        if up {
+            // Let go of what its press became, whatever SHIFT does now.
+            if let Some(i) = self.keys_down.iter().position(|&(i, _)| i == icon) {
+                let (_, k) = self.keys_down.swap_remove(i);
+                self.flush_motion();
                 self.kbd_queue.extend([keys::BREAK, k]);
-            } else {
+            }
+            return;
+        }
+        let shift = self.keys_down.iter().any(|&(i, _)| i == 0x30 || i == 0x3B);
+        let key = match icon {
+            0x5C if shift => Some(0x45), // up
+            0x5F if shift => Some(0x46), // left
+            0x60 if shift => Some(0x47), // down
+            0x61 if shift => Some(0x48), // right
+            _ => from_icon_key(icon),
+        };
+        if let Some(k) = key {
+            if !self.keys_down.iter().any(|&(i, _)| i == icon) {
+                self.keys_down.push((icon, k));
+                self.flush_motion();
                 self.kbd_queue.push_back(k);
             }
+        }
+    }
+
+    fn log_port(&mut self, port: u16, val: u8, write: bool) {
+        if self.port_log.len() < PORT_LOG_MAX {
+            self.port_log.push((port, val, write));
         }
     }
 
@@ -764,7 +844,39 @@ impl Board {
     /// keyboard line, F1 = +a +b, F2 = +a -b, F3 = -a -b, F4 = -a +b, each
     /// magnitude at most 127 per packet. The kernel adds a to sysblock +82h
     /// and b to +80h.
-    pub fn trackball_raw(&mut self, mut a: i32, mut b: i32) {
+    ///
+    /// While earlier bytes wait, more movement is added up and goes as one
+    /// packet when the line is free: the line carries a byte every 2 ms, and
+    /// a packet for each report of a fast mouse would leave the pointer, and
+    /// the clicks after it, further and further behind.
+    pub fn trackball_raw(&mut self, a: i32, b: i32) {
+        self.motion = (self.motion.0 + a, self.motion.1 + b);
+        if self.kbd_queue.is_empty() {
+            self.flush_motion();
+        }
+    }
+
+    /// Host mouse movement (+x right, +y down). ICON-LOOK moves its pointer
+    /// 0.4 pixels across and 0.3 lines down a count; scaled so that it keeps
+    /// up with the host's pointer at the window's usual 960 x 720, and the
+    /// same in every direction. DOS programs under QDOS scale for themselves.
+    pub fn host_motion(&mut self, dx: i32, dy: i32) {
+        if self.kbd_xt {
+            return self.trackball_raw(dx, -dy);
+        }
+        // 5/3 and 10/9 counts a host count, over 9: 0.4 pixels are 0.6 points
+        // there, 0.3 lines are 0.9.
+        let (x, y) = (self.motion_rest.0 + dx * 15, self.motion_rest.1 - dy * 10);
+        self.motion_rest = (x % 9, y % 9);
+        self.trackball_raw(x / 9, y / 9);
+    }
+
+    /// Queue the movement added up so far (before a key, to keep their order).
+    fn flush_motion(&mut self) {
+        let (mut a, mut b) = std::mem::take(&mut self.motion);
+        if (a, b) != (0, 0) {
+            self.settle_at = Some(self.cycles + SETTLE);
+        }
         while a != 0 || b != 0 {
             let (sa, sb) = (a.clamp(-127, 127), b.clamp(-127, 127));
             let code = match (sa >= 0, sb >= 0) {
@@ -793,6 +905,19 @@ impl Board {
     /// Move the next keyboard byte into F7F2 once the last one was read.
     fn service_keyboard(&mut self) {
         if self.kbd_byte.is_none() && self.cycles >= self.kbd_next_at {
+            if self.kbd_queue.is_empty() && self.motion != (0, 0) {
+                self.flush_motion();
+            }
+            // /sys/tball_mgr misses the kernel's event for a packet that comes
+            // while it is still drawing, and the pointer then stops short
+            // until the next one. A trackball rolls to a stop, with packets
+            // all the way; a mouse just stops. So one empty packet follows.
+            if self.kbd_queue.is_empty() && self.settle_at.is_some_and(|t| self.cycles >= t) {
+                self.settle_at = None;
+                if !self.kbd_xt {
+                    self.kbd_queue.extend([0xF1, 0, 0]);
+                }
+            }
             while let Some(b) = self.kbd_queue.pop_front() {
                 if !self.kbd_xt || b == 0xFA {
                     self.kbd_byte = Some(b);
@@ -1207,18 +1332,16 @@ mod tests {
         assert!(b.traps.is_empty(), "bit 1 clear: nothing traps");
     }
 
-    /// F700 bit 3 stores bytes written to the frame buffer in the ICON2's
-    /// pixel order, by the mode's pixel size; elsewhere they are unchanged.
+    /// F700 bit 3 reverses the bits of bytes written to the frame buffer;
+    /// elsewhere they are unchanged. CGA colour 1 becomes pixel value 2.
     #[test]
-    fn f700_bit_3_turns_pc_pixels_around() {
+    fn f700_bit_3_reverses_bytes_for_the_frame_buffer() {
         let mut b = Board::new(BUNDLED_ROM.to_vec());
         b.io_write16(VIDEO_HEADER, 0x8000);
         let fb = 0x80020;
-        for (mode, want) in [(0x0C, 0b1000_0000), (0x08, 0b0000_0001), (0x0A, 0b1001_0000)] {
-            b.io_write8(VIDEO_MODE, mode);
-            b.mem_write8(fb, if mode == 0x0A { 0b0000_1001 } else if mode == 0x0C { 0b0000_0010 } else { 0b1000_0000 });
-            assert_eq!(b.ram[fb as usize], want, "mode {mode:02X}");
-        }
+        b.io_write8(VIDEO_MODE, 0x0C);
+        b.mem_write8(fb, 0b01_00_10_11);
+        assert_eq!(b.ram[fb as usize], 0b11_01_00_10);
         b.mem_write8(0x1000, 0x80);
         assert_eq!(b.ram[0x1000], 0x80);
         b.io_write8(VIDEO_MODE, 0x04);
@@ -1269,6 +1392,12 @@ mod tests {
         b.kbd_queue.extend([0x4A]); // F1
         assert_eq!((read(&mut b), read(&mut b), read(&mut b)), (0x39, 0xB9, 0x3B));
         assert_eq!(b.io_read8(KBD_DATA), 0x3B, "F7F2 keeps its byte");
+        b.icon_key(0x30); // the ICON's up arrow: SHIFT and keypad 8
+        b.icon_key(0x5C);
+        b.icon_key(0xDC);
+        b.icon_key(0xB0);
+        let got: Vec<u8> = (0..4).map(|_| read(&mut b)).collect();
+        assert!(got.windows(2).any(|w| w == [0x48, 0xC8]), "the PC's up arrow: {got:02X?}");
         b.trackball_raw(5, -3);
         b.tap(0x56);
         let got: Vec<u8> = (0..5).map(|_| read(&mut b)).collect();

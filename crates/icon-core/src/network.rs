@@ -394,7 +394,7 @@ impl Network {
         if let Some(m) = self.i2_mut(slot) {
             // a is X (right +), b is Y (up +), measured on the ICON-LOOK pointer
             // (docs/icon2_hardware.md §12); host dy grows downwards.
-            return m.board.trackball_raw(dx, -dy);
+            return m.board.host_motion(dx, dy);
         }
         if let Some(m) = self.m_mut(slot) {
             m.board.counters[1].motion(dx / 2);
@@ -404,10 +404,19 @@ impl Network {
 
     /// Speaker audio from all machines (ICON2s too), mixed, since the last call.
     pub fn audio(&mut self, rate: u32) -> Vec<f32> {
-        let mut mix: Vec<f32> = Vec::new();
-        let blocks = self.lan.nodes.iter_mut().flatten().map(|m| m.board.take_audio(rate)).collect::<Vec<_>>();
-        let icon2 = self.lan.icon2.iter_mut().flatten().map(|m| m.board.take_audio(rate)).collect::<Vec<_>>();
-        for a in blocks.into_iter().chain(icon2) {
+        self.audio_and(rate, None).0
+    }
+
+    /// [`Self::audio`], and machine `slot`'s own part of it (a recording has
+    /// only the machine it shows).
+    pub fn audio_and(&mut self, rate: u32, slot: Option<usize>) -> (Vec<f32>, Vec<f32>) {
+        let (mut mix, mut own): (Vec<f32>, Vec<f32>) = Default::default();
+        let blocks = self.lan.nodes.iter_mut().enumerate().filter_map(|(i, m)| Some((i, m.as_mut()?.board.take_audio(rate)))).collect::<Vec<_>>();
+        let icon2 = self.lan.icon2.iter_mut().enumerate().filter_map(|(i, m)| Some((i, m.as_mut()?.board.take_audio(rate)))).collect::<Vec<_>>();
+        for (i, a) in blocks.into_iter().chain(icon2) {
+            if slot == Some(i) {
+                own = a.clone();
+            }
             if mix.len() < a.len() {
                 mix.resize(a.len(), 0.0);
             }
@@ -415,15 +424,18 @@ impl Network {
                 *o += x;
             }
         }
-        mix
+        (mix, own)
     }
 
-    /// Front-panel lights: bit 0 trouble LED, bit 1 hard disk, bit 2 floppy,
-    /// bit 3 receiver armed (network ready).
+    /// Front-panel lights: bit 0 trouble LED lit by the ROM's self-test, bit 1
+    /// hard disk, bit 2 floppy, bit 3 receiver armed (network ready), bit 4
+    /// the same LED lit by the running system, whose timer drives it (4.10
+    /// flickers it, 5.00's fileserver keeps it on).
     pub fn lights(&self, slot: usize) -> u8 {
         let Some(m) = self.m(slot) else { return 0 };
         let a = &m.board.wd.activity;
-        (m.board.fa88 & 1)
+        let self_test = m.board.fa88_by_rom && m.boot_entry.is_none();
+        (m.board.fa88 & 1) << if self_test { 0 } else { 4 }
             | ((a[0] > 0) as u8) << 1
             | ((a[3] > 0) as u8) << 2
             | ((m.board.arcnet.status & 0x80 == 0) as u8) << 3
@@ -560,9 +572,46 @@ mod icon2_tests {
         net.power_on(slot, 0.0).unwrap();
         let m = net.i2_mut(slot).unwrap();
         m.board.kbd_queue.clear();
-        net.trackball(slot, 10, 20); // right and down: +a, -b
+        net.trackball(slot, 12, 18); // right and down: +a, -b
         let m = net.i2_mut(slot).unwrap();
-        assert_eq!(m.board.kbd_queue.iter().copied().collect::<Vec<u8>>(), [0xF2, 10, 20]);
+        assert_eq!(m.board.kbd_queue.iter().copied().collect::<Vec<u8>>(), [0xF2, 20, 20]);
+    }
+
+    /// What the app sends for the mouse buttons and the keys without a letter.
+    #[test]
+    fn the_icons_own_keys_reach_an_icon2() {
+        let mut net = Network::new();
+        let slot = net.add_node(ICON2).unwrap();
+        net.power_on(slot, 0.0).unwrap();
+        let mut sent = |codes: &[u8]| {
+            net.i2_mut(slot).unwrap().board.kbd_queue.clear();
+            for &c in codes {
+                net.key(slot, c);
+            }
+            net.i2_mut(slot).unwrap().board.kbd_queue.iter().copied().collect::<Vec<u8>>()
+        };
+        assert_eq!(sent(&[0x45, 0xC5]), [0x49, 0xF0, 0x49], "left ACTION");
+        assert_eq!(sent(&[0x52, 0xD2]), [0x56, 0xF0, 0x56], "right ACTION");
+        assert_eq!(sent(&[0x47, 0xC7, 0x50, 0xD0]), [0x4A, 0xF0, 0x4A, 0x53, 0xF0, 0x53], "F1, F10");
+        assert_eq!(sent(&[0x3D, 0xBD]), [0x43, 0xF0, 0x43], "HELP");
+        // An arrow is SHIFT and a keypad key on the ICON; SHIFT may go first.
+        assert_eq!(sent(&[0x30, 0x5C, 0xB0, 0xDC]), [0x2A, 0x45, 0xF0, 0x2A, 0xF0, 0x45], "up");
+        assert_eq!(sent(&[0x5C, 0xDC]), [0x06, 0xF0, 0x06], "keypad 5");
+        assert_eq!(sent(&[0x3F, 0xBF]), [0x39, 0xF0, 0x39, 0x39, 0xF0, 0x39], "CAPS LOCK on, then off");
+    }
+
+    #[test]
+    fn fast_movement_is_added_up_and_stays_before_a_click() {
+        let mut net = Network::new();
+        let slot = net.add_node(ICON2).unwrap();
+        net.power_on(slot, 0.0).unwrap();
+        net.i2_mut(slot).unwrap().board.kbd_queue.clear();
+        for _ in 0..20 {
+            net.trackball(slot, 3, 0);
+        }
+        net.key(slot, 0x45);
+        let q: Vec<u8> = net.i2_mut(slot).unwrap().board.kbd_queue.iter().copied().collect();
+        assert_eq!(q, [0xF1, 5, 0, 0xF1, 95, 0, 0x49]);
     }
 
     #[test]
