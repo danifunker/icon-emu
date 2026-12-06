@@ -2,7 +2,7 @@
 """Build fresh ICON-LOOK menus for a release 5.00 disk, offline.
 
     icon_look_menus.py WORK IMAGE SOURCE_DIR... [--tool DIR/NAME:TITLE:LIKE[:BAG[:MEMORY]]]...
-                       [--users USER_DBASE --enrol NAME...]
+                       [--drop NAME]... [--users USER_DBASE --enrol NAME...]
 
 WORK/icon_look holds copies of the new disk's /config/icon_look databases;
 they are rewritten here, keeping only their key descriptors and headers.
@@ -88,11 +88,13 @@ class Disk:
 
 
 def main(argv):
-    pos, tools_extra, enrol_names, user_db = [], [], [], None
+    pos, tools_extra, enrol_names, user_db, drop = [], [], [], None, set()
     it = iter(argv)
     for a in it:
         if a == '--tool':
             tools_extra.append(next(it))
+        elif a == '--drop':
+            drop.add(next(it).encode())
         elif a == '--users':
             user_db = next(it)
         elif a == '--enrol':
@@ -116,6 +118,9 @@ def main(argv):
             if name in by_name:
                 continue
             by_name[name] = r
+            if name in drop:
+                print(f'  left out {name.decode()}: asked to (--drop)')
+                continue
             if folder == b'/dos_cmds':
                 print(f'  left out {name.decode()}: a DOS program')
                 continue

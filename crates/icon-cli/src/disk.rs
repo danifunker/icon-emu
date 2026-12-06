@@ -9,12 +9,17 @@ use icon_core::files::{self, qnx2fs};
 const USAGE: &str = "icon-cli disk IMAGE [--part N] COMMAND
   new [--mb N]                       create IMAGE: an empty release 5.00 hard disk of N MB
                                      (default 256; 8 heads x 32 sectors, one QNX partition)
-  ls [PATH]                          list a folder (default /)
+  ls [PATH] [-l]                     list a folder (default /); -l adds owner and permissions
   cat PATH                           print a text file (accents and line ends decoded)
   get PATH HOSTFILE [--text]         copy a file to this computer (a folder: its whole
                                      tree into the folder HOSTFILE)
   put HOSTFILE PATH [--text] [--replace]   copy a file onto the image
   mkdir PATH                         make a folder
+  rdf HOSTFILE                       apply a release distribution file (/config/rdf_os):
+                                     make its folders, set its owners and permissions
+  chown PATH GROUP.MEMBER            give a file or folder to a user
+  chmod PATH OWNER GROUP OTHER       set its permissions, each as QNX letters
+                                     (rwaem for a file, rcbm for a folder, - for none)
   rm PATH                            delete a file, or a folder with everything in it
   cp PATH TO_IMAGE DIR [--to-part N] [--replace]
                                      copy a file or folder into DIR on another (or
@@ -111,7 +116,7 @@ pub fn main(argv: Vec<String>) {
 }
 
 fn run(argv: Vec<String>) -> Result<(), String> {
-    let flags: Vec<&str> = argv.iter().map(String::as_str).filter(|a| a.starts_with("--")).collect();
+    let flags: Vec<&str> = argv.iter().map(String::as_str).filter(|a| a.starts_with("--") || *a == "-l").collect();
     let mut pos: Vec<String> = Vec::new();
     let mut part = 0usize;
     let mut to_part = 0usize;
@@ -135,13 +140,14 @@ fn run(argv: Vec<String>) -> Result<(), String> {
                 println!("{USAGE}");
                 return Ok(());
             }
-            "--text" | "--replace" => {}
+            "--text" | "--replace" | "-l" => {}
             f if f.starts_with("--") => return Err(format!("unknown option {f}\n\n{USAGE}")),
             _ => pos.push(a.clone()),
         }
     }
     let text = flags.contains(&"--text");
     let replace = flags.contains(&"--replace");
+    let long = flags.contains(&"-l");
     let arg = |i: usize| pos.get(i).cloned().ok_or_else(|| format!("missing argument\n\n{USAGE}"));
     let path = arg(0)?;
     let cmd = arg(1)?;
@@ -169,7 +175,7 @@ fn run(argv: Vec<String>) -> Result<(), String> {
     }
     let off = files::select(&img, part)?;
     let get_is_dir = cmd == "get" && pos.get(2).is_some_and(|p| files::open(&mut img.clone(), off).ok().and_then(|mut v| v.lookup(p).ok()).is_some_and(|x| x.is_dir));
-    if padded && matches!(cmd.as_str(), "put" | "mkdir" | "rm" | "fix-watcom") {
+    if padded && matches!(cmd.as_str(), "put" | "mkdir" | "rm" | "chown" | "chmod" | "rdf" | "fix-watcom") {
         return Err("this image stores padding heads; save a plain copy first (the web page's Download image does), then edit that".into());
     }
     let e = |x: qnx2fs::Error| x.to_string();
@@ -183,7 +189,11 @@ fn run(argv: Vec<String>) -> Result<(), String> {
             for x in &list {
                 let size = if x.is_dir { String::new() } else { x.size.to_string() };
                 let date = x.modified().map(qnx2fs::format_date).unwrap_or_default();
-                println!("{size:>8}  {date:19}  {}{}", x.name, if x.is_dir { "/" } else { "" });
+                if long {
+                    println!("{size:>8}  {date:19}  {:7} {:34} {}{}", x.owner_label(), x.describe(), x.name, if x.is_dir { "/" } else { "" });
+                } else {
+                    println!("{size:>8}  {date:19}  {}{}", x.name, if x.is_dir { "/" } else { "" });
+                }
             }
             println!("{} KB free of {} KB", vol.free_blocks() / 2, vol.total_blocks() / 2);
         }
@@ -261,6 +271,22 @@ fn run(argv: Vec<String>) -> Result<(), String> {
             let mut vol = files::open(&mut img, off).map_err(e)?;
             vol.set_clock(now());
             vol.mkdir(&arg(2)?, &qnx2fs::NewEntry::default()).map_err(e)?;
+            changed = true;
+        }
+        "rdf" => {
+            let text = std::fs::read(arg(2)?).map_err(|x| format!("{}: {x}", arg(2).unwrap_or_default()))?;
+            let (made, set) = files::apply_rdf(&mut img, off, &text, now())?;
+            println!("{made} folders made, {set} owners and permissions set");
+            changed = true;
+        }
+        "chown" => {
+            let (g, m) = arg(3)?.split_once('.').and_then(|(g, m)| Some((g.parse().ok()?, m.parse().ok()?))).ok_or("chown PATH GROUP.MEMBER (numbers 0-255)")?;
+            files::set_owner_perms(&mut img, off, &arg(2)?, Some((g, m)), None)?;
+            changed = true;
+        }
+        "chmod" => {
+            let (o, g, x) = (arg(3)?, arg(4)?, arg(5)?);
+            files::set_owner_perms(&mut img, off, &arg(2)?, None, Some([&o, &g, &x]))?;
             changed = true;
         }
         "rm" => {

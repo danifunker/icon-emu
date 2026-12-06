@@ -449,6 +449,19 @@ impl Server {
                         let b = ram.get(at..(at + len).min(ram.len())).unwrap_or(&[]);
                         Ok(json!(b.iter().map(|x| format!("{x:02x}")).collect::<String>()))
                     }
+                    "video" => {
+                        let b = &m.board;
+                        let p = |x: u16| b.ports.get(&x).copied().unwrap_or(0);
+                        Ok(json!(format!("F700 {:02X} F708 {:02X}{:02X} trap F720 {:04X} pending {}", p(0xF700), p(0xF709), p(0xF708), b.trap_ctl, b.traps.len())))
+                    }
+                    "atlog" => {
+                        // The AT disk's last commands: (command, cylinder, head, sector, count).
+                        let d = m.board.atdisk.as_mut().ok_or("no AT disk")?;
+                        let n = d.log.len();
+                        let tail: Vec<String> = d.log[n.saturating_sub(60)..].iter().map(|(c, cy, h, s, k)| format!("{c:02X} {cy}/{h}/{s} x{k}")).collect();
+                        d.log.clear();
+                        Ok(json!({"commands": n, "last": tail}))
+                    }
                     "regs" => {
                         let r = m.cpu.regs();
                         Ok(json!(format!("{r:04X?}")))
