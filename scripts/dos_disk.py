@@ -6,6 +6,8 @@
                                   holding DIR's files and folders
     dos_disk.py put IMG NAME FILE replace the root folder's file NAME with
                                   FILE, which must fit its clusters
+    dos_disk.py rm IMG NAME       delete the root folder's file or folder
+                                  NAME (a folder with all in it), zeroed
 
 `clean` keeps every file and the boot sector as they are; what was deleted
 on the disk before (another school's files, say) is gone afterwards.
@@ -108,6 +110,41 @@ def put(path, name, src):
     raise SystemExit(f'{path}: no {name} in the root folder')
 
 
+def rm(path, name):
+    d = bytearray(open(path, 'rb').read())
+    f = Fat(d)
+    want = dos_name(name)
+
+    def free(c):
+        while 2 <= c < 0xFF8:
+            a = f.cluster(c)
+            d[a:a + f.csize] = bytes(f.csize)
+            nxt = f.get(c)
+            f.set(c, 0)
+            c = nxt
+
+    def drop(i):
+        c = struct.unpack_from('<H', d, i + 26)[0]
+        if d[i + 11] & 0x10:            # a folder: its entries first
+            k = c
+            while 2 <= k < 0xFF8:
+                a = f.cluster(k)
+                for j in range(a, a + f.csize, 32):
+                    if d[j] not in (0, 0xE5, 0x2E) and d[j + 11] != 0x0F:
+                        drop(j)
+                k = f.get(k)
+        free(c)
+        d[i:i + 32] = b'\xe5' + bytes(31)
+
+    for i in range(f.root, f.root + f.nroot * 32, 32):
+        if d[i:i + 11] == want:
+            drop(i)
+            open(path, 'wb').write(d)
+            print(f'{path}: {name} deleted')
+            return
+    raise SystemExit(f'{path}: no {name} in the root folder')
+
+
 def dos_name(name):
     base, _, ext = name.upper().partition('.')
     return base[:8].ljust(8).encode('ascii') + ext[:3].ljust(3).encode('ascii')
@@ -197,5 +234,7 @@ if __name__ == '__main__':
         make(a[1], int(a[2]), a[3])
     elif a[:1] == ['put'] and len(a) == 4:
         put(a[1], a[2], a[3])
+    elif a[:1] == ['rm'] and len(a) == 3:
+        rm(a[1], a[2])
     else:
         raise SystemExit(__doc__)
