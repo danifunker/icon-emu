@@ -140,6 +140,12 @@ pub fn needs_conversion(image: &[u8]) -> bool {
         && !crate::files::volumes(image).is_empty()
 }
 
+/// Whether a hard disk boots an ICON2 with the Disk card: `make_bootable`
+/// for [`Target::Icon2Disk`] put atload in its loader sector.
+pub fn boots_icon2(image: &[u8]) -> bool {
+    image.get(LOADER_SECTOR * 512 + 3..LOADER_SECTOR * 512 + 3 + AT_MAGIC.len()) == Some(AT_MAGIC)
+}
+
 /// A 16-bit byte sum, as the kernel and auxi headers store it.
 fn byte_sum(b: &[u8]) -> u16 {
     b.iter().fold(0u16, |s, &x| s.wrapping_add(x as u16))

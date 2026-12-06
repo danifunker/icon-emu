@@ -425,6 +425,17 @@ impl Server {
                 m.board.type_text(&s("text")?);
                 Ok(json!("ok"))
             }
+            "icon2-mouse" => {
+                // The trackball's packets (a = X right, b = Y up), then a tap
+                // of its first button, key 56h (docs/icon2_hardware.md §11).
+                let k = a["k"].as_u64().unwrap_or(0) as usize;
+                let m = self.rig.lan.icon2.get_mut(k).and_then(|m| m.as_mut()).ok_or(format!("ICON2 {k} is off"))?;
+                m.board.trackball_raw(a["dx"].as_i64().unwrap_or(0) as i32, -(a["dy"].as_i64().unwrap_or(0) as i32));
+                if a["click"].as_bool().unwrap_or(false) {
+                    m.board.tap(0x56);
+                }
+                Ok(json!("ok"))
+            }
             "icon2-screen" => {
                 let k = a["k"].as_u64().unwrap_or(0) as usize;
                 let m = self.rig.lan.icon2.get(k).and_then(|m| m.as_ref()).ok_or(format!("ICON2 {k} is off"))?;

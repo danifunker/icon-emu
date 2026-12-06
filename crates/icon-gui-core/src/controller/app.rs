@@ -186,7 +186,7 @@ pub enum AppAction {
     OpenNewNetwork,
     CloseNewNetwork,
     /// The wizard's answers.
-    NewNetworkSet { name: String, solo: bool, workstations: usize, disk: usize, ram_kb: u32 },
+    NewNetworkSet { name: String, kind: usize, workstations: usize, disk: usize, ram_kb: u32 },
     NewNetworkPickDisk,
     CreateNetwork,
     RenameNetwork(String),
@@ -401,8 +401,16 @@ impl AppController {
             let kind = settings.kinds.get(net.slots() - 1).map(String::as_str).filter(|k| *k == icon_core::network::ICON2).unwrap_or(ICON);
             net.add_node(kind).expect("ICON and ICON2 nodes are emulated");
         }
+        // The network starts with an ICON in slot 1: give it its saved kind too.
+        if settings.kinds.first().is_some_and(|k| k == icon_core::network::ICON2) {
+            let _ = net.set_kind(1, icon_core::network::ICON2);
+        }
         if settings.solo {
             net.truncate(1);
+            if settings.icon2 {
+                // A standalone ICON2: the Disk card, the network's hard disk on it.
+                let _ = net.set_kind(FILESERVER, icon_core::network::ICON2);
+            }
         }
         net.set_ram_kb(settings.ram_kb);
         for (slot, hex) in &settings.nvram {
@@ -484,6 +492,8 @@ impl AppController {
             LEXICON if self.settings.solo => "Solo ICON".into(),
             LEXICON => "LEXICON fileserver".into(),
             ICON => format!("ICON workstation {slot}"),
+            icon_core::network::ICON2 if slot == FILESERVER => "Standalone ICON2".into(),
+            icon_core::network::ICON2 => format!("ICON2 workstation {slot}"),
             k => format!("{k} {slot}"),
         }
     }
@@ -609,7 +619,7 @@ impl AppController {
             AppAction::Release => Enabled::when(self.captured.is_some(), || "Nothing is captured".into()),
             AppAction::AddWorkstation | AppAction::AddIcon2Workstation => {
                 if self.settings.solo {
-                    Enabled::No("A solo ICON is on its own: make a network for workstations".into())
+                    Enabled::No(format!("A {} is on its own: make a network for workstations", if self.settings.icon2 { "standalone ICON2" } else { "solo ICON" }))
                 } else {
                     Enabled::when(self.slots() <= MAX_WORKSTATIONS, || format!("At most {MAX_WORKSTATIONS} workstations"))
                 }
@@ -1189,7 +1199,7 @@ impl AppController {
             self.persist_nvram(slot);
             return;
         }
-        if self.roms[if slot == FILESERVER { 0 } else { 1 }].is_none() {
+        if self.net.kind(slot) != icon_core::network::ICON2 && self.roms[if slot == FILESERVER { 0 } else { 1 }].is_none() {
             fx.push(alert(
                 "No boot ROM",
                 "Choose the ICON's boot ROM (Machine > Choose Boot ROM…): the 32 KB image, the two 16 KB EPROMs interleaved.",
@@ -1200,12 +1210,14 @@ impl AppController {
             fx.push(alert("The machine could not be switched on", e));
             return;
         }
-        if slot == FILESERVER {
+        if slot == FILESERVER && !self.standalone_icon2() {
             if let Some(f) = &self.floppy {
                 if let Err(e) = self.net.insert_floppy(&f.data) {
                     fx.push(alert("The diskette could not be inserted", e));
                 }
             }
+        }
+        if slot == FILESERVER {
             if let Some(d) = &self.hard_disk {
                 self.net.attach_hard_disk(&d.data);
                 // Attaching is not a change by the ICON.
@@ -1230,7 +1242,8 @@ impl AppController {
 
     fn set_hard_disk(&mut self, disk: DiskFile, fx: &mut Vec<Effect>) {
         self.settings.hard_disk = Some(disk.path.clone());
-        fx.push(Effect::Toast(format!("Hard disk: {} (used at the fileserver's next power-on)", disk.name())));
+        let whose = if self.standalone_icon2() { "ICON2" } else { "fileserver" };
+        fx.push(Effect::Toast(format!("Hard disk: {} (used at the {whose}'s next power-on)", disk.name())));
         self.hard_disk = Some(disk);
         self.save_settings();
     }
@@ -1241,6 +1254,27 @@ impl AppController {
     /// The original is never changed, and Cancel uses it as it is.
     fn open_hard_disk(&mut self, disk: DiskFile, fx: &mut Vec<Effect>) {
         let laid_out = icon_core::devices::wd1002::Disk::hard_auto(disk.data.clone()).data;
+        if self.standalone_icon2() {
+            // The Disk card boots what atload finds (`icon-cli disk … icon2`).
+            if icon_core::lexicon::boots_icon2(&laid_out) || icon_core::files::volumes(&laid_out).is_empty() {
+                return self.set_hard_disk(disk, fx);
+            }
+            fx.push(Effect::Confirm(ConfirmSpec {
+                purpose: CONFIRM_HD_LEXICON,
+                title: "Make an ICON2 copy of this disk?".into(),
+                message: format!(
+                    "{} does not boot an ICON2. Save a copy that does and use that? The copy gets \
+                     the ICON2 boot loader and release 5.00's Disk card kernel (boot_config type \
+                     20) for node 1; its files are not touched, and the original file is not \
+                     changed.\n\nCancel uses the disk as it is: the ICON2 cannot boot from it.",
+                    disk.name()
+                ),
+                yes: "Save ICON2 Copy…".into(),
+                destructive: false,
+            }));
+            self.hd_to_convert = Some(disk);
+            return;
+        }
         if !icon_core::lexicon::needs_conversion(&laid_out) {
             return self.set_hard_disk(disk, fx);
         }
@@ -1265,11 +1299,20 @@ impl AppController {
         self.hd_to_convert = Some(disk);
     }
 
-    /// `data` made bootable on the LEXICON (`icon-cli disk … lexicon`).
-    fn lexicon_copy(data: &[u8]) -> Result<Vec<u8>, String> {
+    /// `data` made bootable on the LEXICON (`icon-cli disk … lexicon`), or
+    /// for a standalone ICON2 on its Disk card (`icon-cli disk … icon2`).
+    fn lexicon_copy(&self, data: &[u8]) -> Result<Vec<u8>, String> {
+        use icon_core::lexicon::{Options, Target};
         let mut laid_out = icon_core::devices::wd1002::Disk::hard_auto(data.to_vec()).data;
-        icon_core::lexicon::make_bootable(&mut laid_out, icon_core::lexicon::Options::default())?;
+        let opts = if self.standalone_icon2() { Options { target: Target::Icon2Disk, boot_type: 20, ..Options::default() } } else { Options::default() };
+        icon_core::lexicon::make_bootable(&mut laid_out, opts)?;
         Ok(laid_out)
+    }
+
+    /// A standalone ICON2: the network's one machine is an ICON2, whose
+    /// Disk card has the network's hard disk.
+    pub(super) fn standalone_icon2(&self) -> bool {
+        self.net.kind(FILESERVER) == icon_core::network::ICON2
     }
 
     fn set_floppy(&mut self, disk: Option<DiskFile>, fx: &mut Vec<Effect>) {
@@ -1314,12 +1357,13 @@ impl AppController {
                             fx.push(alert("Pick another file", "Save the fixed copy as a new file; the original is never changed."));
                             return;
                         }
-                        match Self::lexicon_copy(&d.data) {
+                        let what = if self.standalone_icon2() { "ICON2" } else { "LEXICON" };
+                        match self.lexicon_copy(&d.data) {
                             Ok(data) => match Self::create_image(&path, data) {
                                 Ok(copy) => self.set_hard_disk(copy, fx),
-                                Err(e) => fx.push(alert("The LEXICON copy could not be saved", e)),
+                                Err(e) => fx.push(alert(format!("The {what} copy could not be saved"), e)),
                             },
-                            Err(e) => fx.push(alert("A LEXICON copy of this disk could not be made", e)),
+                            Err(e) => fx.push(alert(format!("A {what} copy of this disk could not be made"), e)),
                         }
                     }
                     PICK_HD_NEW_LARGE => match icon_core::lexicon::blank_disk(icon_core::lexicon::NEW_MB).and_then(|data| Self::create_image(&path, data)) {
@@ -1398,7 +1442,9 @@ impl AppController {
             Answer::Confirmed { purpose: CONFIRM_HD_LEXICON, yes } => {
                 if yes {
                     let name = self.hd_to_convert.as_ref().map(|d| d.path.file_stem().unwrap_or_default().to_string_lossy().into_owned()).unwrap_or_default();
-                    fx.push(Effect::PickFile(PickSpec::save(PICK_HD_LEXICON, "Save the LEXICON Copy of the Hard Disk", format!("{name}-lexicon.img"))));
+                    let what = if self.standalone_icon2() { "icon2" } else { "lexicon" };
+                    let title = format!("Save the {} Copy of the Hard Disk", what.to_uppercase());
+                    fx.push(Effect::PickFile(PickSpec::save(PICK_HD_LEXICON, title, format!("{name}-{what}.img"))));
                 } else if let Some(d) = self.hd_to_convert.take() {
                     self.set_hard_disk(d, fx);
                 }
@@ -1465,6 +1511,11 @@ impl AppController {
             AppAction::AddWorkstation | AppAction::AddIcon2Workstation => {
                 let kind = if matches!(action, AppAction::AddIcon2Workstation) { icon_core::network::ICON2 } else { ICON };
                 let slot = self.net.add_node(kind).expect("ICON and ICON2 nodes are emulated");
+                if kind == icon_core::network::ICON2 && !self.settings.icon2 {
+                    // ICON2s need release 5.00 on the fileserver.
+                    self.settings.icon2 = true;
+                    fx.push(Effect::Toast("This is now an ICON2 network: its fileserver needs release 5.00".into()));
+                }
                 self.locks.push(HashSet::new());
                 self.settings.workstations = slot;
                 self.settings.kinds.resize(slot - 1, ICON.to_string());

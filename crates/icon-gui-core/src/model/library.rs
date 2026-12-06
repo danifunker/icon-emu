@@ -204,10 +204,10 @@ pub fn summary_of(c: &NetworkConfig) -> String {
     let n = c.workstations.len();
     let disk = c.fileserver.hard_disk.as_deref().and_then(|p| Path::new(p).file_name()).map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| "no hard disk".into());
     if c.network.solo {
-        return format!("solo ICON · {disk}");
+        return format!("{} · {disk}", if c.network.icon2 { "standalone ICON2" } else { "solo ICON" });
     }
     let disk = c.fileserver.hard_disk.as_deref().and_then(|p| Path::new(p).file_name()).map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| "no hard disk".into());
-    format!("{n} workstation{} · {disk}", if n == 1 { "" } else { "s" })
+    format!("{n} {}workstation{} · {disk}", if c.network.icon2 { "ICON2 " } else { "" }, if n == 1 { "" } else { "s" })
 }
 
 fn json_to_toml(v: &serde_json::Value) -> Option<toml::Value> {
@@ -242,6 +242,7 @@ impl Settings {
             workstations: if c.network.solo { 0 } else { c.workstations.len().clamp(1, settings::MAX_WORKSTATIONS) },
             kinds: c.workstations.iter().map(|w| w.kind.clone()).collect(),
             solo: c.network.solo,
+            icon2: c.network.icon2 || c.fileserver.kind == icon_core::network::ICON2 || c.workstations.iter().any(|w| w.kind == icon_core::network::ICON2),
             sound: prefs.sound,
             hard_disk: c.fileserver.hard_disk.as_ref().map(PathBuf::from),
             floppy: c.fileserver.diskette.as_ref().map(PathBuf::from),
@@ -261,6 +262,8 @@ impl Settings {
         c.network.workstation_rom = path(&self.ws_rom);
         c.network.ram_kb = self.ram_kb;
         c.network.solo = self.solo;
+        c.network.icon2 = self.icon2;
+        c.fileserver.kind = if self.solo && self.icon2 { icon_core::network::ICON2 } else { icon_core::network::LEXICON }.into();
         c.fileserver.hard_disk = path(&self.hard_disk);
         c.fileserver.diskette = path(&self.floppy);
         c.fileserver.printer_online = self.printer_online;

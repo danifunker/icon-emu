@@ -20,21 +20,62 @@ const ASK_RENAME: &str = "network-rename";
 const CONFIRM_DELETE: &str = "network-delete";
 const CONFIRM_RESET: &str = "reset-settings";
 
-/// What a new network is.
-pub const KINDS: &[&str] = &["A network: a LEXICON fileserver and ICON workstations", "A solo ICON: one machine on its own"];
+/// What a new network is: the ICON's (system 4.x), then the ICON2's (release 5.00).
+pub const KINDS: &[&str] = &[
+    "ICON network: a LEXICON fileserver and ICON workstations (system 4.x)",
+    "Solo ICON: one ICON on its own",
+    "ICON2 network: a LEXICON fileserver and ICON2 workstations (release 5.00)",
+    "Standalone ICON2: one ICON2 with the Disk card and its own hard disk",
+];
+const KIND_ICON: usize = 0;
+const KIND_SOLO: usize = 1;
+const KIND_ICON2: usize = 2;
+const KIND_STANDALONE_ICON2: usize = 3;
 
 /// The hard disk a new network starts with.
-pub const DISK_CHOICES: &[&str] = &["New 64 MB disk (factory-formatted, ready for the system)", "New 10 MB disk (blank)", "An existing disk image…", "No hard disk yet"];
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiskChoice {
+    New64,
+    New10,
+    Existing,
+    None,
+}
+
+/// The hard disks each kind can start with: an ICON's can be made here; an
+/// ICON2's needs release 5.00 on it already.
+fn disk_choices(kind: usize) -> &'static [(&'static str, DiskChoice)] {
+    const ICON: &[(&str, DiskChoice)] = &[
+        ("New 64 MB disk (factory-formatted, ready for the system)", DiskChoice::New64),
+        ("New 10 MB disk (blank)", DiskChoice::New10),
+        ("An existing disk image…", DiskChoice::Existing),
+        ("No hard disk yet", DiskChoice::None),
+    ];
+    const ICON2: &[(&str, DiskChoice)] = &[("An existing release 5.00 disk image…", DiskChoice::Existing), ("No hard disk yet", DiskChoice::None)];
+    if kind >= KIND_ICON2 { ICON2 } else { ICON }
+}
 
 /// The wizard's answers so far.
 #[derive(Debug, Clone)]
 pub(super) struct NewNetwork {
     name: String,
-    solo: bool,
+    kind: usize,
     workstations: usize,
     disk: usize,
     existing: Option<PathBuf>,
     ram_kb: u32,
+}
+
+impl NewNetwork {
+    fn solo(&self) -> bool {
+        matches!(self.kind, KIND_SOLO | KIND_STANDALONE_ICON2)
+    }
+    fn icon2(&self) -> bool {
+        self.kind >= KIND_ICON2
+    }
+    fn disk(&self) -> DiskChoice {
+        let c = disk_choices(self.kind);
+        c[self.disk.min(c.len() - 1)].1
+    }
 }
 
 /// One network in the sidebar.
@@ -111,7 +152,11 @@ impl AppController {
                     slot: 0,
                     id: ids::network_machine(&id, 0),
                     icon: if c.network.solo { Icon::Workstation } else { Icon::Fileserver },
-                    name: if c.network.solo { "Solo ICON".into() } else { "LEXICON fileserver".into() },
+                    name: match (c.network.solo, c.fileserver.kind == icon_core::network::ICON2) {
+                        (true, true) => "Standalone ICON2".into(),
+                        (true, false) => "Solo ICON".into(),
+                        _ => "LEXICON fileserver".into(),
+                    },
                     subtitle: format!("node {}", node(&c.fileserver.nvram, 0)),
                     running: false,
                     trouble: false,
@@ -119,7 +164,11 @@ impl AppController {
             });
             for (i, w) in c.workstations.iter().enumerate().filter(|_| !c.network.solo) {
                 let slot = i + 1;
-                let name = if w.kind == icon_core::network::ICON { format!("ICON workstation {slot}") } else { format!("{} {slot} (not emulated yet)", w.kind) };
+                let name = match w.kind.as_str() {
+                    icon_core::network::ICON => format!("ICON workstation {slot}"),
+                    icon_core::network::ICON2 => format!("ICON2 workstation {slot}"),
+                    k => format!("{k} {slot} (not emulated yet)"),
+                };
                 out.push(LibraryItem::Machine {
                     network: id.clone(),
                     row: MachineRow { slot, id: ids::network_machine(&id, slot), icon: Icon::Workstation, name, subtitle: format!("node {}", node(&w.nvram, slot)), running: false, trouble: false },
@@ -162,55 +211,72 @@ impl AppController {
             },
         ]);
         let mut add = vec![MenuEntry { id: cmd::NEW_NETWORK.into(), label: "New Network…".into(), enabled: Enabled::Yes, checked: false }];
-        if current {
-            add.push(MenuEntry {
-                id: cmd::ADD_WORKSTATION.into(),
-                label: "Add a Workstation".into(),
-                enabled: self.enabled(&AppAction::AddWorkstation),
-                checked: false,
-            });
-            add.push(MenuEntry {
+        // What this network's machines can be: an ICON network takes ICONs; an
+        // ICON2 network (release 5.00) ICON2s first, and ICONs.
+        if current && !self.settings.solo {
+            let icon2 = MenuEntry {
                 id: cmd::ADD_ICON2_WORKSTATION.into(),
                 label: "Add an ICON2 Workstation".into(),
                 enabled: self.enabled(&AppAction::AddIcon2Workstation),
                 checked: false,
-            });
+            };
+            let icon = MenuEntry {
+                id: cmd::ADD_WORKSTATION.into(),
+                label: if self.settings.icon2 { "Add an ICON Workstation" } else { "Add a Workstation" }.into(),
+                enabled: self.enabled(&AppAction::AddWorkstation),
+                checked: false,
+            };
+            if self.settings.icon2 {
+                add.extend([icon2, icon]);
+            } else {
+                add.push(icon);
+            }
         }
         m.sections.push(add);
         m
     }
 
-    /// The New Network wizard's form, while it is open.
+    /// The New Network wizard's form, while it is open: what each kind of
+    /// network needs.
     pub fn new_network(&self) -> Option<NewNetworkView> {
         let w = self.new_network.as_ref()?;
+        let kind_help = match w.kind {
+            KIND_ICON => "Its machines talk to each other over their own ICONET segment, and to nothing else. Install system 4.x on the fileserver's disk from the installation diskettes.",
+            KIND_SOLO => "One machine on its own, as schools without a LEXICON had. Today it is the LEXICON's board started like a standalone ICON (sys.init.solo on its disk); the workstation with its own floppy drive comes later.",
+            KIND_ICON2 => "Release 5.00: the LEXICON fileserver serves ICON2 workstations (and ICONs). Its disk needs release 5.00 on it, and the fileserver gets the 1 MB card.",
+            _ => "An ICON2 on its own: the Disk card boots release 5.00 from the hard disk on it, with no fileserver. A release 5.00 disk is offered an ICON2 copy (icon-cli disk IMG icon2 OUT makes one too).",
+        };
         let mut fields = vec![
             Field::new(newnet::NAME, "Name", FieldKind::Text { value: w.name.clone(), monospace: false }).help("What you call this network: \"Lab 3\", \"4.10.05 with House\"."),
-            Field::new(
-                newnet::KIND,
-                "Kind",
-                FieldKind::Choice { options: KINDS.iter().map(|s| s.to_string()).collect(), selected: w.solo as usize },
-            )
-            .help(if w.solo {
-                "One machine on its own, as schools without a LEXICON had. Today it is the LEXICON's board started like a standalone ICON (sys.init.solo on its disk); the workstation with its own floppy drive comes later."
-            } else {
-                "Its machines talk to each other over their own ICONET segment, and to nothing else."
-            }),
-            Field::new(
-                newnet::WORKSTATIONS,
-                "Workstations",
-                FieldKind::Choice {
-                    options: (1..=MAX_WORKSTATIONS).map(|n| if n == 1 { "1 (node 16)".to_string() } else { format!("{n} (nodes 16–{})", 15 + n) }).collect(),
-                    selected: w.workstations - 1,
-                },
-            )
-            .help("ICON workstations on the segment, besides the LEXICON fileserver. More can be added later."),
-            Field::new(newnet::DISK, "Hard disk", FieldKind::Choice { options: DISK_CHOICES.iter().map(|s| s.to_string()).collect(), selected: w.disk })
-                .help("The fileserver's hard disk. For a new one, Create asks where to save it; install the ICON system on it from the installation diskettes."),
+            Field::new(newnet::KIND, "Kind", FieldKind::Choice { options: KINDS.iter().map(|s| s.to_string()).collect(), selected: w.kind }).help(kind_help),
         ];
-        if w.solo {
-            fields.remove(2);
+        if !w.solo() {
+            let what = if w.icon2() { "ICON2" } else { "ICON" };
+            fields.push(
+                Field::new(
+                    newnet::WORKSTATIONS,
+                    "Workstations",
+                    FieldKind::Choice {
+                        options: (1..=MAX_WORKSTATIONS).map(|n| if n == 1 { format!("1 {what}") } else { format!("{n} {what}s") }).collect(),
+                        selected: w.workstations - 1,
+                    },
+                )
+                .help(if w.icon2() {
+                    "ICON2 workstations on the segment, besides the LEXICON fileserver. More can be added later from the Machine menu, ICONs too."
+                } else {
+                    "ICON workstations on the segment (nodes 16 and up), besides the LEXICON fileserver. More can be added later."
+                }),
+            );
         }
-        if w.disk == 2 {
+        let choices = disk_choices(w.kind);
+        fields.push(
+            Field::new(newnet::DISK, "Hard disk", FieldKind::Choice { options: choices.iter().map(|(s, _)| s.to_string()).collect(), selected: w.disk.min(choices.len() - 1) }).help(match w.kind {
+                KIND_STANDALONE_ICON2 => "The ICON2's own disk, on its Disk card. A release 5.00 disk that does not boot an ICON2 yet is offered an ICON2 copy.",
+                KIND_ICON2 => "The fileserver's hard disk, with release 5.00 on it. A disk set up on a PC fileserver is offered a LEXICON copy.",
+                _ => "The fileserver's hard disk. For a new one, Create asks where to save it; install the ICON system on it from the installation diskettes.",
+            }),
+        );
+        if w.disk() == DiskChoice::Existing {
             fields.push(Field::new(
                 newnet::DISK_PATH,
                 "Image",
@@ -220,18 +286,30 @@ impl AppController {
                 },
             ));
         }
-        fields.push(
-            Field::new(newnet::RAM, "Memory", FieldKind::Choice { options: vec!["512 KB".into(), "1 MB (CEMCORP upgrade card)".into()], selected: (w.ram_kb == 1024) as usize })
-                .help(if w.solo {
-                    "1 MB needs the Rel 2.11 boot ROM (the built-in one) and system 4.10.05. A solo ICON also runs the workstation tasks: with 512 KB it starts, but large programs such as House's editor stop with No memory."
-                } else {
-                    "For every machine. 1 MB needs the Rel 2.11 boot ROM (the built-in one) and system 4.10.05."
-                }),
-        );
-        fields.push(Field::new("newnet.rom", "Boot ROM", FieldKind::Note { text: format!("{} — change it later in Properties.", self.rom_label()), warn: false }));
+        match w.kind {
+            KIND_STANDALONE_ICON2 => fields.push(Field::new(
+                "newnet.rom",
+                "Boot ROM",
+                FieldKind::Note { text: "icon-emu's own ICON2 ROM; its NVRAM boots from the hard disk as node 1.".into(), warn: false },
+            )),
+            KIND_ICON2 => {
+                fields.push(Field::new("newnet.memory", "Memory", FieldKind::Note { text: "The fileserver gets 1 MB (CEMCORP upgrade card): release 5.00 needs it.".into(), warn: false }));
+                fields.push(Field::new("newnet.rom", "Boot ROM", FieldKind::Note { text: format!("Fileserver: {}. ICON2s: icon-emu's own ICON2 ROM.", self.rom_label()), warn: false }));
+            }
+            _ => {
+                fields.push(
+                    Field::new(newnet::RAM, "Memory", FieldKind::Choice { options: vec!["512 KB".into(), "1 MB (CEMCORP upgrade card)".into()], selected: (w.ram_kb == 1024) as usize }).help(if w.solo() {
+                        "1 MB needs the Rel 2.11 boot ROM (the built-in one) and system 4.10.05. A solo ICON also runs the workstation tasks: with 512 KB it starts, but large programs such as House's editor stop with No memory."
+                    } else {
+                        "For every machine. 1 MB needs the Rel 2.11 boot ROM (the built-in one) and system 4.10.05."
+                    }),
+                );
+                fields.push(Field::new("newnet.rom", "Boot ROM", FieldKind::Note { text: format!("{} — change it later in Properties.", self.rom_label()), warn: false }));
+            }
+        }
         let create = if w.name.trim().is_empty() {
             Enabled::No("Give it a name".into())
-        } else if w.disk == 2 && w.existing.is_none() {
+        } else if w.disk() == DiskChoice::Existing && w.existing.is_none() {
             Enabled::No("Choose the disk image".into())
         } else {
             self.all_off()
@@ -245,13 +323,20 @@ impl AppController {
         let mut w = w.clone();
         match (id, v) {
             (newnet::NAME, ControlValue::Text(t)) => w.name = t.clone(),
-            (newnet::KIND, ControlValue::Index(i)) => w.solo = *i == 1,
+            (newnet::KIND, ControlValue::Index(i)) => {
+                let kind = (*i).min(KINDS.len() - 1);
+                if (kind >= KIND_ICON2) != w.icon2() {
+                    // The other family's disks: start from its first choice.
+                    w.disk = 0;
+                }
+                w.kind = kind;
+            }
             (newnet::WORKSTATIONS, ControlValue::Index(i)) => w.workstations = (i + 1).min(MAX_WORKSTATIONS),
-            (newnet::DISK, ControlValue::Index(i)) => w.disk = (*i).min(DISK_CHOICES.len() - 1),
+            (newnet::DISK, ControlValue::Index(i)) => w.disk = (*i).min(disk_choices(w.kind).len() - 1),
             (newnet::RAM, ControlValue::Index(i)) => w.ram_kb = if *i == 1 { 1024 } else { 512 },
             _ => return None,
         }
-        Some(AppAction::NewNetworkSet { name: w.name, solo: w.solo, workstations: w.workstations, disk: w.disk, ram_kb: w.ram_kb })
+        Some(AppAction::NewNetworkSet { name: w.name, kind: w.kind, workstations: w.workstations, disk: w.disk, ram_kb: w.ram_kb })
     }
 
     /// Switch to network `id`: save this one, then open that one.
@@ -270,18 +355,42 @@ impl AppController {
         let id = lib.new_id(&w.name);
         let mut c = NetworkConfig::default();
         c.network.name = Some(w.name.trim().to_string());
-        c.network.ram_kb = w.ram_kb;
-        c.network.solo = w.solo;
-        c.workstations = if w.solo { Vec::new() } else { (0..w.workstations).map(|_| Machine::workstation()).collect() };
-        c.fileserver.hard_disk = disk.map(|p| p.to_string_lossy().into_owned());
+        // Release 5.00 needs the 1 MB card on the fileserver.
+        c.network.ram_kb = if w.kind == KIND_ICON2 { 1024 } else { w.ram_kb };
+        c.network.solo = w.solo();
+        c.network.icon2 = w.icon2();
+        let ws = || {
+            let mut m = Machine::workstation();
+            if w.icon2() {
+                m.kind = icon_core::network::ICON2.into();
+            }
+            m
+        };
+        c.workstations = if w.solo() { Vec::new() } else { (0..w.workstations).map(|_| ws()).collect() };
+        if w.kind == KIND_STANDALONE_ICON2 {
+            c.fileserver.kind = icon_core::network::ICON2.into();
+            c.fileserver.printer = false;
+        }
+        // An ICON2 network's disk goes through Open Hard Disk once the network
+        // is open: it may want a LEXICON or an ICON2 copy first.
+        let later = if w.icon2() { disk.clone() } else { None };
+        if !w.icon2() {
+            c.fileserver.hard_disk = disk.map(|p| p.to_string_lossy().into_owned());
+        }
         if let Err(e) = lib.save(&id, &c) {
             fx.push(alert("The network could not be saved", e));
             return;
         }
         self.switch_network(&id, fx);
         // A solo network on a disk with the system on it: set it up now.
-        if w.solo && w.disk == 2 {
+        if w.kind == KIND_SOLO && w.disk() == DiskChoice::Existing {
             self.prepare_solo(fx);
+        }
+        if let Some(p) = later {
+            match crate::model::disks::DiskFile::read(&p) {
+                Ok(d) => self.open_hard_disk(d, fx),
+                Err(e) => fx.push(alert("The hard disk image could not be opened", e)),
+            }
         }
     }
 
@@ -294,29 +403,32 @@ impl AppController {
             }
             AppAction::OpenNewNetwork => {
                 let n = self.networks().len() + 1;
-                self.new_network = Some(NewNetwork { name: format!("ICON network {n}"), solo: false, workstations: 1, disk: 0, existing: None, ram_kb: self.ram_kb() });
+                self.new_network = Some(NewNetwork { name: format!("Network {n}"), kind: KIND_ICON, workstations: 1, disk: 0, existing: None, ram_kb: self.ram_kb() });
             }
             AppAction::CloseNewNetwork => self.new_network = None,
-            AppAction::NewNetworkSet { name, solo, workstations, disk, ram_kb } => {
+            AppAction::NewNetworkSet { name, kind, workstations, disk, ram_kb } => {
                 if let Some(w) = &mut self.new_network {
                     w.name = name;
-                    w.solo = solo;
+                    w.kind = kind;
                     w.workstations = workstations;
                     w.disk = disk;
                     w.ram_kb = ram_kb;
                 }
             }
-            AppAction::NewNetworkPickDisk => fx.push(Effect::PickFile(PickSpec::open(PICK_EXISTING, "Choose the Fileserver's Hard Disk Image"))),
+            AppAction::NewNetworkPickDisk => {
+                let whose = if self.new_network.as_ref().is_some_and(|w| w.kind == KIND_STANDALONE_ICON2) { "ICON2" } else { "Fileserver" };
+                fx.push(Effect::PickFile(PickSpec::open(PICK_EXISTING, format!("Choose the {whose}'s Hard Disk Image"))))
+            }
             AppAction::CreateNetwork => {
                 let Some(w) = self.new_network.clone() else { return };
-                match w.disk {
-                    0 | 1 => {
+                match w.disk() {
+                    d @ (DiskChoice::New64 | DiskChoice::New10) => {
                         let file = format!("{}.img", self.lib().new_id(&w.name));
-                        let title = if w.disk == 0 { "Save the New 64 MB Hard Disk" } else { "Save the New 10 MB Hard Disk" };
+                        let title = if d == DiskChoice::New64 { "Save the New 64 MB Hard Disk" } else { "Save the New 10 MB Hard Disk" };
                         fx.push(Effect::PickFile(PickSpec::save(PICK_NEW_DISK, title, file)));
                     }
-                    2 => self.create_network(w.existing.clone(), fx),
-                    _ => self.create_network(None, fx),
+                    DiskChoice::Existing => self.create_network(w.existing.clone(), fx),
+                    DiskChoice::None => self.create_network(None, fx),
                 }
             }
             AppAction::PrepareSolo => self.prepare_solo(fx),
@@ -392,7 +504,7 @@ impl AppController {
             }
             Answer::Picked { purpose: PICK_NEW_DISK, paths } => {
                 let Some(path) = paths.first().cloned() else { return true };
-                let big = self.new_network.as_ref().is_some_and(|w| w.disk == 0);
+                let big = self.new_network.as_ref().is_some_and(|w| w.disk() == DiskChoice::New64);
                 let data = if big { disks::factory_hard_disk_64mb() } else { disks::blank_hard_disk_10mb() };
                 match disks::write_atomic(&path, &data) {
                     Ok(()) => self.create_network(Some(path), fx),
@@ -450,5 +562,96 @@ impl AppController {
             }
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::controller::{Answer, Controller};
+    use icon_core::network::FILESERVER;
+
+    fn app(tag: &str) -> (AppController, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("icon-gui-newnet-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        (AppController::with_settings_file(dir.join("settings.json")).0, dir)
+    }
+
+    fn set(a: &mut AppController, id: &str, i: usize) {
+        let act = a.value_action(id, ControlValue::Index(i)).unwrap();
+        a.apply(act);
+    }
+
+    #[test]
+    fn an_icon2_network_has_icon2_workstations_and_a_1_mb_fileserver() {
+        let (mut a, dir) = app("icon2");
+        a.apply(AppAction::OpenNewNetwork);
+        set(&mut a, newnet::KIND, KIND_ICON2);
+        let v = a.new_network().unwrap();
+        let disk = v.fields.iter().find(|f| f.id == newnet::DISK).unwrap();
+        assert!(matches!(&disk.kind, FieldKind::Choice { options, .. } if options.len() == 2), "an ICON2's disk can't be made here: {disk:?}");
+        assert!(!v.fields.iter().any(|f| f.id == newnet::RAM), "the fileserver's memory is not a choice");
+        set(&mut a, newnet::WORKSTATIONS, 1);
+        set(&mut a, newnet::DISK, 1);
+        a.apply(AppAction::CreateNetwork);
+        assert_eq!(a.slots(), 3);
+        assert!((1..3).all(|s| a.net.kind(s) == icon_core::network::ICON2));
+        assert_eq!(a.machine_label(2), "ICON2 workstation 2");
+        assert_eq!(a.ram_kb(), 1024);
+        // Its sidebar menu offers ICON2s first, and ICONs.
+        let m = a.network_menu(&a.network_id.clone());
+        let labels: Vec<&str> = m.sections[1].iter().map(|e| e.label.as_str()).collect();
+        assert_eq!(labels, ["New Network…", "Add an ICON2 Workstation", "Add an ICON Workstation"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_standalone_icon2_is_one_icon2_on_its_disk_card() {
+        let (mut a, dir) = app("standalone");
+        a.apply(AppAction::OpenNewNetwork);
+        set(&mut a, newnet::KIND, KIND_STANDALONE_ICON2);
+        assert!(!a.new_network().unwrap().fields.iter().any(|f| f.id == newnet::WORKSTATIONS));
+        // A release 5.00 disk that does not boot an ICON2 is offered a copy.
+        // A release 5.00 disk whose boot_config has the Disk card's kernel (type 20).
+        let mut disk = icon_core::lexicon::example_pc_disk();
+        let off = icon_core::files::select(&disk, 0).unwrap();
+        icon_core::files::write_file(&mut disk, off, "/config/boot_config", b"20  256 /boot/k1   1:/boot/auxi/a1\x1e", false, true, 0).unwrap();
+        let orig = dir.join("five.img");
+        std::fs::write(&orig, &disk).unwrap();
+        a.apply(AppAction::Answer(Answer::Picked { purpose: PICK_EXISTING, paths: vec![orig.clone()] }));
+        let fx = a.apply(AppAction::CreateNetwork);
+        assert_eq!(a.slots(), 1);
+        assert!(a.standalone_icon2());
+        assert_eq!(a.machine_label(FILESERVER), "Standalone ICON2");
+        assert!(a.enabled(&AppAction::AddIcon2Workstation) != Enabled::Yes);
+        let nv = icon_core::icon2nv::from_bin(&a.net.nvram(FILESERVER)).unwrap();
+        assert_eq!(icon_core::icon2nv::card(&nv), Some(icon_core::icon2::Variant::Disk));
+        assert!(fx.iter().any(|e| matches!(e, Effect::Confirm(c) if c.title.contains("ICON2 copy"))), "{fx:?}");
+        let fx = a.apply(AppAction::Answer(Answer::Confirmed { purpose: "hd-lexicon-copy", yes: true }));
+        assert!(matches!(fx.as_slice(), [Effect::PickFile(p)] if p.file_name == "five-icon2.img"), "{fx:?}");
+        let copy = dir.join("five-icon2.img");
+        let fx = a.apply(AppAction::Answer(Answer::Picked { purpose: "hd-lexicon", paths: vec![copy.clone()] }));
+        let out = std::fs::read(&copy).unwrap_or_default();
+        assert!(icon_core::lexicon::boots_icon2(&out), "{fx:?}");
+        assert_eq!(std::fs::read(&orig).unwrap(), disk, "the original is never changed");
+        // Kept across a reopen.
+        let id = a.network_id.clone();
+        drop(a);
+        let (a, _) = AppController::open(dir.clone(), Some(id));
+        assert!(a.standalone_icon2() && a.slots() == 1);
+        assert_eq!(a.hard_disk.as_ref().map(|d| d.path.clone()), Some(copy));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_icon2_added_to_an_icon_network_makes_it_an_icon2_network() {
+        let (mut a, dir) = app("convert");
+        let m = a.network_menu(&a.network_id.clone());
+        assert!(!m.sections[1].iter().any(|e| e.id == cmd::ADD_ICON2_WORKSTATION), "an ICON network offers ICONs");
+        let fx = a.apply(AppAction::AddIcon2Workstation);
+        assert!(fx.iter().any(|e| matches!(e, Effect::Toast(t) if t.contains("ICON2 network"))), "{fx:?}");
+        assert!(a.settings.icon2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

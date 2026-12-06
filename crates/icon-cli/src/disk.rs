@@ -11,7 +11,8 @@ const USAGE: &str = "icon-cli disk IMAGE [--part N] COMMAND
                                      (default 256; 8 heads x 32 sectors, one QNX partition)
   ls [PATH]                          list a folder (default /)
   cat PATH                           print a text file (accents and line ends decoded)
-  get PATH HOSTFILE [--text]         copy a file to this computer
+  get PATH HOSTFILE [--text]         copy a file to this computer (a folder: its whole
+                                     tree into the folder HOSTFILE)
   put HOSTFILE PATH [--text] [--replace]   copy a file onto the image
   mkdir PATH                         make a folder
   rm PATH                            delete a file, or a folder with everything in it
@@ -167,6 +168,7 @@ fn run(argv: Vec<String>) -> Result<(), String> {
         return lexicon(&path, img, &arg(2)?, opts, replace);
     }
     let off = files::select(&img, part)?;
+    let get_is_dir = cmd == "get" && pos.get(2).is_some_and(|p| files::open(&mut img.clone(), off).ok().and_then(|mut v| v.lookup(p).ok()).is_some_and(|x| x.is_dir));
     if padded && matches!(cmd.as_str(), "put" | "mkdir" | "rm" | "fix-watcom") {
         return Err("this image stores padding heads; save a plain copy first (the web page's Download image does), then edit that".into());
     }
@@ -189,6 +191,34 @@ fn run(argv: Vec<String>) -> Result<(), String> {
             let data = files::read_file(&mut img, off, &arg(2)?, true).map_err(e)?;
             use std::io::Write;
             std::io::stdout().write_all(&data).map_err(|x| x.to_string())?;
+        }
+        "get" if get_is_dir => {
+            let (src, out) = (arg(2)?, arg(3)?);
+            let mut vol = files::open(&mut img, off).map_err(e)?;
+            let mut n = 0usize;
+            let mut stack = vec![(src.trim_end_matches('/').to_string(), std::path::PathBuf::from(&out))];
+            while let Some((dir, host)) = stack.pop() {
+                std::fs::create_dir_all(&host).map_err(|x| format!("{}: {x}", host.display()))?;
+                for entry in vol.list(if dir.is_empty() { "/" } else { &dir }).map_err(e)? {
+                    let path = format!("{dir}/{}", entry.name);
+                    let to = host.join(&entry.name);
+                    if entry.is_dir {
+                        stack.push((path, to));
+                        continue;
+                    }
+                    let mut data = vol.get(&path).map_err(e)?;
+                    if text {
+                        data = match icon_core::text::decode(&data) {
+                            Some(d) if d.exact => d.text.into_bytes(),
+                            _ if qnx2fs::looks_like_rs_text(&data) => qnx2fs::rs_to_lf(&data),
+                            _ => data,
+                        };
+                    }
+                    std::fs::write(&to, &data).map_err(|x| format!("{}: {x}", to.display()))?;
+                    n += 1;
+                }
+            }
+            println!("{n} files from {src} to {out}");
         }
         "get" => {
             let src = arg(2)?;

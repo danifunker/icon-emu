@@ -109,6 +109,19 @@ impl Network {
         Ok(self.lan.nodes.len() - 1)
     }
 
+    /// Change an off node's kind: a standalone ICON2 is the first slot made
+    /// an ICON2 (with the Disk card, booting from the network's hard disk).
+    pub fn set_kind(&mut self, slot: usize, kind: &str) -> Result<(), String> {
+        if !NODE_KINDS.contains(&kind) {
+            return Err(format!("{kind} nodes are not emulated yet"));
+        }
+        if self.is_on(slot) {
+            return Err("power it off first".into());
+        }
+        *self.kinds.get_mut(slot).ok_or("no such node")? = kind.to_string();
+        Ok(())
+    }
+
     /// Remove the last node if it is off and not the only workstation.
     pub fn remove_last_node(&mut self) -> bool {
         let last = self.lan.nodes.len() - 1;
@@ -305,8 +318,15 @@ impl Network {
     }
 
     /// An ICON2 slot's built-in NVRAM: a workstation with the Video card on
-    /// the node an ICON in this slot would have, booting from node 1.
+    /// the node an ICON in this slot would have, booting from node 1; in the
+    /// first slot (a standalone ICON2), node 1 with the Disk card, booting
+    /// from its hard disk (`icon-cli disk IMG icon2 OUT` makes one).
     fn icon2_default(&self, slot: usize) -> crate::icon2nv::Words {
+        if slot == FILESERVER {
+            let mut w = crate::icon2nv::workstation(1, 1, crate::icon2::Variant::Disk);
+            let _ = crate::icon2nv::set(&mut w, "loaders", "hd");
+            return w;
+        }
         let node = (self.boot_nvram(slot)[10] >> 8) as u8;
         crate::icon2nv::workstation(node, 1, crate::icon2::Variant::Video)
     }
@@ -444,7 +464,12 @@ impl Network {
 
     /// Attach the fileserver's hard disk. Geometry comes from a geometry
     /// record in block 1 when present, otherwise 4 heads x 17 sectors.
+    /// A standalone ICON2's (first slot ICON2) goes on its Disk card.
     pub fn attach_hard_disk(&mut self, data: &[u8]) {
+        if let Some(m) = self.i2_mut(FILESERVER) {
+            m.board.atdisk = Some(crate::devices::atdisk::AtDisk::from_image(data.to_vec()));
+            return;
+        }
         if let Some(m) = self.m_mut(FILESERVER) {
             m.board.attach_hard_disk(Some(Disk::hard_auto(data.to_vec())));
         }
@@ -452,6 +477,9 @@ impl Network {
 
     /// Current hard disk contents (empty if none).
     pub fn hard_disk_image(&self) -> Vec<u8> {
+        if let Some(d) = self.i2(FILESERVER).and_then(|m| m.board.atdisk.as_ref()) {
+            return d.data.clone();
+        }
         self.m(FILESERVER)
             .and_then(|m| m.board.wd.drives[0].as_ref())
             .map(|d| d.data.clone())
@@ -471,6 +499,9 @@ impl Network {
 
     /// True if the hard disk changed since the last call (then clears the flag).
     pub fn take_hard_disk_dirty(&mut self) -> bool {
+        if let Some(d) = self.i2_mut(FILESERVER).and_then(|m| m.board.atdisk.as_mut()) {
+            return std::mem::take(&mut d.dirty);
+        }
         match self.m_mut(FILESERVER).and_then(|m| m.board.wd.drives[0].as_mut()) {
             Some(d) if d.dirty => {
                 d.dirty = false;
@@ -503,6 +534,22 @@ mod icon2_tests {
         net.power_off(slot);
         assert!(!net.is_on(slot));
         assert!(net.remove_last_node() || net.slots() == 3);
+    }
+
+    #[test]
+    fn a_standalone_icon2_boots_from_the_networks_hard_disk() {
+        let mut net = Network::new();
+        net.truncate(1);
+        net.set_kind(FILESERVER, ICON2).unwrap();
+        let nv = crate::icon2nv::from_bin(&net.nvram(FILESERVER)).unwrap();
+        assert_eq!(crate::icon2nv::card(&nv), Some(crate::icon2::Variant::Disk));
+        assert_eq!(crate::icon2nv::loaders(&nv), vec!["hd"]);
+        net.power_on(FILESERVER, 0.0).unwrap();
+        let disk = vec![0x5A; 1 << 20];
+        net.attach_hard_disk(&disk);
+        assert_eq!(net.hard_disk_image(), disk);
+        assert!(!net.take_hard_disk_dirty());
+        assert!(net.set_kind(FILESERVER, LEXICON).is_err(), "it is on");
     }
 
     #[test]
