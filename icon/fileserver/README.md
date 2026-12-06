@@ -1,6 +1,6 @@
 # Fileserver patches (system software 4.10.05)
 
-Two changes for running a LEXICON / ICON fileserver on its own, with a hard disk and no workstations. Both have been tested in icon-emu only, not yet on real hardware.
+Three changes for running a LEXICON / ICON fileserver on its own, with a hard disk and no workstations. All three have been tested in icon-emu only, not yet on real hardware.
 
 ## `patch_hdboot.py`: large programs on the fileserver
 
@@ -22,6 +22,23 @@ rb-cli put --force IMG@1 hd_boot.patched /boot/hd_boot
 - **4.10.01:** the script also accepts the 4.10.01 pair, but that build hasn't been booted.
 - **Undo:** copy `/boot/hd_boot.orig` back over `/boot/hd_boot`.
 - **Not for ICONNET servers:** they boot `hd_atp_boot`, which this doesn't change.
+
+## `patch_int10.py`: MS-DOS's screen on the fileserver
+
+On a fileserver, `qdos` starts MS-DOS and takes keys, but shows nothing after "Beginning execution...". MS-DOS prints through `int 10h` (the PC video BIOS). On a workstation the console driver (task 2, the device admin, in `ws_boot`) serves it; the fileserver's driver in `hd_boot` was built without that module, so the vector stays on the kernel's bare `iret` and every character is lost. The two drivers are otherwise the same code: one 3374-byte block (ws `3D91`–`4ABF`) and the 10 bytes that set the vector (ws `2C74`) are all `hd_boot` lacks. Their data addresses differ by chunks.
+
+The script copies that block from `ws_boot` to the end of the fileserver driver's code. It re-aims the block's 111 calls into the rest of the driver at the fileserver's copies of those routines. It moves its jump tables and code constants, and maps its data addresses to the fileserver driver's (the console table `1FA9` is `3FBF` there). The block's own data has no counterpart in `hd_boot`: a 7-entry switch table, a private stack (the handler switches to it) and 4 words. It goes in 34 new paragraphs after the driver's data, past its fixed stack (`58F5`). The driver's start-up, after it sets its other vectors, calls a small installer for `int 10h`. The driver grows by 212 code paragraphs, and the later tasks move up (task table, segment list). The boot file is re-coded and its sizes and sums fixed as for the `int 6Ch` patch.
+
+```bash
+python3 -I icon/fileserver/patch_int10.py hd_boot.patched ws_boot hd_boot.int10
+rb-cli put --force IMG@1 hd_boot.int10 /boot/hd_boot
+```
+
+- **Input:** the output of `patch_hdboot.py` (MD5 `cd2ad3e3e21079e43478c71c30fdfa05`) and the 4.10.05 `ws_boot` (MD5 `0a5474ce17ea2fbc09e53cdb364cd457`); the script checks both drivers and refuses anything else. The result is `75612296ad88604d5e2d0d66e64eabbb`.
+- **The table:** the script carries the 179 words it writes into the block. `derive_int10.py` works them out again from the two files (it needs `ndisasm`): it aligns the drivers, finds each call's target and the data map, and checks that every target starts the same in both.
+- **Tested** in icon-emu only: on a solo ICON, `qdos a=[1]/dos/MSDOS.pf,r` shows MS-DOS, `dir`, `ver` and GW-BASIC work, and `qnx` returns to QNX. House, House's editor and Tour of the Universe still run, and workstations still start from it and run QDOS.
+- **Undo:** copy `/boot/hd_boot.orig` back (this also undoes the `int 6Ch` patch).
+- **After QDOS** the screen stays black and white until something sets the palette again. A workstation does the same; it is QDOS's behaviour.
 
 ## `sys.init.solo`: start a fileserver like a standalone ICON
 
