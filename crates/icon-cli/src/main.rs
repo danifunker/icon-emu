@@ -12,7 +12,6 @@ use icon_core::devices::nvram::presets;
 use icon_core::devices::wd1002::Disk;
 use icon_core::machine::{Config, Machine, CPU_HZ, STRAPS_NORMAL};
 use std::collections::HashMap;
-use std::io::Write;
 
 struct Args {
     rom: String,
@@ -399,22 +398,15 @@ fn main() {
         println!("RAM written to {p}");
     }
     if let Some(p) = args.screen {
-        let rgba = m.board.render_rgba();
-        let mut f = std::fs::File::create(&p).unwrap();
-        write!(f, "P6\n640 240\n255\n").unwrap();
-        for px in rgba.chunks(4) {
-            f.write_all(&px[..3]).unwrap();
-        }
+        write_ppm(&p, &m.board.render_rgba());
         println!("screen written to {p} (frame base {:05X})", m.board.frame_base());
     }
 }
 
+/// The 640x240 screen as a PPM, each line written twice (640x480): the
+/// monitor's 4:3 picture.
 fn write_ppm(path: &str, rgba: &[u8]) {
-    let mut f = std::fs::File::create(path).unwrap();
-    write!(f, "P6\n640 240\n255\n").unwrap();
-    for px in rgba.chunks(4) {
-        f.write_all(&px[..3]).unwrap();
-    }
+    std::fs::write(path, icon_core::icon2::ppm_line_doubled(rgba)).unwrap();
 }
 
 /// Fileserver (slot 0) plus a workstation (slot 1) powered on `ws_at`

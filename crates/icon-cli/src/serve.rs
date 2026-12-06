@@ -530,11 +530,9 @@ impl Server {
             }
             "screenshot" => {
                 let path = s("path")?;
+                // 640x240, each line written twice: the monitor's 4:3 picture.
                 let rgba = self.rig.machine(slot()).map_err(e)?.board.render_rgba();
-                let mut ppm = b"P6\n640 240\n255\n".to_vec();
-                for px in rgba.chunks(4) {
-                    ppm.extend_from_slice(&px[..3]);
-                }
+                let ppm = icon_core::icon2::ppm_line_doubled(&rgba);
                 std::fs::write(&path, ppm).map_err(|x| x.to_string())?;
                 Ok(json!({"path": path, "format": "ppm"}))
             }
