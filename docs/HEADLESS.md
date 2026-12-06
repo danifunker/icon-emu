@@ -53,7 +53,7 @@ icon-ci script FILE [--keep-going]     # one command per line, '#' comments
 | `wait-text SLOT TEXT [TIMEOUT]` | Wait until the text appears on that screen |
 | `idle SECONDS` | Let emulated time pass |
 | `screen SLOT`, `transcript SLOT` | Decoded console: the current screen, or everything since power-on (scrolling merged) |
-| `screenshot SLOT FILE.ppm` | Screen image (640×240 PPM) |
+| `screenshot SLOT FILE.ppm` | Screen image: 640×240, each line written twice (640×480 PPM), the monitor's 4:3 picture |
 | `hd-save IMG`, `floppy-save IMG` | Write the fileserver's disks, including everything QNX wrote |
 | `nvram SLOT` | The machine's NVRAM settings, as the ICON's `nv_config` reports them, and its 16 words |
 | `nvram SLOT set NAME=VALUE…` | Change settings, e.g. `nvram 1 set node=20 loaders=network`. The ROM reads them at the next power-on |
