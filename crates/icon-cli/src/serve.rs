@@ -466,6 +466,19 @@ impl Server {
                         d.log.clear();
                         Ok(json!({"commands": n, "last": tail}))
                     }
+                    "poke" => {
+                        // SEG:OFF:HEXBYTES: write bytes to RAM.
+                        let p: Vec<&str> = a["arg"].as_str().unwrap_or("").split(':').collect();
+                        let [seg, off, hex] = p.as_slice() else { return Err("poke SEG:OFF:HEXBYTES".into()) };
+                        let at = (usize::from_str_radix(seg, 16).map_err(|x| x.to_string())? << 4) + usize::from_str_radix(off, 16).map_err(|x| x.to_string())?;
+                        let bytes: Vec<u8> = (0..hex.len() / 2).filter_map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()).collect();
+                        for (i, b) in bytes.iter().enumerate() {
+                            if let Some(x) = m.board.ram.get_mut(at + i) {
+                                *x = *b;
+                            }
+                        }
+                        Ok(json!(format!("{} bytes", bytes.len())))
+                    }
                     "regs" => {
                         let r = m.cpu.regs();
                         Ok(json!(format!("{r:04X?}")))
