@@ -34,7 +34,7 @@ folder's files as maintain_classes keeps them, and WORK/if/NAME for each
 class tool the disk has no /icon_look/if/NAME for: the interface file
 maintain_applics writes, which ICON-LOOK's start_appl runs to start the
 program (with ICON1 graphics, +icon1 +gtask); without it a tool quits at
-once. It rebuilds every index.
+once. It rebuilds every index and sets the databases' next numbers.
 Record layouts: docs/icon2_hardware.md §12.
 """
 import os
@@ -43,7 +43,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from icon_look_users import read_dat, reindex  # noqa: E402
+from icon_look_users import read_dat, reindex, set_next_number  # noqa: E402
 
 CLASS_ID = 16
 CLASS_NAME = b'Icon-Look Class'
@@ -167,6 +167,7 @@ def main(argv):
         struct.pack_into('<I', r, 0, i)
         put(r, 0xC0, 9, NODE)
     write_dat(os.path.join(out, 'TOOL_DBASE'), tools, size_t)
+    set_next_number(os.path.join(out, 'TOOL_DBASE'))
     print(f'  {len(tools)} tools')
 
     # Where each tool runs: id, node [8], 00 01 00.
@@ -187,6 +188,7 @@ def main(argv):
     put(c, 0x39, 9, NODE)
     c[0x44] = 1
     write_dat(os.path.join(out, 'CLASS_DBASE'), [c], 0x4D)
+    set_next_number(os.path.join(out, 'CLASS_DBASE'), CLASS_ID)
 
     # Access: id, class, tool id, name +0Ch [17], title +1Dh [36], node +41h,
     # parameter +4Ah, 02 00 at the end.
@@ -209,6 +211,7 @@ def main(argv):
         struct.pack_into('<III', a, 0, len(axes) + 1, CLASS_ID, struct.unpack_from('<I', r, 0)[0])
         axes.append(a)
     write_dat(os.path.join(out, 'AXES_DBASE'), axes, 0x75)
+    set_next_number(os.path.join(out, 'AXES_DBASE'))
 
     # Interface files for the class's tools that have none.
     ifdir = os.path.join(work, 'if')
