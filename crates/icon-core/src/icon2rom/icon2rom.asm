@@ -479,11 +479,11 @@ int5c:
 
 fn_table:
         dw R(f_zero), R(f_zero), R(f_zero), R(f_zero), R(f_0e),   R(f_0f)    ; 0A-0F
-        dw R(f_10),   R(f_11),   R(f_12),   R(f_13),   R(f_zero), R(f_15)    ; 10-15
+        dw R(f_10),   R(f_11),   R(f_12),   R(f_13),   R(f_14),   R(f_15)    ; 10-15
         dw R(f_16),   R(f_17),   R(f_18),   R(f_19),   R(f_1a),   R(f_1b)    ; 16-1B
-        dw R(f_1c),   R(f_1d),   R(f_zero), R(f_zero), R(f_zero), R(f_zero)  ; 1C-21
-        dw R(f_zero), R(f_zero), R(f_24),   R(f_25),   R(f_zero), R(f_zero)  ; 22-27
-        dw R(f_zero), R(f_zero), R(f_zero), R(f_zero), R(f_zero), R(f_2d)    ; 28-2D
+        dw R(f_getw), R(f_getw), R(f_getw), R(f_getw), R(f_getw), R(f_getw)  ; 1C-21
+        dw R(f_getw), R(f_getw), R(f_setw), R(f_setw), R(f_setw), R(f_setw)  ; 22-27
+        dw R(f_setw), R(f_setw), R(f_setw), R(f_setw), R(f_zero), R(f_2d)    ; 28-2D
         dw R(f_2e),   R(f_2f),   R(f_30),   R(f_31),   R(f_32),   R(f_33)    ; 2E-33
         dw R(f_34),   R(f_35),   R(f_zero), R(f_zero), R(f_zero), R(f_39)    ; 34-39
         dw R(f_zero), R(f_3b),   R(f_3c),   R(f_3d),   R(f_3e),   R(f_zero)  ; 3A-3F
@@ -721,19 +721,30 @@ f_1b:   call sysword            ; [sys + a]
         add bx, [bp + 0Eh]
         mov ax, [es:bx]
         jmp out
-f_1c:   call sysword
-        mov ax, [es:bx + 6Eh]
+; fn 1Ch-23h read, 24h-2Bh write (argument 1) the sysblock words below,
+; one each, as release 5.00's misl.icon3r does (its table at 0021h). The
+; ICON programs' window manager keeps its font and screen state there:
+; /sys/win_mgr2 stops with "Default font segment lock failed!" without them.
+f_getw: sub si, (1Ch - 0Ah) * 2
+        mov si, [cs:si + R(sys_words)]
+        call sysword
+        mov ax, [es:bx + si]
         jmp out
-f_1d:   call sysword
+f_setw: sub si, (24h - 0Ah) * 2
+        mov si, [cs:si + R(sys_words)]
+        call sysword
         mov ax, [bp + 0Eh]
-        mov [es:bx + 6Eh], ax
+        mov [es:bx + si], ax
+        xor ax, ax
         jmp out
-f_24:   call sysword
-        mov ax, [es:bx + 70h]
-        jmp out
-f_25:   call sysword
-        mov ax, [bp + 0Eh]
-        mov [es:bx + 70h], ax
+sys_words:
+        dw 6Eh, 70h, 84h, 86h, 88h, 8Ah, 8Ch, 8Eh
+; fn 14h: this node's number (the network chip's node register).
+f_14:   push dx
+        mov dx, 0F7ECh
+        in al, dx
+        xor ah, ah
+        pop dx
         jmp out
 f_2d:   mov bx, [bp + 0Eh]      ; NVRAM word n (the ICON2's has more than 16: 15/16 are the console colours)
         and bx, 1Fh
@@ -771,7 +782,7 @@ serial_out:
         mov [di], ax
         mov [di + 2], dx
         jmp out
-f_3d:   mov ax, 0FF00h          ; as the ICON answers (unknown on an ICON2)
+f_3d:   mov ax, 0F600h          ; the 80186 control block, where the ICON2 (and misl.icon3r) has it
         jmp out
 f_3e:   mov ax, NV(0)
         jmp out
