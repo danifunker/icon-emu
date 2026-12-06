@@ -478,7 +478,7 @@ int5c:
         jmp [cs:si + R(fn_table)]
 
 fn_table:
-        dw R(f_zero), R(f_zero), R(f_zero), R(f_zero), R(f_0e),   R(f_0f)    ; 0A-0F
+        dw R(f_0a),   R(f_0b),   R(f_0c),   R(f_zero), R(f_0e),   R(f_0f)    ; 0A-0F
         dw R(f_10),   R(f_11),   R(f_12),   R(f_13),   R(f_14),   R(f_15)    ; 10-15
         dw R(f_16),   R(f_17),   R(f_18),   R(f_19),   R(f_1a),   R(f_1b)    ; 16-1B
         dw R(f_getw), R(f_getw), R(f_getw), R(f_getw), R(f_getw), R(f_getw)  ; 1C-21
@@ -577,10 +577,24 @@ palword:
         ret
 
 ; fn 0Fh (bpp, width, height, seg): set the display mode.
-f_0f:   cmp word [bp + 12h], 0F0h
+f_0f:   mov ax, [bp + 0Eh]      ; (bpp, width, height, frame segment or 0)
+        mov cx, [bp + 10h]
+        mov dx, [bp + 12h]
+        mov di, [bp + 14h]
+        jmp setmode
+; fn 0Ch: back to the console's own mode, kept in the sysblock (+98h bpp,
+; +94h width, +96h height, +90h frame segment), as misl.icon3r does.
+f_0c:   call sysword
+        mov ax, [es:bx + 98h]
+        mov cx, [es:bx + 94h]
+        mov dx, [es:bx + 96h]
+        mov di, [es:bx + 90h]
+; AX = bits per pixel, CX = width, DX = height (240), DI = the frame buffer's
+; segment (0: keep it; else the palette header moves to DI - 2).
+setmode:
+        cmp dx, 0F0h
         jne .bad
-        mov ax, [bp + 0Eh]      ; bpp
-        mov cx, [bp + 10h]      ; width
+        mov si, ax
         mov bl, 0
         cmp cx, 280h
         jne .narrow
@@ -611,15 +625,14 @@ f_0f:   cmp word [bp + 12h], 0F0h
         and al, 7Fh
         out dx, al
         call sysword            ; +66h width, +6Ah bpp, +64h bytes/line, +68h height
-        mov ax, [bp + 10h]
-        mov [es:bx + 66h], ax
-        mov ax, [bp + 0Eh]
-        mov [es:bx + 6Ah], ax
-        mul word [bp + 10h]
+        mov [es:bx + 66h], cx
+        mov [es:bx + 6Ah], si
+        mov ax, si
+        mul cx
         shr ax, 3
         mov [es:bx + 64h], ax
         mov word [es:bx + 68h], 0F0h
-        mov ax, [bp + 14h]      ; a new frame buffer: move the palette header below it
+        mov ax, di              ; a new frame buffer: move the palette header below it
         or ax, ax
         jz .done
         mov [es:bx + 62h], ax
@@ -627,7 +640,7 @@ f_0f:   cmp word [bp + 12h], 0F0h
         mov dx, 0F708h
         in ax, dx
         mov ds, ax
-        mov ax, [bp + 14h]
+        mov ax, di
         sub ax, 2
         mov es, ax
         xor si, si
@@ -637,6 +650,55 @@ f_0f:   cmp word [bp + 12h], 0F0h
         pop ds
         out dx, ax
 .done:  xor ax, ax
+        jmp out
+
+; fn 0Ah: clear the frame buffer, one 19200-byte plane per bit of the mode
+; (1, 2 or 4), as misl.icon3r does; FFFFh in an unknown mode.
+f_0a:   mov dx, 0F700h
+        in al, dx
+        and al, 7
+        mov bx, 1
+        cmp al, 0
+        je .go
+        cmp al, 4
+        je .go
+        mov bx, 2
+        cmp al, 1
+        je .go
+        cmp al, 5
+        je .go
+        mov bx, 4
+        cmp al, 2
+        je .go
+        mov ax, 0FFFFh
+        jmp out
+.go:    mov dx, 0F708h
+        in ax, dx
+        add ax, 2
+        mov es, ax
+.plane: xor ax, ax
+        xor di, di
+        mov cx, 2580h
+        rep stosw
+        mov ax, es
+        add ax, 4B0h
+        mov es, ax
+        dec bx
+        jnz .plane
+        xor ax, ax
+        jmp out
+
+; fn 0Bh: the console's colours (sysblock +9Ah background, +9Ch text) back
+; into palette words 0 and 1.
+f_0b:   call sysword
+        mov cx, [es:bx + 9Ah]
+        mov si, [es:bx + 9Ch]
+        mov dx, 0F708h
+        in ax, dx
+        mov es, ax
+        mov [es:0], cx
+        mov [es:2], si
+        xor ax, ax
         jmp out
 
 f_0e:   call palword            ; (i, r, g, b): palette word i
