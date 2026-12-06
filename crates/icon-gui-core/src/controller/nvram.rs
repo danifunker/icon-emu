@@ -119,6 +119,7 @@ pub const GROUPS: &[(&str, &[&str])] = &[
 /// An ICON2's settings, as release 5.00's nv_config reads them
 /// (`icon_core::icon2nv`). The card fitted follows the card setting.
 pub const ICON2_FIELDS: &[NvFieldSpec] = &[
+    NvFieldSpec { name: "loaders", label: "Boot from", kind: NvKind::Loaders },
     NvFieldSpec {
         name: "card",
         label: "Expansion card",
@@ -146,7 +147,7 @@ pub const ICON2_FIELDS: &[NvFieldSpec] = &[
 ];
 
 pub const ICON2_GROUPS: &[(&str, &[&str])] = &[
-    ("Board", &["card", "board", "boot-file"]),
+    ("Board", &["card", "loaders", "board", "boot-file"]),
     ("Network", &["node", "server"]),
     ("Hardware", &["ram", "keyboard", "fpu", "rtc"]),
     ("Card ports", &["scsi", "serial1", "serial2", "parallel", "floppy-port", "hd-port", "hard-disk"]),

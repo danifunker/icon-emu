@@ -10,10 +10,25 @@
 
 /// The assembled loader (`nasm -f bin -o lexload.bin lexload.asm`).
 pub const LOADER: &[u8] = include_bytes!("lexload.bin");
+/// The ICON2 Disk card's loader (atload.asm, MIT): lexload's parameter
+/// block, reading through the AT task file at 1F0.
+pub const AT_LOADER: &[u8] = include_bytes!("atload.bin");
 
 /// Where the loader's parameter block starts, after `call start` and the magic.
 const PARM: usize = 0x0B;
 const MAGIC: &[u8] = b"LEXLOAD1";
+const AT_MAGIC: &[u8] = b"ATLOAD01";
+
+/// Which machine a disk is made to boot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Target {
+    /// The LEXICON fileserver: the ICON ROM, lexload, the WD1002 (sectors from 0).
+    #[default]
+    Lexicon,
+    /// An ICON2 with the Disk card: icon-emu's ICON2 ROM, atload, the AT
+    /// disk (sectors from 1, as a PC BIOS numbers them).
+    Icon2Disk,
+}
 
 /// What the loader reads and how it hands over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,9 +52,18 @@ pub struct LoaderParams {
 impl LoaderParams {
     /// The loader with these parameters filled in, padded to a sector.
     pub fn loader_sector(&self) -> [u8; 512] {
-        debug_assert_eq!(&LOADER[3..PARM], MAGIC, "lexload.bin does not match the parameter layout");
+        self.loader_sector_for(Target::Lexicon)
+    }
+
+    /// The target's loader with these parameters filled in, padded to a sector.
+    pub fn loader_sector_for(&self, target: Target) -> [u8; 512] {
+        let (loader, magic) = match target {
+            Target::Lexicon => (LOADER, MAGIC),
+            Target::Icon2Disk => (AT_LOADER, AT_MAGIC),
+        };
+        debug_assert_eq!(&loader[3..PARM], magic, "the loader does not match the parameter layout");
         let mut out = [0u8; 512];
-        out[..LOADER.len()].copy_from_slice(LOADER);
+        out[..loader.len()].copy_from_slice(loader);
         let words = [
             self.image_sector,
             self.image_sectors,
@@ -79,13 +103,16 @@ pub struct Options {
     pub node: u8,
     /// The partition (1-4) holding the system; 0 = the first QNX one.
     pub partition: usize,
-    /// The `/config/boot_config` machine type to boot (0 = ICON1 fileserver).
+    /// The `/config/boot_config` machine type to boot (0 = ICON1 fileserver,
+    /// 20 = ICON2 with the Disk card).
     pub boot_type: u32,
+    /// The machine it boots on.
+    pub target: Target,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { node: 1, partition: 0, boot_type: 0 }
+        Self { node: 1, partition: 0, boot_type: 0, target: Target::Lexicon }
     }
 }
 
@@ -213,13 +240,16 @@ pub fn make_bootable(image: &mut [u8], opts: Options) -> Result<Report, String> 
         return Err("the boot image is too large".into());
     }
 
-    // Geometry the WD1002 can address: the same total, at most 8 heads, first sector 0.
+    // Geometry the WD1002 can address: the same total, at most 8 heads, first
+    // sector 0. An AT disk numbers its sectors from 1; the same sectors, so
+    // nothing moves.
     let (heads, spt) = (image[0x13].clamp(1, MAX_HEADS), word(image, 0x1C).clamp(1, 255));
     let spc = heads as u32 * spt as u32;
+    let first: u16 = if opts.target == Target::Icon2Disk { 1 } else { 0 };
     image[0x13] = heads;
     image[0x18..0x1C].copy_from_slice(&spc.to_le_bytes());
     image[0x1C..0x1E].copy_from_slice(&spt.to_le_bytes());
-    image[0x1E..0x20].copy_from_slice(&0u16.to_le_bytes());
+    image[0x1E..0x20].copy_from_slice(&first.to_le_bytes());
     image[0x02..0x04].copy_from_slice(&(LOADER_SECTOR as u16 + 1).to_le_bytes());
     image[0x04..0x06].copy_from_slice(&1u16.to_le_bytes());
     // The PC netcard ROM reads the loader's place from +24 (u32) and +28 (u16);
@@ -233,13 +263,13 @@ pub fn make_bootable(image: &mut [u8], opts: Options) -> Result<Report, String> 
         dest_segment: word(&kernel, 2),
         sectors_per_cylinder: spc as u16,
         sectors_per_track: spt,
-        first_sector: 0,
+        first_sector: first,
         entry: (word(&kernel, 0x0A), word(&kernel, 0x08)),
         es_bx: (word(&kernel, 0x0E), word(&kernel, 0x0C)),
         ax: u16::from_le_bytes([opts.node, opts.node]),
         cx: u16::from_le_bytes([2, partition as u8]),
     };
-    image[LOADER_SECTOR * 512..(LOADER_SECTOR + 1) * 512].copy_from_slice(&params.loader_sector());
+    image[LOADER_SECTOR * 512..(LOADER_SECTOR + 1) * 512].copy_from_slice(&params.loader_sector_for(opts.target));
     image[IMAGE_SECTOR * 512..IMAGE_SECTOR * 512 + boot.len()].copy_from_slice(&boot);
     Ok(Report {
         kernel: files[0].clone(),
@@ -525,6 +555,32 @@ mod tests {
         assert_eq!(run_to_marker(&mut m, [0x0101, 0x0102, 0x0123, 0x0456]), [0x0101, 0x0102, 0x0123, 0x0456]);
         assert_eq!(m.board.ram[0x600 + 0xFD], 1, "disk-boot flag at 0060:00FD");
         assert_eq!(&m.board.ram[0x600 + 0x400..0x600 + 0x404], b"auxi", "the auxi file at the next 512-byte step after the 300h-byte body");
+    }
+
+    #[test]
+    fn an_icon2_with_the_disk_card_boots_its_at_disk_through_atload() {
+        let mut img = example_pc_disk();
+        let opts = Options { target: Target::Icon2Disk, boot_type: 0, ..Options::default() };
+        make_bootable(&mut img, opts).unwrap();
+        // Sectors numbered from 1 (the AT disk's convention), atload at block 17.
+        assert_eq!((word(&img, 0x1E), word(&img, 0x02)), (1, 17));
+        assert_eq!(&img[LOADER_SECTOR * 512 + 3..LOADER_SECTOR * 512 + 11], AT_MAGIC);
+
+        use crate::icon2::{rom_with_nvram, workstation_nvram, Icon2, Variant};
+        let mut nv = workstation_nvram(1, 1, Variant::Disk);
+        crate::icon2nv::set(&mut nv, "loaders", "hd").unwrap();
+        let mut m = Icon2::new(rom_with_nvram(nv));
+        m.board.variant = Variant::Disk;
+        m.board.atdisk = Some(crate::devices::atdisk::AtDisk::from_image(img));
+        let marker = |m: &Icon2| -> [u16; 4] { std::array::from_fn(|i| u16::from_le_bytes([m.board.ram[0x700 + 2 * i], m.board.ram[0x701 + 2 * i]])) };
+        for _ in 0..20 {
+            m.run(7_159_090);
+            if marker(&m)[0] != 0 {
+                break;
+            }
+        }
+        assert_eq!(marker(&m), [0x0101, 0x0102, 0x0123, 0x0456], "the fake kernel ran with AX = 0101h, CX = 0102h");
+        assert_eq!(m.board.ram[0x600 + 0xFD], 1, "disk-boot flag at 0060:00FD");
     }
 
     fn fileserver() -> Option<crate::machine::Machine> {

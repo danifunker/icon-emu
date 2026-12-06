@@ -70,7 +70,8 @@ ICON2s have their own slots (0, 1, …) on the same network and boot the bundled
 
 | Command | What it does |
 |---|---|
-| `icon2 K on [NODE [io\|video\|disk [CD.iso]]]`, `icon2 K off` | Power ICON2 K (default node 24, Video card; it boots from node 1). The graphical login appears after about 100 emulated seconds. With the I/O card, `CD.iso` becomes a CD-ROM drive at SCSI ID 1 (see below) |
+| `icon2 K on [NODE [io\|video\|disk [IMG]]]`, `icon2 K off` | Power ICON2 K (default node 24, Video card; it boots from node 1). The graphical login appears after about 100 emulated seconds. With the I/O card, `IMG` becomes a CD-ROM drive at SCSI ID 1 (see below); with the Disk card, `IMG` is its AT hard disk and it boots from it (below) |
+| `icon2-hd-save K FILE` | Write the Disk card's hard disk to `FILE` |
 | `icon2-type K 'TEXT'` | Type (`\r` = Enter) |
 | `icon2-screenshot K FILE.ppm` | Its screen: 640×240, each line written twice (640×480), the monitor's 4:3 picture |
 
@@ -84,6 +85,18 @@ icon2-type 0 'superuser\r'
 idle 40
 icon2-type 0 'ls /boot\r'
 icon2-screenshot 0 shot.ppm
+```
+
+A standalone ICON2: the Disk card booting release 5.00 from its own hard disk, no fileserver needed. Make the disk with `icon-cli disk lexicon-500.img icon2 icon2-solo.img --node 1` (docs/REBUILD.md), then:
+
+```
+icon2 0 on 1 disk icon2-solo.img
+idle 100
+icon2-type 0 'root\r'
+idle 10
+icon2-type 0 'superuser\r'
+idle 40
+icon2-hd-save 0 icon2-solo.img
 ```
 
 A CD-ROM on the I/O card's SCSI bus (release 5.00; any ISO 9660 image). `cd_label` should list the disc's volume label:

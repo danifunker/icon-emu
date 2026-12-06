@@ -1241,6 +1241,7 @@ const NV_FIELDS = {
 };
 // An ICON2's settings (icon_core::icon2nv, as release 5.00's nv_config reads them).
 const NV2_FIELDS = {
+  loaders: { label: "Boot from", kind: "loaders" },
   card: { label: "Expansion card", kind: "select", options: [["io", "I/O card (SCSI, serial, parallel)"], ["video", "Video card"], ["disk", "Disk card (floppy and hard disk ports, two serial)"]] },
   board: { label: "Board", kind: "select", options: [["workstation", "Workstation"], ["fileserver", "Fileserver"]] },
   ram: { label: "Memory", kind: "select", options: [["512", "512 KB"], ["1024", "1 MB"]] },

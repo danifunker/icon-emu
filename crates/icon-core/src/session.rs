@@ -341,7 +341,10 @@ impl Rig {
     }
 
     fn now(&self) -> u64 {
-        self.lan.nodes.iter().flatten().map(|m| m.board.cycles).max().unwrap_or(0)
+        // ICONs and ICON2s alike: an ICON2 can run on its own (its own disk).
+        let icons = self.lan.nodes.iter().flatten().map(|m| m.board.cycles);
+        let icon2s = self.lan.icon2.iter().flatten().map(|m| m.board.cycles);
+        icons.chain(icon2s).max().unwrap_or(0)
     }
 
     pub fn wait_for(&mut self, slot: usize, done: impl Fn(&str) -> bool, what: &str, timeout: f64) -> Result<(), SessionError> {
