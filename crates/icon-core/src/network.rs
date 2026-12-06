@@ -340,8 +340,9 @@ impl Network {
     /// ICON emulator halves host counts; the X chip is select 01, Y is 00.
     pub fn trackball(&mut self, slot: usize, dx: i32, dy: i32) {
         if let Some(m) = self.i2_mut(slot) {
-            // Which of the packet's two counts is X is not settled yet (B6).
-            return m.board.trackball_raw(dx / 2, dy / 2);
+            // a is X (right +), b is Y (up +), measured on the ICON-LOOK pointer
+            // (docs/icon2_hardware.md §12); host dy grows downwards.
+            return m.board.trackball_raw(dx, -dy);
         }
         if let Some(m) = self.m_mut(slot) {
             m.board.counters[1].motion(dx / 2);
@@ -470,6 +471,18 @@ mod icon2_tests {
         net.power_off(slot);
         assert!(!net.is_on(slot));
         assert!(net.remove_last_node() || net.slots() == 3);
+    }
+
+    #[test]
+    fn host_motion_becomes_icon2_trackball_packets() {
+        let mut net = Network::new();
+        let slot = net.add_node(ICON2).unwrap();
+        net.power_on(slot, 0.0).unwrap();
+        let m = net.i2_mut(slot).unwrap();
+        m.board.kbd_queue.clear();
+        net.trackball(slot, 10, 20); // right and down: +a, -b
+        let m = net.i2_mut(slot).unwrap();
+        assert_eq!(m.board.kbd_queue.iter().copied().collect::<Vec<u8>>(), [0xF2, 10, 20]);
     }
 
     #[test]

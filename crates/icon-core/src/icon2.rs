@@ -854,7 +854,7 @@ mod tests {
         for (c, _, r) in &m.watch_log {
             let sp = (r.ss as usize) * 16 + r.sp as usize;
             let arg = |o: usize| u16::from_le_bytes([m.board.ram[sp + o], m.board.ram[sp + o + 1]]);
-            eprintln!("int5C t={:.3} fn {:02X} stack+6.. {:04X} {:04X} {:04X} {:04X}", *c as f64 / 7_159_090.0, r.ax, arg(6), arg(8), arg(0x0A), arg(0x0C));
+            eprintln!("watch t={:.3} {:04X}:{:04X} ax {:04X} stack+6.. {:04X} {:04X} {:04X} {:04X}", *c as f64 / 7_159_090.0, r.cs, r.ip, r.ax, arg(6), arg(8), arg(0x0A), arg(0x0C));
         }
         if let Ok(f) = std::env::var("DUMP") { std::fs::write(f, &m.board.ram).unwrap(); }
     }
