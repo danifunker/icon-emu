@@ -111,6 +111,12 @@ if [ "${COURSEWARE_PHASE:-}" = copy ]; then
     for f in MSDOS.pf work.ph $(for t in $DOS_TOOLS; do echo "$t.ph"; done); do
         disk "$CW_DISK2" get "/dos/$f" "$work/$f" >/dev/null
         python3 "$CW_SCRIPTS/dos_disk.py" clean "$work/$f" >/dev/null
+        # The empty work disk holds a WORKS folder, for Microsoft Works, which
+        # isn't on this disk; check_dos would add "Microsoft Works 2.0
+        # FILES" to the user's desktop for it.
+        if [ "$f" = work.ph ]; then
+            python3 "$CW_SCRIPTS/dos_disk.py" rm "$work/$f" WORKS >/dev/null
+        fi
         disk "$TMP" put "$work/$f" "/dos/$f" --replace >/dev/null
         disk "$TMP" chmod "/dos/$f" rwa-m r r >/dev/null
         echo "copied /dos/$f from $(basename "$CW_DISK2")"
@@ -158,7 +164,16 @@ if [ "${COURSEWARE_PHASE:-}" = copy ]; then
         # (CCANDAT\*.UMG), options (CCANPARM.DAT) and TIMING.DAT in its own
         # folder, so each user gets a copy of its disk in their folder the
         # first time, mounted read-write as C:, as the work disks are.
+        # It needs CGA graphics, which QDOS gives only on an ICON2 or later:
+        # on an original ICON (machine_test +t: 0) it would draw nothing and
+        # leave the user at a blank screen, so the script stops there.
         printf '%s\n' \
+            '/sys/machine_test +t' \
+            'if eq #? 0000 then' \
+            ' type Crosscountry Canada needs CGA graphics: it runs on an ICON2.' \
+            ' stype "Press Enter to go back. "' \
+            ' exit' \
+            'endif' \
             'if +f CrossCanada.ph goto have' \
             'type Making your copy of Crosscountry Canada, please wait.' \
             'copy [1]1:/dos/CrossCanada.ph CrossCanada.ph' \
