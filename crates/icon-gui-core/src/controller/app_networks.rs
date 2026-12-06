@@ -102,8 +102,7 @@ impl AppController {
             let node = |hex: &Option<String>, slot: usize| {
                 hex.as_deref()
                     .and_then(crate::model::settings::from_hex)
-                    .and_then(|b| icon_core::nvconfig::from_bin(&b).ok())
-                    .and_then(|w| icon_core::nvconfig::fields(&w).into_iter().find(|f| f.name == "node").and_then(|f| f.value.parse::<usize>().ok()))
+                    .and_then(|b| super::app_machine::node_in_image(&b))
                     .unwrap_or(if slot == 0 { 1 } else { 15 + slot })
             };
             out.push(LibraryItem::Machine {

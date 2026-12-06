@@ -12,7 +12,7 @@ use libadwaita as adw;
 
 use icon_gui_core::controller::app::{AppAction, AppController};
 use icon_gui_core::controller::ids::{self, cmd};
-use icon_gui_core::controller::nvram::{NvKind, NvramView, GROUPS, LOADERS};
+use icon_gui_core::controller::nvram::{NvKind, NvramView, LOADERS};
 
 use crate::form;
 
@@ -120,7 +120,7 @@ fn page_box() -> gtk::Box {
 fn settings_page(view: &NvramView) -> gtk::Box {
     let page = page_box();
     page.append(&form::text(&view.note, if view.warn { &["warning"] } else { &["dim-label"] }));
-    for (heading, names) in GROUPS {
+    for (heading, names) in view.groups {
         let h = gtk::Label::new(Some(heading));
         h.set_xalign(0.0);
         h.add_css_class("heading");

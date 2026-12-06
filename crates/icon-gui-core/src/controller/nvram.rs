@@ -101,6 +101,9 @@ pub struct NvramView {
     pub warn: bool,
     /// The slot has its own NVRAM rather than the built-in settings.
     pub own: bool,
+    /// How the Settings page groups the rows: [`GROUPS`] for an ICON,
+    /// [`ICON2_GROUPS`] for an ICON2.
+    pub groups: &'static [(&'static str, &'static [&'static str])],
 }
 
 /// How the NVRAM window groups the fields on its Settings page: (heading,
@@ -112,3 +115,62 @@ pub const GROUPS: &[(&str, &[&str])] = &[
     ("Display", &["monitor", "palette", "crtc"]),
     ("Identity", &["hw-serial", "sw-serial"]),
 ];
+
+/// An ICON2's settings, as release 5.00's nv_config reads them
+/// (`icon_core::icon2nv`). The card fitted follows the card setting.
+pub const ICON2_FIELDS: &[NvFieldSpec] = &[
+    NvFieldSpec {
+        name: "card",
+        label: "Expansion card",
+        kind: NvKind::Select(&[("io", "I/O card (SCSI, serial, parallel)"), ("video", "Video card"), ("disk", "Disk card (doesn't boot yet)")]),
+    },
+    NvFieldSpec { name: "board", label: "Board", kind: NvKind::Select(&[("workstation", "Workstation"), ("fileserver", "Fileserver")]) },
+    NvFieldSpec { name: "ram", label: "Memory", kind: NvKind::Select(&[("512", "512 KB"), ("1024", "1 MB")]) },
+    NvFieldSpec { name: "keyboard", label: "Keyboard", kind: NvKind::Check },
+    NvFieldSpec { name: "fpu", label: "Numeric co-processor", kind: NvKind::Check },
+    NvFieldSpec { name: "scsi", label: "SCSI port", kind: NvKind::Check },
+    NvFieldSpec { name: "serial1", label: "Serial port (1)", kind: NvKind::Check },
+    NvFieldSpec { name: "serial2", label: "Serial port 2", kind: NvKind::Check },
+    NvFieldSpec { name: "parallel", label: "Parallel port", kind: NvKind::Check },
+    NvFieldSpec { name: "floppy-port", label: "Floppy drive port", kind: NvKind::Check },
+    NvFieldSpec { name: "hd-port", label: "Hard disk port", kind: NvKind::Check },
+    NvFieldSpec { name: "hard-disk", label: "Hard disk", kind: NvKind::Check },
+    NvFieldSpec { name: "node", label: "Node number", kind: NvKind::Number(255) },
+    NvFieldSpec { name: "server", label: "Boot server", kind: NvKind::Number(255) },
+    NvFieldSpec { name: "boot-file", label: "Boot file type", kind: NvKind::Number(31) },
+    NvFieldSpec { name: "monitor", label: "Monitor", kind: NvKind::Select(&[("composite", "Composite"), ("analog", "Standard Analog")]) },
+    NvFieldSpec { name: "background", label: "Console background", kind: NvKind::Text },
+    NvFieldSpec { name: "text", label: "Console text", kind: NvKind::Text },
+    NvFieldSpec { name: "serial", label: "Serial number", kind: NvKind::Text },
+];
+
+pub const ICON2_GROUPS: &[(&str, &[&str])] = &[
+    ("Board", &["card", "board", "boot-file"]),
+    ("Network", &["node", "server"]),
+    ("Hardware", &["ram", "keyboard", "fpu"]),
+    ("Card ports", &["scsi", "serial1", "serial2", "parallel", "floppy-port", "hd-port", "hard-disk"]),
+    ("Display", &["monitor", "background", "text"]),
+    ("Identity", &["serial"]),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every field is in exactly one group, and every field is one the
+    /// decoder reports.
+    #[test]
+    fn icon2_fields_and_groups_agree_with_the_decoder() {
+        let decoded = icon_core::icon2nv::fields(&icon_core::icon2nv::workstation(24, 1, icon_core::icon2::Variant::Video));
+        for f in ICON2_FIELDS {
+            assert_eq!(ICON2_GROUPS.iter().filter(|(_, n)| n.contains(&f.name)).count(), 1, "{}", f.name);
+            assert!(decoded.iter().any(|d| d.name == f.name), "{} is not decoded", f.name);
+        }
+        for (_, names) in ICON2_GROUPS {
+            for n in *names {
+                assert!(ICON2_FIELDS.iter().any(|f| f.name == *n), "{n} has no field");
+            }
+        }
+    }
+}
+

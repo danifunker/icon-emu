@@ -1239,6 +1239,28 @@ const NV_FIELDS = {
   palette: { label: "Palette", kind: "text" },
   crtc: { label: "CRTC R0–R9", kind: "text" },
 };
+// An ICON2's settings (icon_core::icon2nv, as release 5.00's nv_config reads them).
+const NV2_FIELDS = {
+  card: { label: "Expansion card", kind: "select", options: [["io", "I/O card (SCSI, serial, parallel)"], ["video", "Video card"], ["disk", "Disk card (doesn't boot yet)"]] },
+  board: { label: "Board", kind: "select", options: [["workstation", "Workstation"], ["fileserver", "Fileserver"]] },
+  ram: { label: "Memory", kind: "select", options: [["512", "512 KB"], ["1024", "1 MB"]] },
+  keyboard: { label: "Keyboard", ...YES_NO },
+  fpu: { label: "Numeric co-processor", ...YES_NO },
+  scsi: { label: "SCSI port", ...YES_NO },
+  serial1: { label: "Serial port (1)", ...YES_NO },
+  serial2: { label: "Serial port 2", ...YES_NO },
+  parallel: { label: "Parallel port", ...YES_NO },
+  "floppy-port": { label: "Floppy drive port", ...YES_NO },
+  "hd-port": { label: "Hard disk port", ...YES_NO },
+  "hard-disk": { label: "Hard disk", ...YES_NO },
+  node: { label: "Node number", kind: "number", max: 255 },
+  server: { label: "Boot server", kind: "number", max: 255 },
+  "boot-file": { label: "Boot file type", kind: "number", max: 31 },
+  monitor: { label: "Monitor", kind: "select", options: [["composite", "Composite"], ["analog", "Standard Analog"]] },
+  background: { label: "Console background", kind: "text" },
+  text: { label: "Console text", kind: "text" },
+  serial: { label: "Serial number", kind: "text" },
+};
 const LOADER_NAMES = [["floppy", "floppy"], ["network", "network"], ["hd", "hard disk"], ["rom", "ROM slot"]];
 let nvSlot = null;
 function nvDecode(slot) { return JSON.parse(nvram_decode(net.nvram(slot))); }
@@ -1285,14 +1307,15 @@ function nvRender() {
   $("nv-title").textContent = `NVRAM · ${slot === FS ? KINDS[m.kind].title : `${KINDS[m.kind].title} ${slot}`}`;
   const own = net.has_own_nvram(slot);
   let note = own ? "This machine has its own NVRAM, kept in this browser." : "Built-in settings for this slot. Changing anything gives the machine its own NVRAM.";
+  if (d.icon2) note += " Its expansion card is the one the Expansion card setting names.";
   if (net.is_on(slot)) note += " It is on: the ROM reads the NVRAM at the next power-on.";
   const ram = v.ram.value;
-  const warn = own && ram !== String(ramKb);
+  const warn = !d.icon2 && own && ram !== String(ramKb);
   if (warn) note += ` The Memory setting at the top fits ${ramKb === 1024 ? "1 MB" : "512 KB"}, but this NVRAM has the ROM test ${ram === "1024" ? "1 MB" : ram + " KB"}: expect a memory error at power-on.`;
   nvNote(note, warn);
   const body = $("nv-fields");
   body.replaceChildren();
-  for (const [name, spec] of Object.entries(NV_FIELDS)) {
+  for (const [name, spec] of Object.entries(d.icon2 ? NV2_FIELDS : NV_FIELDS)) {
     const f = v[name];
     if (!f) continue;
     const tr = document.createElement("tr");

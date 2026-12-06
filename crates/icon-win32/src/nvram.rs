@@ -12,7 +12,7 @@ use windows::Win32::Foundation::HWND;
 
 use icon_gui_core::controller::app::{AppAction, AppController};
 use icon_gui_core::controller::ids::{self, cmd};
-use icon_gui_core::controller::nvram::{NvKind, NvramView, GROUPS, LOADERS};
+use icon_gui_core::controller::nvram::{NvKind, NvramView, LOADERS};
 
 use crate::app;
 use crate::glyphs::{self, Bg, Drawn, Tint};
@@ -153,7 +153,7 @@ fn settings_page(ui: &Ui, view: &NvramView) {
     let mean_x = col_x + col_w + s(12);
     let mean_w = (flow.x + flow.width - mean_x).max(s(160));
     let ch = win::control_height(flow.dpi);
-    for (heading, names) in GROUPS {
+    for (heading, names) in view.groups {
         flow.text(heading, F::Heading, Tone::Text);
         for row in view.rows.iter().filter(|r| names.contains(&r.name)) {
             let y = flow.y;

@@ -10,9 +10,9 @@
 ; The 32 KB image sits at F8000-FFFFF; this code runs with CS = F800.
 ; What it does:
 ;   1. moves the 80186 peripheral control block to F600 and masks interrupts;
-;   2. reads its settings from the 16-word NVRAM image at ROM 7F60 (the
-;      emulator fills it in): w10 = own node (high) / boot server (low),
-;      w12 bits 0-4 = boot type;
+;   2. reads its settings from the 32-word NVRAM image at ROM 7F60 (the
+;      emulator fills it in; layout in icon2nv.rs): w10 = own node (high) /
+;      boot server (low), w12 bits 0-4 = boot type;
 ;   3. netboots over the COM9026 with the ICON protocol: a request
 ;      FF FF 00 03 n 00 's' 'e' 'g' type to the server, then broadcast
 ;      replies FF..FF 'b' 'b' type, block, last, seg, off, count, entry IP,
@@ -564,9 +564,19 @@ f_39:   mov ax, NV(0)           ; loader-disable nibble
         jmp out
 f_3b:   mov ax, NV(4)           ; software serial number
         mov dx, NV(3)
-        jmp out
-f_3c:   mov ax, NV(2)           ; hardware serial number
-        mov dx, NV(1)
+        jmp serial_out
+f_3c:   mov ax, NV(18)          ; hardware serial number. On an ICON2 w1 holds
+        mov dx, NV(17)          ; the card's ports (nv_config 1.10), so the serial
+                                ; lives in w17-w18 (icon-emu's choice)
+; fn 3Bh/3Ch (&long): store the number through the pointer, high word at +2,
+; as every release 5.00 misl does (misl.icon1 0x699, nv_config reads the
+; variable, not AX); return it in DX:AX too.
+serial_out:
+        mov di, [bp + 0Eh]
+        or di, di
+        jz out
+        mov [di], ax
+        mov [di + 2], dx
         jmp out
 f_3d:   mov ax, 0FF00h          ; as the ICON answers (unknown on an ICON2)
         jmp out

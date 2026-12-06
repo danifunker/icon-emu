@@ -16,7 +16,7 @@ use icon_gui_core::controller::ids::{self, cmd};
 
 use crate::display::DisplayView;
 use crate::ui::{button, checkbox, field, label, manual, ns, popup, Target};
-use icon_gui_core::controller::nvram::{NvKind, NvramView, GROUPS, LOADERS};
+use icon_gui_core::controller::nvram::{NvKind, NvramView, LOADERS};
 use objc2::Message;
 
 fn stack(mtm: MainThreadMarker, vertical: bool, spacing: f64) -> Retained<NSStackView> {
@@ -120,7 +120,7 @@ impl NvramWindow {
         note.setTextColor(Some(&*(if view.warn { NSColor::systemOrangeColor() } else { NSColor::secondaryLabelColor() })));
         note.setPreferredMaxLayoutWidth(820.0);
         content.addArrangedSubview(&note);
-        for (heading, names) in GROUPS {
+        for (heading, names) in view.groups {
             let h = label(mtm, heading, 13.0);
             h.setFont(Some(&NSFont::boldSystemFontOfSize(13.0)));
             content.addArrangedSubview(&h);

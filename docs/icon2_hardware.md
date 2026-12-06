@@ -281,3 +281,22 @@ All of this is read from the 5.00.02 programs' code (offsets are into their code
 
 **The trackball [C].** The kernel's packet handler (icon2_ws_boot img 0x1EB59, CS E512:82B9 at run time) takes `F1`–`F4` through a table at img 0x227CC: F1 = +a +b, F2 = +a −b, F3 = −a −b, F4 = −a +b. Normally it adds a to sysblock +82h and b to +80h, then sets the event for task slot **15h** (`mov byte [BF1Dh],15h`, AH = 4). Only while a program has taken raw input with `int 5Ah` (vector E512:826E; misl.icon3r fn 47h issues it, and only `/sys/xtm`, the PC terminal, calls 47h) does the kernel instead store a subscriber in word BF23h and raise `int 80h` with CX = a, DX = b. Slot 15h belongs to the trackball manager: release 5.00's `misl.icon3r` answers int 5Ch **2Eh** (start the trackball) by claiming it with `int 70h` fn 4, zeroing +80h/+82h and returning **15h**; **2Fh** reports the slot through `int 70h` fn 5; **32h** returns +82h and +80h through its two pointer arguments, in that order. `/sys/tball_mgr` calls 2Eh, waits on the slot's proxy (task 1500h, `int 70h` fn 1Eh, re-armed with fn 18h), reads the position with 32h and moves the pointer; `ui_mgr` starts it when the slot is empty (0x92FC). With icon-emu's ROM doing 2Eh, 2Fh and 32h the same way, the ICON-LOOK pointer moves: **a is X (positive = right), b is Y (positive = up)**, measured on the login screen (a = +90 moved it about 41 pixels right, b = +90 about 31 lines up). The front ends send a = host dx, b = −host dy.
 
+## 13. The ICON2's NVRAM, as release 5.00 reads it (plan B5, B11)
+
+Read from `/util/nv_config` 1.10 (5.00.02, its ICON2 branch at 0x636–0x6F1 and the report at 0x9AF–0xC02) and `misl.icon2`; icon-emu's model is `crates/icon-core/src/icon2nv.rs`. Checked by running nv_config on the emulated ICON2 with each card.
+
+| Word / bits | Meaning | Source |
+|---|---|---|
+| w0 bits 12–15 | Expansion card: **0 = I/O card** (lists SCSI, serial, parallel ports), **1** = one serial port (the Video card [I]), **2 = Disk card** (serial 1 and 2, parallel, floppy port, hard disk port, hard disk). `/sys/scsi_admin` wants 0; machine_test's ICON2 test wants 2 | nv_config 0x663–0x692, scsi_admin 0x12B |
+| w0 bit 0 | 1 = 512 KB, 0 = 1024 KB | 0x636 |
+| w0 bit 1 | 0 = keyboard present | 0x64D |
+| w0 bit 4 | 0 = numeric co-processor present | 0x658 |
+| w1 | The card's ports, each **installed when clear**: bit 0 SCSI, 1 serial (1), 2 parallel, 5 serial 2, 6 floppy port, 7 hard disk port, 8 hard disk | 0x697–0x6EE |
+| w2 bit 8 | 1 = workstation, 0 = fileserver: `misl.icon2` answers int 5Ch 4Dh with it (0x4D9); on the ICON it is w0 bit 2 | misl.icon2 |
+| w10, w12, w13 | Node / boot server, boot type (the bundled ROM netboots with bits 0–4: 16 = `icon2_ws_boot`), monitor `(w13 >> 2) & 3`: 1 = Composite, 2 = Standard Analog | int 5Ch 34h/35h/33h/40h |
+| w15, w16 | Console background and text colours (§11) | kernel |
+
+**Serial numbers [C].** int 5Ch 3Bh and 3Ch take a pointer to a long and store the number there (high word at +2), as every 5.00 misl does (misl.icon1 0x699: w1:w2 and w3:w4); nv_config reads the variable, not AX, and shows the ICON2's as a nine-digit number. On an ICON2, w1 holds the ports, so the real ROM must keep its hardware serial elsewhere. **icon-emu's ROM uses w17–w18** (a choice, not a finding) and still returns the number in DX:AX.
+
+**In icon-emu.** Each ICON2 slot in the app and on the web page has its own 32-word NVRAM (64-byte image, words low byte first), edited in the NVRAM window. The card fitted at power-on is the one the NVRAM names. `icon-ci icon2 K on NODE io|video|disk` builds the NVRAM for that card. The Disk card's board doesn't boot release 5.00 yet (blank screen; its floppy, hard disk and serial clock aren't modelled), with any NVRAM.
+
