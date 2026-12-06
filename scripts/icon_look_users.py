@@ -13,12 +13,14 @@ DIR holds copies of the disk's /config/user_dbase.* and /config/hw_dbase.*
     (type 1 = student, 2 = teacher, 4 = site administrator), or makes an
     existing one an ICON-LOOK user; group.member defaults to 0.n, the
     first free n from 3;
+  * moves user_dbase's next user number past the users it added;
   * rebuilds every index of both databases from their key descriptors.
 
 Formats, all from disassembly (docs/icon2_hardware.md §12):
   .dat  u32 free record (1-based, 0 = none; free records chain through their
         first u32), u32 next record number, u16 record size, u16; records.
-  .kds  u16 size, "BD", ..., u16 key count at +6; after 16 + 2*keys bytes,
+  .kds  u16 size, "BD", ..., u16 key count at +6, u32 next number at +0Ch
+        (set_next_number); after 16 + 2*keys bytes,
         per key: u16, u16 segments, then (offset, count, type) words;
         type 0 = bytes, 2 = u32 stored big-endian, 4 = byte inverted.
   .ky?  block 0: u32 root, u16 key length, u16 entries per block, u32 free
@@ -90,6 +92,25 @@ def add_record(dat, rec):
     struct.pack_into('<II', dat, 0, free, nxt)
 
 
+def set_next_number(base, step=1):
+    """Move a dbase's next number (.kds +0Ch) past its highest record.
+
+    The database administrator numbers a new record (its first u32) with
+    this counter times step, then adds 1 to it, also when the insert fails
+    because the number is taken ("Unique key already exists"). step is 16
+    for CLASS_DBASE, whose classes are 16, 32, ..., and 1 for the users,
+    tools and access records. ENROL_DBASE, LOC_DBASE, GLOBALS and hw_dbase
+    don't number their records.
+    """
+    dat, free, nxt, size = read_dat(base)
+    nums = {n: struct.unpack_from('<I', dat, 12 + (n - 1) * size)[0] for n in range(1, nxt)}
+    while free:
+        free = nums.pop(free)
+    kds = bytearray(open(base + '.kds', 'rb').read())
+    struct.pack_into('<I', kds, 0x0C, max(nums.values(), default=0) // step + 1)
+    open(base + '.kds', 'wb').write(kds)
+
+
 def key_segments(base):
     """The key descriptors of a dbase: one list of (offset, count, type) per key."""
     kds = open(base + '.kds', 'rb').read()
@@ -130,6 +151,14 @@ def write_index(name, klen, flags, entries):
     """
     per = (512 - 0x14) // (klen + 5)
     n = len(entries)
+    if not n:
+        # Empty: the header alone, with no root, as the release ships its
+        # empty databases. Given an empty leaf instead, dbase_admin stores
+        # the first record it adds under a key of zeros.
+        hdr = bytearray(512)
+        struct.pack_into('<IHHIIHHHH', hdr, 0, 0, klen, per, 0, 1, flags, 0, 0, 0)
+        open(name, 'wb').write(hdr)
+        return
     if n <= per:
         groups, seps = [entries], []
     else:
@@ -272,4 +301,5 @@ if __name__ == '__main__':
     fileserver_record(folder + '/hw_dbase')
     reindex(folder + '/hw_dbase')
     add_users(folder + '/user_dbase', new_user, users)
+    set_next_number(folder + '/user_dbase')
     reindex(folder + '/user_dbase')

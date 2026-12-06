@@ -27,6 +27,7 @@ The desktop app keeps its networks and preferences in `~/Library/Application Sup
 | [Using the web page](docs/UI.md) | The controls: ROMs, memory, power, keyboard and trackball, diskettes, hard disks |
 | [Rebuilding a network from scratch](docs/REBUILD.md) | Which diskettes to use, in which order, from an empty hard disk to a working network with student accounts |
 | [Installing in detail](docs/INSTALL.md) | The install, step by step, for 10 MB and 64 MB hard disks, and adding packages |
+| [ICON system guides](docs/guide/README.md) | Using, teaching with and administering releases 4.10.05 and 5.00: accounts, classes, files, printing, backups |
 | [Administrator notes](docs/ADMIN.md) | Drives and paths, user accounts, moving files in and out, speech, MS-DOS, shutting down |
 | [Headless mode](docs/HEADLESS.md) | Running and scripting the emulator from the command line |
 | [Printer](docs/printer.md) | Printing to PDF: setting up the printer, the authentic and clean looks, the parallel port |

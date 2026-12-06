@@ -1,5 +1,7 @@
 # Running an ICON network: administrator notes
 
+**New to the system?** Start with the [ICON system guides](guide/README.md), for students, teachers and administrators, on releases 4.10.05 and 5.00. This page has the emulator's extras and the technical details.
+
 These notes cover running ICON system software 4.10 once it is installed (see [the rebuild guide](REBUILD.md)). The administrator's login is **`root`**, password **`superuser`**.
 
 Items marked ⚠ come from the manuals and haven't been tried in the emulator yet. Everything else has.
@@ -97,8 +99,8 @@ To prepare a blank diskette yourself instead of using **New blank**, insert any 
 | Should the user's `.login` file be different? | `n` (an empty `.login` is created) |
 | Should this user be added? | `y` |
 
-- **Remove a user:** `delete_user` ⚠.
-- **Change a password:** `new_password` ⚠.
+- **Remove a user:** `delete_user`. A home directory with files in it stays.
+- **Change a password:** `new_password`.
 - **User IDs** are group.member. Students use groups 1–254. A classroom administrator is member 255 of a group. The site administrator is 255.255.
 
 ## Start-up for a user: `.login`
@@ -118,7 +120,7 @@ echo logoff >>1:/user/alice/.login     (append; or use: edit 1:/user/alice/.logi
 cat 1:/user/alice/.login
 ```
 
-`echo … >` and `>>` work. Logging off when House exits hasn't been tried yet ⚠.
+`echo … >` and `>>` work. House's key icon leaves House, and the user is logged off.
 
 House has its own QNX shell window, so this keeps students out of the prompt *after* House but not inside it. Setting `/util/house` as the entry program in `new_user` avoids the shell altogether ⚠.
 
