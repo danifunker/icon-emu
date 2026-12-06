@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build fresh ICON-LOOK menus for a release 5.00 disk, offline.
 
-    icon_look_menus.py WORK IMAGE SOURCE_DIR... [--tool DIR/NAME:TITLE:LIKE]...
+    icon_look_menus.py WORK IMAGE SOURCE_DIR... [--tool DIR/NAME:TITLE:LIKE[:BAG[:MEMORY]]]...
                        [--users USER_DBASE --enrol NAME...]
 
 WORK/icon_look holds copies of the new disk's /config/icon_look databases;
@@ -13,7 +13,8 @@ kept, leaving out DOS programs (/dos_cmds), tools whose program is missing
 and a second tool of the same title.
 
   TOOL_DBASE   the merged tools, numbered from 1, and each --tool: a
-               program DIR/NAME titled TITLE, set up like the tool LIKE;
+               program DIR/NAME titled TITLE, set up like the tool LIKE,
+               with its bag file and memory (OESS_LIST's last number);
   LOC_DBASE    every tool on the fileserver, [001]1;
   CLASS_DBASE  one class, "Icon-Look Class" (number 16: its folder is
                /user/16$), the class ICON-LOOK's own first disks shipped;
@@ -25,7 +26,11 @@ and a second tool of the same title.
   GLOBALS      the first source's (boot logo and welcome message paths).
 
 It also writes WORK/class/DISPLAY_SPACE and STUDENT_LIST, the class
-folder's files as maintain_classes keeps them, and rebuilds every index.
+folder's files as maintain_classes keeps them, and WORK/if/NAME for each
+class tool the disk has no /icon_look/if/NAME for: the interface file
+maintain_applics writes, which ICON-LOOK's start_appl runs to start the
+program (with ICON1 graphics, +icon1 +gtask); without it a tool quits at
+once. It rebuilds every index.
 Record layouts: docs/icon2_hardware.md §12.
 """
 import os
@@ -126,7 +131,7 @@ def main(argv):
         for a in records(os.path.join(src, 'AXES_DBASE')):
             axes_src.setdefault(cstr(a[12:29]), a)
     for spec in tools_extra:
-        path, title, like = spec.split(':')
+        path, title, like, *more = spec.split(':')
         folder, _, name = path.rpartition('/')
         if not disk.has(path):
             raise SystemExit(f'--tool {path}: not on the disk')
@@ -136,6 +141,10 @@ def main(argv):
         r[0x3A:0x82] = bytes(0x82 - 0x3A)                    # no parameter
         r[0x89:0xAB] = bytes(0xAB - 0x89)                    # no description or bag
         put(r, 0xAB, 21, folder.encode())
+        if more and more[0]:
+            put(r, 0x9A, 17, more[0].encode())
+        if len(more) > 1:
+            struct.pack_into('<H', r, 0x85, int(more[1]))      # memory, as OESS_LIST gives it
         tools.append(r)
     for i, r in enumerate(tools, 1):
         struct.pack_into('<I', r, 0, i)
@@ -181,6 +190,18 @@ def main(argv):
         struct.pack_into('<III', a, 0, len(axes) + 1, CLASS_ID, struct.unpack_from('<I', r, 0)[0])
         axes.append(a)
     write_dat(os.path.join(out, 'AXES_DBASE'), axes, 0x75)
+
+    # Interface files for the class's tools that have none.
+    ifdir = os.path.join(work, 'if')
+    os.makedirs(ifdir, exist_ok=True)
+    for a in axes:
+        tool = next(r for r in tools if r[0:4] == a[8:12])
+        name, folder = cstr(tool[5:22]).decode('latin1'), cstr(tool[0xAB:0xC0]).decode('latin1')
+        if not disk.has('/icon_look/if/' + name):
+            lines = ['"ICON_LOOK', 'swr QNX_R -ui -dbase +icon1 +gtask +speech $SNAP', '/cmds/stty -edit -echo',
+                     f'!{folder}/{name} $R_SPACE $U_TYPE $C_FILE $W_FILE']
+            open(os.path.join(ifdir, name), 'wb').write(''.join(l + '\x1e' for l in lines).encode('latin1'))
+            print(f'  wrote the interface file for {name}')
     print(f'  {len(axes)} tools for the class')
 
     # Enrolment: class, user number, type.

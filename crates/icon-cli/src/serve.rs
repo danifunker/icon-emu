@@ -425,6 +425,55 @@ impl Server {
                 m.board.type_text(&s("text")?);
                 Ok(json!("ok"))
             }
+            // Debugging a stuck ICON2: `watch` HEX,… linear addresses (the
+            // ROM's int 5Ch entry is FF000), `profile` starts counting where
+            // the CPU runs, `dump` reports both and clears them.
+            "icon2-debug" => {
+                let k = a["k"].as_u64().unwrap_or(0) as usize;
+                let m = self.rig.lan.icon2.get_mut(k).and_then(|m| m.as_mut()).ok_or(format!("ICON2 {k} is off"))?;
+                match a["what"].as_str().unwrap_or("dump") {
+                    "watch" => {
+                        m.watch = a["arg"].as_str().unwrap_or("").split(',').filter_map(|x| u32::from_str_radix(x.trim(), 16).ok()).collect();
+                        m.watch_log.clear();
+                        Ok(json!(format!("watching {} addresses", m.watch.len())))
+                    }
+                    "mem" => {
+                        // SEG:OFF[:LEN] (hex): bytes of RAM, as hex.
+                        let p: Vec<usize> = a["arg"].as_str().unwrap_or("").split(':').filter_map(|x| usize::from_str_radix(x, 16).ok()).collect();
+                        let (at, len) = match p.as_slice() {
+                            [seg, off, len, ..] => ((seg << 4) + off, *len),
+                            [seg, off] => ((seg << 4) + off, 0x100),
+                            _ => return Err("mem SEG:OFF[:LEN]".into()),
+                        };
+                        let ram = &m.board.ram;
+                        let b = ram.get(at..(at + len).min(ram.len())).unwrap_or(&[]);
+                        Ok(json!(b.iter().map(|x| format!("{x:02x}")).collect::<String>()))
+                    }
+                    "regs" => {
+                        let r = m.cpu.regs();
+                        Ok(json!(format!("{r:04X?}")))
+                    }
+                    "profile" => {
+                        m.profile = Some(Default::default());
+                        Ok(json!("profiling"))
+                    }
+                    _ => {
+                        let mut prof: Vec<((u16, u16), u64)> = m.profile.take().unwrap_or_default().into_iter().collect();
+                        prof.sort_by(|x, y| y.1.cmp(&x.1));
+                        let total: u64 = prof.iter().map(|p| p.1).sum();
+                        let top: Vec<String> = prof.iter().take(40).map(|((cs, ip), n)| format!("{cs:04X}:{ip:04X} {:.1}%", *n as f64 * 100.0 / total.max(1) as f64)).collect();
+                        let ram = &m.board.ram;
+                        let w = |a: usize| ram.get(a..a + 2).map(|b| u16::from_le_bytes([b[0], b[1]])).unwrap_or(0);
+                        let log: Vec<String> = m.watch_log.iter().rev().take(300).rev().map(|(c, pc, r)| {
+                            let sp = ((r.ss as usize) << 4) + r.sp as usize;
+                            format!("t={:.3} {pc:05X} ax={:04X} bx={:04X} cx={:04X} dx={:04X} ds={:04X} es={:04X} from {:04X}:{:04X} stack {:04X} {:04X} {:04X} {:04X} {:04X} {:04X}",
+                                *c as f64 / 7_159_090.0, r.ax, r.bx, r.cx, r.dx, r.ds, r.es, w(sp + 2), w(sp), w(sp + 6), w(sp + 8), w(sp + 0x0A), w(sp + 0x0C), w(sp + 0x0E), w(sp + 0x10))
+                        }).collect();
+                        m.watch_log.clear();
+                        Ok(json!({"profile": top, "watch": log}))
+                    }
+                }
+            }
             "icon2-mouse" => {
                 // The trackball's packets (a = X right, b = Y up), then a tap
                 // of its first button, key 56h (docs/icon2_hardware.md §11).

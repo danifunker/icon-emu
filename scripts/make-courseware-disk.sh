@@ -12,7 +12,8 @@
 #
 # DISK1 gives the system folders and both disks give the courseware, DISK1
 # first and DISK2 replacing what they share (/oess, /french, /amb, the
-# /school_board applications and the few /user_cmds the courseware runs).
+# /school_board applications, the few /user_cmds the courseware runs and
+# ICON-LOOK's interface files, /icon_look/if, which start each tool).
 # TOUR is a LEXICON disk with /oess/tourcntrl and /oess/tour. Nothing of the
 # schools' own is copied: no home folders or class folders, no class lists,
 # class records or rosters the courseware kept, no DOS programs or disk
@@ -36,7 +37,7 @@ if [ "${COURSEWARE_PHASE:-}" = copy ]; then
         print_full_scr print_draw sp.dir"
     copies() { # what to copy from each disk, IMAGE PATH a line
         for img in "$CW_DISK1" "$CW_DISK2"; do
-            for p in /oess /french /amb; do echo "$img $p"; done
+            for p in /oess /french /amb /icon_look/if; do echo "$img $p"; done
             for f in $SCHOOL_BOARD; do echo "$img /school_board/$f"; done
             for f in $USER_CMDS; do echo "$img /user_cmds/$f"; done
         done
@@ -112,5 +113,5 @@ fi
 export COURSEWARE_PHASE=copy CW_DISK1="$1" CW_DISK2="$2" CW_TOUR="$3"
 export EXTRA="$0" MENU_SOURCES="$2"
 export USERS="admin:password:4:255.255 teacher:password:2:2.1 student:password:1:2.2"
-export MENU_TOOLS="/oess/tourcntrl:TOUR OF THE UNIVERSE:micro_news"
+export MENU_TOOLS="/oess/tourcntrl:TOUR OF THE UNIVERSE:micro_news:tour_bag:1045"
 exec "$(dirname "$0")/make-500-disk.sh" "$1" "$4" "${5:-256}"
