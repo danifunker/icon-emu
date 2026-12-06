@@ -33,8 +33,8 @@ if [ "${COURSEWARE_PHASE:-}" = copy ]; then
         tandocc21beng tandocc21deng tandocc21eeng tandocwv3beng tandocwv3deng tandocwv3eeng
         ideaware journal_ctrl journal_desc journ_bag_file journal2_ctrl journal2_desc journ2_bag_file
         super_ctrl super_desc super_bag_file"
-    USER_CMDS="amb_control sa_amb_control te_amb_control wp wpro wpro.spooler fwp fwpro fwpro.spooler
-        print_full_scr print_draw sp.dir"
+    USER_CMDS="amb_control sa_amb_control te_amb_control wp wpro wpro.spooler wpro.queue wpro.kill
+        fwp fwpro fwpro.spooler fwpro.queue pdevice print_full_scr print_draw sp.dir"
     copies() { # what to copy from each disk, IMAGE PATH a line
         for img in "$CW_DISK1" "$CW_DISK2"; do
             for p in /oess /french /amb /icon_look/if; do echo "$img $p"; done
@@ -113,5 +113,14 @@ fi
 export COURSEWARE_PHASE=copy CW_DISK1="$1" CW_DISK2="$2" CW_TOUR="$3"
 export EXTRA="$0" MENU_SOURCES="$2"
 export USERS="admin:password:4:255.255 teacher:password:2:2.1 student:password:1:2.2"
-export MENU_TOOLS="/oess/tourcntrl:TOUR OF THE UNIVERSE:micro_news:tour_bag:1045"
+# The tour, and Spectricon by the launcher that is on the disk
+# (/school_board/spectricon starts /spectricon/progs/CONTROL.EXE; the first
+# disk's menu named a spec.exe it did not have). Foodfare (tandoffexec) is
+# left out by itself: only an empty folder of it is on either disk.
+export MENU_TOOLS="/oess/tourcntrl:TOUR OF THE UNIVERSE:micro_news:tour_bag:1045
+/school_board/spectricon:SPECTRICON:spec.exe:spec.bag"
+# Not on this disk: Grolier is a DOS program on CD-ROM (it wants a DOS work
+# disk and QDOS), and Show N' Tell's program, /user_cmds/snt, is on neither
+# school disk.
+export MENU_DROP="grolier showntell"
 exec "$(dirname "$0")/make-500-disk.sh" "$1" "$4" "${5:-256}"

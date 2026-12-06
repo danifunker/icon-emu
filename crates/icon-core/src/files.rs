@@ -248,7 +248,110 @@ pub fn copy(
     let dst_dir = if dst_dir.is_empty() { "/" } else { dst_dir };
     // The source is its own snapshot, so even a folder copied into itself
     // is copied once, as it was.
-    to.copy_from(&mut from, src_path, dst_dir, replace)
+    let report = to.copy_from(&mut from, src_path, dst_dir, replace)?;
+    // A folder that was already there keeps its own owner and permissions in
+    // copy_from; give every copied folder the source's, so a tree copied into
+    // folders made beforehand (to keep them in the first 32 MB) still gives
+    // each user their home and leaves /tmp open to all.
+    let top = from.lookup(src_path)?;
+    let mut stack = Vec::new();
+    if top.is_dir {
+        let target = if src_path.trim_matches('/').is_empty() { dst_dir.trim_end_matches('/').to_string() } else { join_path(dst_dir, &top.name) };
+        stack.push((top, target));
+    }
+    while let Some((dir, target)) = stack.pop() {
+        if !target.is_empty() {
+            let t = to.lookup(&target)?;
+            to.set_attributes(&t, dir.attributes())?;
+        }
+        for child in from.list(&dir.path)? {
+            if child.is_dir {
+                let t = join_path(&target, &child.name);
+                stack.push((child, t));
+            }
+        }
+    }
+    Ok(report)
+}
+
+fn join_path(dir: &str, name: &str) -> String {
+    format!("{}/{name}", dir.trim_end_matches('/'))
+}
+
+/// Parse a class of QNX 2 permission letters (`rwaem` for a file, `rcbm`
+/// for a folder; `-` for none) into its bits.
+pub fn perm_bits(letters: &str, dir: bool) -> Result<u8, String> {
+    let table: &[(char, u8)] = if dir { &[('r', 1), ('c', 4), ('b', 8), ('m', 0x10)] } else { &[('r', 1), ('w', 2), ('a', 4), ('e', 8), ('m', 0x10)] };
+    let mut bits = 0;
+    for c in letters.chars().filter(|&c| c != '-') {
+        bits |= table.iter().find(|(l, _)| *l == c).map(|&(_, b)| b).ok_or_else(|| format!("{letters:?}: expected the letters {}", if dir { "rcbm" } else { "rwaem" }))?;
+    }
+    Ok(bits)
+}
+
+/// One class of permissions as a release distribution file writes it: five
+/// letters, `m e/b a/c w r` from the top bit down (`me--r`, `m-c-r`).
+fn rdf_bits(letters: &str) -> Option<u8> {
+    let l: Vec<char> = letters.chars().collect();
+    if l.len() != 5 {
+        return None;
+    }
+    Some(l.iter().zip([0x10u8, 0x08, 0x04, 0x02, 0x01]).filter(|(c, _)| **c != '-').map(|(_, b)| b).sum())
+}
+
+/// Apply a release distribution file (`/config/rdf_os`: `path version group
+/// member owner group other flag`, `#` comments, RS or newline line ends):
+/// make the folders it lists that are missing and give everything it lists
+/// that is on the volume its owner and permissions. Lines flagged `d`
+/// (obsolete files) are skipped. Returns (folders made, entries set).
+pub fn apply_rdf(image: &mut Vec<u8>, offset: u64, text: &[u8], now: i64) -> Result<(usize, usize), String> {
+    let mut vol = open(image, offset).map_err(|e| e.to_string())?;
+    vol.set_clock(now);
+    let text = String::from_utf8_lossy(text).replace('\u{1e}', "\n");
+    let (mut made, mut set) = (0, 0);
+    for line in text.lines() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        if f.len() < 8 || !f[0].starts_with('/') || f[7] == "d" {
+            continue;
+        }
+        let (Ok(g), Ok(m), Some(o), Some(gp), Some(x)) = (f[2].parse::<u8>(), f[3].parse::<u8>(), rdf_bits(f[4]), rdf_bits(f[5]), rdf_bits(f[6])) else { continue };
+        let path = f[0].trim_end_matches('/');
+        if path.is_empty() {
+            continue;
+        }
+        let e = match vol.lookup(path) {
+            Ok(e) => e,
+            Err(_) if f[0].ends_with('/') => {
+                vol.mkdir(path, &qnx2fs::NewEntry::default()).map_err(|e| format!("{path}: {e}"))?;
+                made += 1;
+                vol.lookup(path).map_err(|e| e.to_string())?
+            }
+            Err(_) => continue,
+        };
+        let mut a = e.attributes();
+        (a.group, a.member, a.attr, a.group_perms, a.other_perms) = (g, m, o, gp, x);
+        vol.set_attributes(&e, a).map_err(|e| format!("{path}: {e}"))?;
+        set += 1;
+    }
+    Ok((made, set))
+}
+
+/// Change a file's or folder's owner (group, member) and/or permissions
+/// (owner, group, other as letters), keeping everything else.
+pub fn set_owner_perms(image: &mut Vec<u8>, offset: u64, path: &str, owner: Option<(u8, u8)>, perms: Option<[&str; 3]>) -> Result<(), String> {
+    let mut vol = open(image, offset).map_err(|e| e.to_string())?;
+    let e = vol.lookup(path).map_err(|e| e.to_string())?;
+    let mut a = e.attributes();
+    if let Some((g, m)) = owner {
+        a.group = g;
+        a.member = m;
+    }
+    if let Some([o, g, x]) = perms {
+        a.attr = perm_bits(o, e.is_dir)?;
+        a.group_perms = perm_bits(g, e.is_dir)?;
+        a.other_perms = perm_bits(x, e.is_dir)?;
+    }
+    vol.set_attributes(&e, a).map_err(|e| e.to_string())
 }
 
 // ---- Watcom 3.00 on system 4.10

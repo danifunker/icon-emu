@@ -73,7 +73,7 @@ ICON2s have their own slots (0, 1, …) on the same network and boot the bundled
 | `icon2 K on [NODE [io\|video\|disk [IMG]]]`, `icon2 K off` | Power ICON2 K (default node 24, Video card; it boots from node 1). The graphical login appears after about 100 emulated seconds. With the I/O card, `IMG` becomes a CD-ROM drive at SCSI ID 1 (see below); with the Disk card, `IMG` is its AT hard disk and it boots from it (below) |
 | `icon2-hd-save K FILE` | Write the Disk card's hard disk to `FILE` |
 | `icon2-type K 'TEXT'` | Type (`\r` = Enter) |
-| `icon2-debug K watch HEX,…` / `profile` / `dump` / `mem SEG:OFF[:LEN]` / `regs` | Debugging a stuck ICON2: log the registers each time the CPU reaches a linear address (the ROM's int 5Ch entry is `FF000`), count where it runs, then `dump` both; read memory or the registers |
+| `icon2-debug K watch HEX,…` / `profile` / `dump` / `mem SEG:OFF[:LEN]` / `regs` / `video` / `atlog` | Debugging a stuck ICON2: log the registers each time the CPU reaches a linear address (the ROM's int 5Ch entry is `FF000`), count where it runs, then `dump` both; read memory or the registers; the video and trap registers; the AT disk's last commands |
 | `icon2-mouse K DX DY [click]` | Move the trackball (+DY moves down; the pointer accelerates, so move in steps of about 100 and look) and, with `click`, press its button. A double click is two `click`s in a row |
 | `icon2-screenshot K FILE.ppm` | Its screen: 640×240, each line written twice (640×480), the monitor's 4:3 picture |
 
@@ -163,7 +163,7 @@ icon-cli disk IMAGE fix-starts OUT [--to one-based|zero-based] [--replace]
 
 `cp` copies between two images (or within one), keeping permissions, owners and dates. `get` gives the saved file the ICON file's date.
 
-`new` creates an empty release 5.00 hard disk (default 256 MB, up to 1024): 8 heads x 32 sectors, one QNX partition. `lexicon` writes a copy of a release 5.00 disk (a PC fileserver's, or one built on `new`) that boots on the emulated LEXICON; give the fileserver `--ram-kb 1024`. `fix-starts` moves a volume's partition starts between release 4.10 (1-based) and release 5.00 (0-based); a 5.00 disk boots as it is. `scripts/make-500-disk.sh` combines them into a clean 5.00.02 system disk (docs/REBUILD.md).
+`ls -l` adds owners and permissions; `chown PATH G.M` and `chmod PATH OWNER GROUP OTHER` (QNX letters, `rwaem` / `rcbm`) change them; `rdf FILE` applies a release distribution file such as `/config/rdf_os`. `new` creates an empty release 5.00 hard disk (default 256 MB, up to 1024): 8 heads x 32 sectors, one QNX partition. `lexicon` writes a copy of a release 5.00 disk (a PC fileserver's, or one built on `new`) that boots on the emulated LEXICON; give the fileserver `--ram-kb 1024`. `fix-starts` moves a volume's partition starts between release 4.10 (1-based) and release 5.00 (0-based); a 5.00 disk boots as it is. `scripts/make-500-disk.sh` combines them into a clean 5.00.02 system disk (docs/REBUILD.md).
 
 `--part` picks a hard-disk partition (default the first). `cat` prints a text file decoded (accents, line ends). `check` checks the filesystem and exits with 1 if it finds errors. It is handy in CI to prepare a disk before `icon-cli serve --hd`, or to inspect one afterwards.
 

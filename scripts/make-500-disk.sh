@@ -88,6 +88,12 @@ if [ -n "${EXTRA:-}" ]; then
     . "$EXTRA"
 fi
 
+# The release's own owners and permissions, and the folders it lists
+# (/spool/parallel and /spool/serial, which WPRO's spooler writes to; /tmp
+# open to all), from its distribution file, /config/rdf_os.
+disk "$TMP" get /config/rdf_os "$work/rdf_os" >/dev/null
+disk "$TMP" rdf "$work/rdf_os"
+
 # ICON-LOOK users (scripts/icon_look_users.py), name:password:type
 # [:group.member]: by default admin / admin, a site administrator, and
 # student / student. Also gives the hardware database its fileserver,
@@ -98,21 +104,27 @@ for f in $(disk "$TMP" ls /config | awk '{print $NF}' | grep -E '^(user|hw)_dbas
     disk "$TMP" get "/config/$f" "$db/$f" >/dev/null
 done
 disk "$TMP" get /util/new_user "$db/new_user" >/dev/null
-python3 "$(dirname "$0")/icon_look_users.py" "$db" "$db/new_user" $USERS
+python3 "$(dirname "$0")/icon_look_users.py" "$db" "$db/new_user" $USERS | tee "$work/users.txt"
 for f in $(ls "$db" | grep -E '^(user|hw)_dbase\.'); do
     disk "$TMP" put "$db/$f" "/config/$f" --replace >/dev/null
 done
-# Each home folder gets the STUDENT_SPACE file maintain_users writes (the
-# name, then the folder, fixed width): without it ICON-LOOK cannot load the
-# user's lists.
+# Each home folder belongs to its user, as maintain_users makes it, and
+# holds the STUDENT_SPACE file it writes (the name, then the folder, fixed
+# width): without it ICON-LOOK cannot load the user's lists, and the
+# courseware keeps its work and scratch files in the home folder.
 names=""
 for u in $USERS; do
     n=${u%%:*}
     names="$names $n"
+    gm=$(sed -n "s/^$n: .*group.member \([0-9.]*\)$/\1/p" "$work/users.txt")
     disk "$TMP" mkdir "/user/$n" >/dev/null 2>&1 || true
     printf '%-25s%-100s\036' "$n" "/user/$n" > "$work/space"
     disk "$TMP" put "$work/space" "/user/$n/STUDENT_SPACE" --replace >/dev/null
+    disk "$TMP" chown "/user/$n" "$gm" >/dev/null
+    disk "$TMP" chown "/user/$n/STUDENT_SPACE" "$gm" >/dev/null
 done
+# /tmp is open to everyone, as on the release's own disks.
+disk "$TMP" chmod /tmp rc-m rc rc >/dev/null
 
 # ICON-LOOK's menus (scripts/icon_look_menus.py), made afresh: the source's
 # tools, then those of each MENU_SOURCES image, and MENU_TOOLS
@@ -136,6 +148,9 @@ for t in ${MENU_TOOLS:-}; do
     set -- "$@" --tool "$t"
 done
 IFS=$old_ifs
+for t in ${MENU_DROP:-}; do
+    set -- "$@" --drop "$t"
+done
 ICON_CLI="$ICON_CLI" python3 "$(dirname "$0")/icon_look_menus.py" "$work" "$TMP" $srcs "$@" \
     --users "$db/user_dbase" --enrol $names
 for f in $(ls "$work/icon_look" | grep -E '_DBASE\.|^GLOBALS\.'); do
@@ -149,6 +164,9 @@ disk "$TMP" mkdir '/user/16$' >/dev/null
 for f in DISPLAY_SPACE STUDENT_LIST; do
     disk "$TMP" put "$work/class/$f" "/user/16\$/$f" >/dev/null
 done
+# The class folder is open to its members, as maintain_classes leaves it.
+disk "$TMP" chmod '/user/16$' rc-m rc rc >/dev/null
+disk "$TMP" chmod '/user/16$/DISPLAY_SPACE' rwa-m rwa-m rwa-m >/dev/null
 
 # Everything onto a fresh disk: what was deleted or replaced above (the
 # source's user database, the class lists in its courseware) is still in
