@@ -1,4 +1,6 @@
-# Fileserver patches (system software 4.10.05)
+# Fileserver patches: a LEXICON on its own
+
+The first three are for system software 4.10.05; [release 5.00](#release-500) needs no kernel patch.
 
 Three changes for running a LEXICON / ICON fileserver on its own, with a hard disk and no workstations. All three have been tested in icon-emu only, not yet on real hardware.
 
@@ -53,3 +55,13 @@ This doesn't fix the editor: that needs the kernel patch above. With both, a sol
 tr '\n' '\036' < icon/fileserver/sys.init.solo > sys.init.qnx
 rb-cli put --force IMG@1 sys.init.qnx /config/sys.init
 ```
+
+## Release 5.00
+
+`icon-cli disk IMG solo OUT` (or the app's **Prepare the Disk for Solo Use**) makes the changes; `crates/icon-core/src/solo.rs` has them. 5.00's fileserver kernel, `icon1_fs_boot`, runs the large programs and shows MS-DOS as it is. What keeps ICON-LOOK off a fileserver's console is the start-up program, `/sys/_si`, which replaced `/config/sys.init`:
+
+- **The environment manager.** `_si` starts `/sys/env_mgr` on workstations and standalone ICON2s only. Without it the console has the text login, and an ICON-LOOK user gets "Cluster not changed." and `Login:` again (`_ilStart`: "Environment Manager is not running"). `_si` does run `/config/user_fs_sys.init` on a fileserver if it is there (or `/config/u_sys.init.N` for node N, which wins), so the solo disk has one that starts `env_mgr` on an ICON. `_si` then goes on to the graphical login by itself. A site's own commands in the file are kept, after these.
+- **The disk cache.** With 820K to 1.6 MB of memory `_si` always runs `/sys/add_cache n=35 t=17` on a fileserver: about 300K, which nothing gives back (`add_cache` only adds). `root` can log in beside it, but ICON-LOOK's desktop ends at once and the login returns. `_si` only starts the program, so on the solo disk `/sys/add_cache` is a copy of the release's `/sys/net_blink_on`, which turns the network light on and ends; the original is `/sys/add_cache.orig`. Disk access is slower without the cache.
+- **The database.** `/util/stop_dbase` is not executable, so QDOS leaves ICON-LOOK's database administrator running (docs/REBUILD.md).
+
+It needs the 1 MB memory card. Tested in icon-emu only, with no workstation on the network: `student`, `teacher`, `admin` and `root` log in, the editor and courseware run, Tour of the Universe plays its opening, and MS-DOS starts from ICON-LOOK and comes back to it. Undo: copy `/sys/add_cache.orig` back and take the lines out of `/config/user_fs_sys.init`.

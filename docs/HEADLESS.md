@@ -158,6 +158,7 @@ icon-cli disk IMAGE [--part N] cp PATH TO_IMAGE DIR [--to-part N] [--replace]
 icon-cli disk IMAGE [--part N] fix-watcom
 icon-cli disk IMAGE new [--mb N]
 icon-cli disk IMAGE [--part N] lexicon OUT [--node N] [--type N] [--replace]
+icon-cli disk IMAGE [--part N] solo OUT [--replace]
 icon-cli disk IMAGE fix-starts OUT [--to one-based|zero-based] [--replace]
 ```
 
@@ -165,7 +166,7 @@ icon-cli disk IMAGE fix-starts OUT [--to one-based|zero-based] [--replace]
 
 `cp` copies between two images (or within one), keeping permissions, owners and dates. `get` gives the saved file the ICON file's date.
 
-`ls -l` adds owners and permissions; `chown PATH G.M` and `chmod PATH OWNER GROUP OTHER` (QNX letters, `rwaem` / `rcbm`) change them; `rdf FILE` applies a release distribution file such as `/config/rdf_os`. `new` creates an empty release 5.00 hard disk (default 256 MB, up to 1024): 8 heads x 32 sectors, one QNX partition. `lexicon` writes a copy of a release 5.00 disk (a PC fileserver's, or one built on `new`) that boots on the emulated LEXICON; give the fileserver `--ram-kb 1024`. `fix-starts` moves a volume's partition starts between release 4.10 (1-based) and release 5.00 (0-based); a 5.00 disk boots as it is. `scripts/make-500-disk.sh` combines them into a clean 5.00.02 system disk (docs/REBUILD.md).
+`ls -l` adds owners and permissions; `chown PATH G.M` and `chmod PATH OWNER GROUP OTHER` (QNX letters, `rwaem` / `rcbm`) change them; `rdf FILE` applies a release distribution file such as `/config/rdf_os`. `new` creates an empty release 5.00 hard disk (default 256 MB, up to 1024): 8 heads x 32 sectors, one QNX partition. `lexicon` writes a copy of a release 5.00 disk (a PC fileserver's, or one built on `new`) that boots on the emulated LEXICON; give the fileserver `--ram-kb 1024`. `solo` writes a copy of a fileserver's disk (4.10.05 or 5.00) set up for a LEXICON used on its own (icon/fileserver/README.md). `fix-starts` moves a volume's partition starts between release 4.10 (1-based) and release 5.00 (0-based); a 5.00 disk boots as it is. `scripts/make-500-disk.sh` combines them into a clean 5.00.02 system disk (docs/REBUILD.md).
 
 `--part` picks a hard-disk partition (default the first). `cat` prints a text file decoded (accents, line ends). `check` checks the filesystem and exits with 1 if it finds errors. It is handy in CI to prepare a disk before `icon-cli serve --hd`, or to inspect one afterwards.
 

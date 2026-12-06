@@ -471,7 +471,11 @@ impl AppController {
     pub(super) fn prepare_solo(&mut self, fx: &mut Vec<Effect>) {
         let Some(d) = &self.hard_disk else { return };
         let mut img = icon_core::devices::wd1002::Disk::hard_auto(d.data.clone()).data;
+        let mut undo = "copy /boot/hd_boot.orig over /boot/hd_boot and /config/sys.init.orig over /config/sys.init";
         let result = icon_core::files::select(&img, 0).and_then(|off| {
+            if icon_core::solo::is_500(&mut img, off) {
+                undo = "copy /sys/add_cache.orig over /sys/add_cache and take the first lines out of /config/user_fs_sys.init. Release 5.00 needs the 1 MB memory card";
+            }
             icon_core::solo::prepare_disk(&mut img, off, icon_core::devices::rtc::icon_time(super::local_now() as i64))
         });
         match result {
@@ -484,13 +488,13 @@ impl AppController {
                     Some(Ok(())) => fx.push(Effect::Alert {
                         severity: crate::controller::Severity::Info,
                         title: "The disk is set up for solo use".into(),
-                        message: format!("{}.\n\nUndo: copy /boot/hd_boot.orig over /boot/hd_boot and /config/sys.init.orig over /config/sys.init.", done.join(";\n")),
+                        message: format!("{}.\n\nUndo: {undo}.", done.join(";\n")),
                     }),
                     Some(Err(e)) => fx.push(alert("The disk image could not be saved", e)),
                     None => {}
                 }
             }
-            Err(e) => fx.push(alert("Can't set this disk up for solo use", format!("{e}\n\nIt needs ICON system software 4.10.05 installed."))),
+            Err(e) => fx.push(alert("Can't set this disk up for solo use", format!("{e}\n\nIt needs ICON system software 4.10.05 or 5.00 installed."))),
         }
     }
 
