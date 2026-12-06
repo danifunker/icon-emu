@@ -6,10 +6,13 @@
 //!   workstation kernel has, so programs with a second code segment (House's
 //!   editor, `edite`, `configure`…) run instead of stopping with SHARED
 //!   LIBRARY NOT MOUNTED. A port of `icon/fileserver/patch_hdboot.py`.
+//! - [`patch_int10`]: then its console driver gets the `int 10h` video
+//!   services the workstation's driver has, so MS-DOS under QDOS shows its
+//!   output. A port of `icon/fileserver/patch_int10.py`.
 //! - [`SYS_INIT_SOLO`]: `/config/sys.init` that also starts the workstation
 //!   tasks and the solo extras (speech, snap_admin, ICON keyboard mode).
 //!
-//! [`prepare_disk`] does both to a hard disk image, keeping the originals as
+//! [`prepare_disk`] does all three to a hard disk image, keeping the originals as
 //! `/boot/hd_boot.orig` and `/config/sys.init.orig`. Tested in icon-emu only.
 
 use crate::files::{self, qnx2fs};
@@ -23,6 +26,56 @@ const WS_HANDLER: (usize, usize) = (0x5CBB, 0x5E6E); // int 6Ch handler in ws_bo
 const DEFAULT_TRAP: usize = 0x01DC; // "SHARED LIBRARY NOT MOUNTED" (both kernels)
 const STUB: usize = 0x5C4B; // hd_boot's empty stand-in for the installer, called at kern:222F
 const STUB_BYTES: [u8; 7] = [0x55, 0x8b, 0xec, 0x8b, 0xe5, 0x5d, 0xc3];
+
+// The int 10h patch (see patch_int10.py, which these follow).
+const DEV: usize = 2; // task 2, the device admin (console driver)
+const WS_DEV: (usize, usize) = (0x6A30, 0x3A30); // ws_boot's driver: code, data bytes
+const HD_DEV: (usize, usize) = (0x5CF0, 0x5910); // hd_boot's (after patch_hd_boot)
+const WS_DEV_FNV: u32 = 0xCCEF_9EC9; // FNV-1a of each driver's code
+const HD_DEV_FNV: u32 = 0x7621_F77A;
+const INT10_BLK: (usize, usize) = (0x3D91, 0x4ABF); // ws: the int 10h module
+const INT10_HANDLER: usize = 0x4323; // ws: its entry
+const INT10_HOOK: usize = 0x2C70; // hd init: "mov [016A],cs", after the other vectors
+const INT10_SWITCH: (usize, usize) = (0x392, 7); // ws data: the module's switch table
+const INT10_STACK: usize = 0x200; // new data: the module's private stack, then
+const INT10_SAVE: usize = 8; // its 4 words
+/// Words written into the copied module (offset in it, value): calls into
+/// the rest of the driver re-aimed at hd's copies, jump tables and code
+/// constants moved, data addresses mapped to hd's driver data.
+/// `icon/fileserver/derive_int10.py` works them out from the two kernels.
+#[rustfmt::skip]
+const INT10_FIX: [(u16, u16); 179] = [
+    (0x001, 0xA334), (0x041, 0xE0D2), (0x087, 0xE7B9), (0x08D, 0xA2B3), (0x090, 0xA2A5), (0x155, 0xDFBE),
+    (0x1B2, 0xE6E7), (0x1F1, 0xE64F), (0x1F7, 0xA149), (0x201, 0xE63F), (0x207, 0xA139), (0x20A, 0xA12B),
+    (0x22B, 0xE0AC), (0x24E, 0xA0F2), (0x251, 0xA0E4), (0x2D8, 0xDE3B), (0x337, 0xE562), (0x361, 0xE4DF),
+    (0x367, 0x9FD9), (0x371, 0xE4CF), (0x377, 0x9FC9), (0x37A, 0x9FBB), (0x3A7, 0x9F99), (0x3AA, 0x9F8B),
+    (0x3C7, 0x9F79), (0x3EC, 0x9F54), (0x3EF, 0x9F46), (0x416, 0xE483), (0x42B, 0xE415), (0x431, 0x9F0F),
+    (0x434, 0x9F01), (0x443, 0xE482), (0x449, 0x9EF7), (0x459, 0xE49C), (0x45F, 0x9EE1), (0x462, 0x9ED3),
+    (0x4C7, 0x9E79), (0x4CA, 0x9E6B), (0x4E7, 0x9E59), (0x4EA, 0x9E4B), (0x4FF, 0xDF87), (0x505, 0x9E3B),
+    (0x508, 0x9E2D), (0x522, 0xE01F), (0x54F, 0xE2F1), (0x558, 0x9DE8), (0x55A, 0x5CF0), (0x55C, 0x5D7F),
+    (0x55E, 0x5EF9), (0x560, 0x5F40), (0x562, 0x6069), (0x564, 0x6099), (0x566, 0x60DE), (0x568, 0x6123),
+    (0x56A, 0x6151), (0x56C, 0x61B9), (0x56E, 0x61D9), (0x570, 0x61F7), (0x572, 0x6357), (0x574, 0x6389),
+    (0x576, 0x638F), (0x578, 0x63D4), (0x57A, 0x6814), (0x57C, 0x63F7), (0x57E, 0x6402), (0x580, 0x6462),
+    (0x582, 0x64C2), (0x584, 0x6524), (0x586, 0x662E), (0x588, 0x680E), (0x58A, 0x6814), (0x58C, 0x6814),
+    (0x58E, 0x670A), (0x590, 0x67EE), (0x5B7, 0x3FBF), (0x5DC, 0x5B26), (0x5E2, 0x5B26), (0x5F4, 0x624A),
+    (0x5F8, 0x6262), (0x614, 0x5B22), (0x618, 0x5B20), (0x61F, 0x5B20), (0x629, 0x5B24), (0x62C, 0x3FBF),
+    (0x63C, 0x5B26), (0x646, 0x6262), (0x64A, 0x6282), (0x65D, 0x5B20), (0x661, 0x5B22), (0x668, 0x9CCD),
+    (0x66C, 0x5B26), (0x66F, 0x5B24), (0x682, 0xE3F4), (0x691, 0xE1AF), (0x697, 0x9CA9), (0x69A, 0x9C9B),
+    (0x69D, 0x9CA3), (0x6A0, 0x9C95), (0x6A4, 0x5B26), (0x6A7, 0x5B24), (0x6AD, 0xE1EC), (0x6DC, 0xE164),
+    (0x6E2, 0x9C5E), (0x6E5, 0x9C50), (0x6E9, 0x5B26), (0x6EC, 0x5B24), (0x705, 0x9C3B), (0x708, 0x9C2D),
+    (0x70B, 0x5B24), (0x710, 0x9C30), (0x713, 0x9C22), (0x717, 0x5B26), (0x71A, 0x5B24), (0x720, 0xE179),
+    (0x763, 0xE438), (0x76A, 0xE0D6), (0x770, 0x9BD0), (0x773, 0x9BC2), (0x777, 0x5B26), (0x77A, 0x5B24),
+    (0x780, 0xE119), (0x7C3, 0xE3D8), (0x7CA, 0xE076), (0x7D0, 0x9B70), (0x7D3, 0x9B62), (0x7DB, 0x5B26),
+    (0x7DE, 0x5B24), (0x7F7, 0xDB7D), (0x80D, 0x9B33), (0x832, 0x9B0E), (0x835, 0x9B00), (0x83D, 0x5B26),
+    (0x840, 0x5B24), (0x8C8, 0xD84B), (0x924, 0xD7EF), (0x936, 0xDF0A), (0x93C, 0x9A04), (0x93F, 0x99F6),
+    (0x947, 0x5B26), (0x94A, 0x5B24), (0x9A6, 0xD76D), (0xA00, 0xD713), (0xA12, 0xDE2E), (0xA18, 0x9928),
+    (0xA1B, 0x991A), (0xA1F, 0x5B26), (0xA22, 0x5B24), (0xA2F, 0xCC98), (0xA32, 0x990E), (0xA36, 0xDE63),
+    (0xA5D, 0xDDE3), (0xA63, 0x98DD), (0xA67, 0xDE32), (0xA76, 0xDF0B), (0xA85, 0xDDBB), (0xA8B, 0x98B5),
+    (0xA8F, 0xDE0A), (0xA9A, 0xDDA6), (0xAA0, 0x98A0), (0xAA8, 0xD5ED), (0xABF, 0xDEC2), (0xADE, 0xDD62),
+    (0xAE4, 0x985C), (0xAEA, 0x5910), (0xAFC, 0x9844), (0xAFF, 0x9836), (0xB03, 0x5B26), (0xB06, 0x5B24),
+    (0xB1C, 0x9824), (0xB1F, 0x9816), (0xB22, 0x981E), (0xB25, 0x9810), (0xB2D, 0x5B26), (0xB30, 0x5B24),
+    (0xB4C, 0x69A9), (0xBA8, 0xD56B), (0xBCE, 0xD545), (0xBF4, 0xD51F), (0xC1D, 0x9723),
+];
 
 /// The boot file's image, from its 0x9D run-length coding at 0x180; and
 /// where the coding ended.
@@ -87,6 +140,39 @@ fn u16_at(b: &[u8], o: usize) -> u16 {
 
 fn put16(b: &mut [u8], o: usize, v: u16) {
     b[o..o + 2].copy_from_slice(&v.to_le_bytes());
+}
+
+fn fnv1a(b: &[u8]) -> u32 {
+    b.iter().fold(0x811C_9DC5u32, |h, &x| (h ^ x as u32).wrapping_mul(0x0100_0193))
+}
+
+/// Task `t`'s entry in the image's task table, where its code starts in
+/// the image, and its code and data sizes in bytes.
+fn task(img: &[u8], t: usize) -> Option<(usize, usize, usize, usize)> {
+    let o = 0x138 + 0x40 * t;
+    if img.len() < o + 0x12 {
+        return None;
+    }
+    Some((o, 0x100 + u16_at(img, o + 8) as usize * 16, u16_at(img, o + 0xE) as usize * 16, u16_at(img, o + 0x10) as usize * 16))
+}
+
+/// The boot file for a changed image: `hd_file`'s header, the re-coded
+/// image, its sizes and sums.
+fn rebuild(hd_file: &[u8], img: &[u8]) -> Result<Vec<u8>, String> {
+    let mut out = hd_file[..0x180].to_vec();
+    out.extend(rle(img));
+    let size = out.len() - 0x40;
+    for base in [0x0, 0x140] {
+        put16(&mut out, base + 0x16, size as u16);
+        put16(&mut out, base + 0x18, (size >> 16) as u16);
+    }
+    put16(&mut out, 0x152, img.iter().map(|&b| b as u32).sum::<u32>() as u16);
+    let sum = out[0x40..].iter().map(|&b| b as u32).sum::<u32>() as u16;
+    put16(&mut out, 0x12, sum);
+    if unrle(&out)?.0 != img {
+        return Err("the patched hd_boot does not decode to its image".into());
+    }
+    Ok(out)
 }
 
 /// Whether `hd_boot` already has the handler (this patch was applied).
@@ -168,42 +254,131 @@ pub fn patch_hd_boot(hd_file: &[u8], ws_file: &[u8]) -> Result<Vec<u8>, String> 
         put16(&mut img, o, v);
     }
 
-    // The boot file again: header, re-coded image, sizes and sums.
-    let mut out = hd_file[..0x180].to_vec();
-    out.extend(rle(&img));
-    let size = out.len() - 0x40;
-    for base in [0x0, 0x140] {
-        put16(&mut out, base + 0x16, size as u16);
-        put16(&mut out, base + 0x18, (size >> 16) as u16);
+    rebuild(hd_file, &img)
+}
+
+/// Whether `hd_boot`'s console driver already serves int 10h ([`patch_int10`]).
+pub fn is_int10_patched(hd_file: &[u8]) -> bool {
+    unrle(hd_file).is_ok_and(|(hd, _)| task(&hd, DEV).is_some_and(|(_, start, _, _)| hd.get(start + INT10_HOOK) == Some(&0xE8)))
+}
+
+/// `hd_boot` (already through [`patch_hd_boot`]) with ws_boot's int 10h
+/// module added to its console driver: the PC video BIOS calls MS-DOS makes
+/// under QDOS, which the fileserver's driver was built without, so on a solo
+/// ICON DOS ran but showed nothing. The module goes after the driver's code,
+/// its own data (a switch table, a private stack, 4 words) after the
+/// driver's data, and the driver's start-up sets the vector. Refuses any
+/// build but 4.10.05.
+pub fn patch_int10(hd_file: &[u8], ws_file: &[u8]) -> Result<Vec<u8>, String> {
+    let (hd, end) = unrle(hd_file)?;
+    let (ws, _) = unrle(ws_file)?;
+    if end != hd_file.len() {
+        return Err("hd_boot has data after its end mark".into());
     }
-    put16(&mut out, 0x152, img.iter().map(|&b| b as u32).sum::<u32>() as u16);
-    let sum = out[0x40..].iter().map(|&b| b as u32).sum::<u32>() as u16;
-    put16(&mut out, 0x12, sum);
-    if unrle(&out)?.0 != img {
-        return Err("the patched hd_boot does not decode to its image".into());
+    if !is_patched(hd_file) {
+        return Err("hd_boot needs the int 6Ch patch first".into());
     }
-    Ok(out)
+    if is_int10_patched(hd_file) {
+        return Err("hd_boot already serves int 10h".into());
+    }
+    let (ho, hs, hcl, hdl) = task(&hd, DEV).ok_or("hd_boot is too short")?;
+    let (_, wss, wcl, wdl) = task(&ws, DEV).ok_or("ws_boot is too short")?;
+    if (hcl, hdl) != HD_DEV || hd.len() < hs + hcl + hdl || fnv1a(&hd[hs..hs + hcl]) != HD_DEV_FNV {
+        return Err("not the 4.10.05 hd_boot (its console driver differs)".into());
+    }
+    if (wcl, wdl) != WS_DEV || ws.len() < wss + wcl + wdl || fnv1a(&ws[wss..wss + wcl]) != WS_DEV_FNV {
+        return Err("not the 4.10.05 ws_boot (its console driver differs)".into());
+    }
+    let new = HD_DEV.0; // the module goes right after the driver's code
+    let db = new as i64 - INT10_BLK.0 as i64;
+    let moved = |a: u16| (a as i64 + db) as u16;
+
+    let mut blk = ws[wss + INT10_BLK.0..wss + INT10_BLK.1].to_vec();
+    for (o, v) in INT10_FIX {
+        put16(&mut blk, o as usize, v);
+    }
+    let stub_off = new + blk.len();
+    blk.extend([0x8C, 0x0E, 0x6A, 0x01]); // mov [016A],cs (what the hook replaces)
+    blk.extend([0xC7, 0x06, 0x40, 0x00]); // mov word [0040],handler
+    blk.extend(moved(INT10_HANDLER as u16).to_le_bytes());
+    blk.extend([0x8C, 0x0E, 0x42, 0x00, 0xC3]); // mov [0042],cs ; ret
+    let ncode = blk.len().div_ceil(16);
+    blk.resize(ncode * 16, 0x90);
+    let mut code = [&hd[hs..hs + hcl], &blk[..]].concat();
+    let call = rel16(INT10_HOOK + 3, stub_off);
+    code[INT10_HOOK..INT10_HOOK + 4].copy_from_slice(&[0xE8, call[0], call[1], 0x90]);
+
+    let ndata = (16 + INT10_STACK + INT10_SAVE).div_ceil(16);
+    let mut data = vec![0u8; ndata * 16];
+    let wd = &ws[wss + wcl..];
+    for i in 0..INT10_SWITCH.1 {
+        put16(&mut data, 2 * i, moved(u16_at(wd, INT10_SWITCH.0 + 2 * i)));
+    }
+
+    let mut img = [&hd[..hs], &code[..], &hd[hs + hcl..hs + hcl + hdl], &data[..], &hd[hs + hcl + hdl..]].concat();
+    let (nc, nd) = (ncode as u16, ndata as u16);
+    // The driver's code and data grow; the later tasks move up.
+    let v = u16_at(&img, ho + 0xE) + nc;
+    put16(&mut img, ho + 0xE, v);
+    let v = u16_at(&img, ho + 0x10) + nd;
+    put16(&mut img, ho + 0x10, v);
+    for t in DEV + 1..6 {
+        let o = 0x138 + 0x40 * t + 8;
+        let v = u16_at(&img, o) + nc + nd;
+        put16(&mut img, o, v);
+    }
+    let v = u16_at(&img, 0xE) + nc; // the driver's data segment
+    put16(&mut img, 0xE, v);
+    for o in [0x12, 0x16] {
+        // tasks 3 and 4's data segments
+        let v = u16_at(&img, o) + nc + nd;
+        put16(&mut img, o, v);
+    }
+    rebuild(hd_file, &img)
 }
 
 /// Set a 4.10.05 hard disk volume up to start like a solo ICON: patch
-/// `/boot/hd_boot` (keeping `/boot/hd_boot.orig`) and install the solo
+/// `/boot/hd_boot` for int 6Ch and int 10h (keeping the original as
+/// `/boot/hd_boot.orig`; a disk with only the int 6Ch patch gets the int
+/// 10h one added) and install the solo
 /// `/config/sys.init` (keeping `/config/sys.init.orig`). `now` is the ICON's
 /// clock (Unix seconds). Returns what it did; a disk already set up is left
 /// as it is.
 pub fn prepare_disk(image: &mut Vec<u8>, offset: u64, now: i64) -> Result<Vec<String>, String> {
     let qerr = |e: qnx2fs::Error| e.to_string();
     let mut done = Vec::new();
-    let hd = files::read_file(image, offset, "/boot/hd_boot", false).map_err(|e| format!("/boot/hd_boot: {e} (is ICON system software installed?)"))?;
+    let orig = files::read_file(image, offset, "/boot/hd_boot", false).map_err(|e| format!("/boot/hd_boot: {e} (is ICON system software installed?)"))?;
+    let mut hd = orig.clone();
+    let mut ws = None;
+    let mut read_ws = |image: &mut Vec<u8>| -> Result<Vec<u8>, String> {
+        if ws.is_none() {
+            ws = Some(files::read_file(image, offset, "/boot/ws_boot", false).map_err(|e| format!("/boot/ws_boot: {e}"))?);
+        }
+        Ok(ws.clone().unwrap_or_default())
+    };
     if is_patched(&hd) {
         done.push("/boot/hd_boot already patched".to_string());
     } else {
-        let ws = files::read_file(image, offset, "/boot/ws_boot", false).map_err(|e| format!("/boot/ws_boot: {e}"))?;
-        let patched = patch_hd_boot(&hd, &ws)?;
-        if files::read_file(image, offset, "/boot/hd_boot.orig", false).is_err() {
-            files::write_file(image, offset, "/boot/hd_boot.orig", &hd, false, false, now).map_err(qerr)?;
-        }
-        files::write_file(image, offset, "/boot/hd_boot", &patched, false, true, now).map_err(qerr)?;
+        hd = patch_hd_boot(&hd, &read_ws(image)?)?;
         done.push("patched /boot/hd_boot (the original is /boot/hd_boot.orig)".into());
+    }
+    if is_int10_patched(&hd) {
+        done.push("/boot/hd_boot already serves int 10h".to_string());
+    } else {
+        // A build this can't patch keeps the int 6Ch patch, without QDOS's screen.
+        match patch_int10(&hd, &read_ws(image)?) {
+            Ok(p) => {
+                hd = p;
+                done.push("gave /boot/hd_boot the int 10h video services, so QDOS shows MS-DOS".into());
+            }
+            Err(e) => done.push(format!("did not add int 10h to /boot/hd_boot ({e}), so QDOS shows nothing")),
+        }
+    }
+    if hd != orig {
+        if files::read_file(image, offset, "/boot/hd_boot.orig", false).is_err() {
+            files::write_file(image, offset, "/boot/hd_boot.orig", &orig, false, false, now).map_err(qerr)?;
+        }
+        files::write_file(image, offset, "/boot/hd_boot", &hd, false, true, now).map_err(qerr)?;
     }
     let solo = files::host_text_to_icon(SYS_INIT_SOLO.as_bytes()).map_err(qerr)?;
     let current = files::read_file(image, offset, "/config/sys.init", false).ok();
@@ -256,8 +431,33 @@ mod tests {
         }
         let done = prepare_disk(&mut img, off, 0).unwrap();
         assert!(done[0].starts_with("patched"), "{done:?}");
+        assert!(done[1].starts_with("gave /boot/hd_boot the int 10h"), "{done:?}");
         assert_eq!(files::read_file(&mut img, off, "/boot/hd_boot.orig", false).unwrap(), hd);
+        // The same bytes as patch_hdboot.py then patch_int10.py (MD5 75612296ad88604d5e2d0d66e64eabbb).
+        let both = files::read_file(&mut img, off, "/boot/hd_boot", false).unwrap();
+        assert!(is_patched(&both) && is_int10_patched(&both));
+        assert_eq!((both.len(), fnv1a(&both)), (106_430, 0xC55F_B445), "not the Python scripts' hd_boot");
+        assert_eq!(patch_int10(&patched, &ws).unwrap(), both);
+        assert!(patch_int10(&both, &ws).unwrap_err().contains("already"));
+        assert!(patch_int10(&hd, &ws).unwrap_err().contains("int 6Ch"));
         let again = prepare_disk(&mut img, off, 0).unwrap();
         assert!(again.iter().all(|d| d.contains("already")), "{again:?}");
+
+        // A disk set up before the int 10h patch existed gets it added.
+        files::write_file(&mut img, off, "/boot/hd_boot", &patched, false, true, 0).unwrap();
+        let done = prepare_disk(&mut img, off, 0).unwrap();
+        assert_eq!(done[0], "/boot/hd_boot already patched", "{done:?}");
+        assert!(done[1].starts_with("gave"), "{done:?}");
+        assert_eq!(files::read_file(&mut img, off, "/boot/hd_boot", false).unwrap(), both);
+        assert_eq!(files::read_file(&mut img, off, "/boot/hd_boot.orig", false).unwrap(), hd, "the original kept");
+    }
+
+    /// The fix-up table stays inside the module and covers whole words.
+    #[test]
+    fn int10_fixups_fit_the_module() {
+        let len = INT10_BLK.1 - INT10_BLK.0;
+        assert!(INT10_FIX.iter().all(|&(o, _)| o as usize + 2 <= len));
+        assert!(INT10_FIX.windows(2).all(|w| w[0].0 + 2 <= w[1].0), "sorted, not overlapping");
+        assert!(INT10_HANDLER > INT10_BLK.0 && INT10_HANDLER < INT10_BLK.1);
     }
 }

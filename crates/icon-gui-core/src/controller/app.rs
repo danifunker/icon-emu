@@ -2502,6 +2502,12 @@ mod tests {
     /// a disk or a ROM.
     /// The disk copy (68 MB) is deleted before it returns.
     fn boot_and_edit(tag: &str, ram: u32, unpatch: bool) -> Option<String> {
+        boot_and_run(tag, ram, unpatch, &["/util/edit\r"], 15, None)
+    }
+
+    /// [`boot_and_edit`] with other commands: each typed in turn, `seconds`
+    /// apart; `None` also when the disk has no `need` file.
+    fn boot_and_run(tag: &str, ram: u32, unpatch: bool, cmds: &[&str], seconds: u32, need: Option<&str>) -> Option<String> {
         let disk = std::env::var_os("ICON_TEST_DISK").map(PathBuf::from)?;
         let rom_path = std::env::var_os("ICON_TEST_ROM").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("../../web/rom/icon1_rom_rel2.11_combined.bin"));
         let Ok(rom) = std::fs::read(&rom_path) else {
@@ -2517,6 +2523,15 @@ mod tests {
         }
         let copy = dir.join("disk.img");
         std::fs::copy(&disk, &copy).unwrap();
+        if let Some(need) = need {
+            let mut img = icon_core::devices::wd1002::Disk::hard_auto(std::fs::read(&copy).unwrap()).data;
+            let off = icon_core::files::select(&img, 0).unwrap();
+            if icon_core::files::read_file(&mut img, off, need, false).is_err() {
+                eprintln!("{tag}: the test disk has no {need}");
+                let _ = std::fs::remove_dir_all(&dir);
+                return None;
+            }
+        }
         a.apply(AppAction::Answer(Answer::Picked { purpose: "newnet-existing-disk", paths: vec![copy] }));
         let fx = a.apply(AppAction::CreateNetwork);
         assert!(fx.iter().any(|e| matches!(e, Effect::Alert { title, .. } if title == "The disk is set up for solo use")), "the disk was not set up: {fx:?}");
@@ -2551,9 +2566,11 @@ mod tests {
             a.apply(AppAction::TypeText("superuser\r".into()));
             wait(&mut a, &prompt, "a prompt", 60);
         }
-        a.apply(AppAction::TypeText("/util/edit\r".into()));
-        for _ in 0..15 * 60 {
-            a.tick();
+        for cmd in cmds {
+            a.apply(AppAction::TypeText(cmd.to_string()));
+            for _ in 0..seconds * 60 {
+                a.tick();
+            }
         }
         // ICON_TEST_SHOT=DIR: the screen as it is, to look at.
         if let Some(dir) = std::env::var_os("ICON_TEST_SHOT") {
@@ -2592,6 +2609,16 @@ mod tests {
     fn a_solo_icon_with_512_kb_runs_out_of_memory_for_the_editor() {
         let Some(screen) = boot_and_edit("solo-512", 512, false) else { return };
         assert!(screen.contains("No memory"), "{screen}");
+    }
+
+    /// With QDOS installed on the test disk: MS-DOS on a solo ICON prints to
+    /// its screen, through the int 10h the wizard's kernel patch adds (the
+    /// fileserver's own console driver has none, and DOS showed nothing).
+    #[test]
+    fn qdos_shows_ms_dos_on_a_solo_icon() {
+        let cmds = ["qdos a=[1]/dos/MSDOS.pf,r\r", "ver\r"];
+        let Some(screen) = boot_and_run("solo-qdos", 1024, false, &cmds, 40, Some("/cmds/qdos")) else { return };
+        assert!(screen.contains("MS-DOS Version 3.20") && screen.contains("A:\\>"), "no DOS output:\n{screen}");
     }
 
     #[test]
