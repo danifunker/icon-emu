@@ -296,4 +296,3 @@ The `&` matters: `win_mgr` is a server that never finishes, so without it the sh
 - **A DOS diskette image is already a pseudo-floppy.** A 360K image, such as the YUCoM MS-DOS GW-BASIC 3.2 diskette, works as `b=` once you copy it to the hard disk with a `.pf` name (with the Files panel, every machine off). `qdos … b=[1]/dos/GWBASIC.pf,r`, then `b:` and `gwbasic`, runs GW-BASIC.
 - `install_dos_pgm` installs DOS applications onto pseudo-disks ⚠.
 - On an original ICON, QDOS is **monochrome** and runs only programs that go through the BIOS. CGA graphics and the trackball as a mouse need the ICON2.
-- **On a solo ICON** (a fileserver on its own), MS-DOS shows its output only with the `int 10h` kernel patch, which the app's solo set-up applies (see [the fileserver patches](../icon/fileserver/README.md#patch_int10py-ms-doss-screen-on-the-fileserver)). Without it, DOS runs but the screen stays on "Beginning execution...".
