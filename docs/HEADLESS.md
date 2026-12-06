@@ -73,7 +73,7 @@ ICON2s have their own slots (0, 1, …) on the same network and boot the bundled
 | `icon2 K on [NODE [io\|video\|disk [IMG]]]`, `icon2 K off` | Power ICON2 K (default node 24, Video card; it boots from node 1). The graphical login appears after about 100 emulated seconds. With the I/O card, `IMG` becomes a CD-ROM drive at SCSI ID 1 (see below); with the Disk card, `IMG` is its AT hard disk and it boots from it (below) |
 | `icon2-hd-save K FILE` | Write the Disk card's hard disk to `FILE` |
 | `icon2-type K 'TEXT'` | Type (`\r` = Enter) |
-| `icon2-debug K watch HEX,…` / `profile` / `dump` / `mem SEG:OFF[:LEN]` / `regs` / `video` / `atlog` / `traps` | Debugging a stuck ICON2: log the registers each time the CPU reaches a linear address (the ROM's int 5Ch entry is `FF000`), count where it runs, then `dump` both; read memory or the registers; the video and trap registers; the AT disk's last commands; the I/O accesses trapped for `icon_emul` |
+| `icon2-debug K watch HEX,…` / `profile` / `dump` / `mem SEG:OFF[:LEN]` / `regs` / `video` / `atlog` / `traps` / `poke SEG:OFF:HEX` | Debugging a stuck ICON2: log the registers each time the CPU reaches a linear address (the ROM's int 5Ch entry is `FF000`), count where it runs, then `dump` both; read memory or the registers; the video and trap registers; the AT disk's last commands; the I/O accesses trapped for `icon_emul` |
 | `icon2-mouse K DX DY [click]` | Move the trackball (+DY moves down; the pointer accelerates, so move in steps of about 100 and look) and, with `click`, press its button. A double click is two `click`s in a row |
 | `icon2-screenshot K FILE.ppm` | Its screen: 640×240, each line written twice (640×480), the monitor's 4:3 picture |
 
