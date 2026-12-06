@@ -88,6 +88,22 @@ impl Msm5832 {
         ];
     }
 
+    /// The time now as (year, month, day, hour, minute, second, weekday
+    /// with Sunday = 0).
+    pub fn fields(&self, elapsed_secs: i64) -> (i64, u32, u32, u32, u32, u32, u32) {
+        let t = self.now(elapsed_secs);
+        let (y, mo, d) = civil_from_days(t.div_euclid(86_400));
+        let secs = t.rem_euclid(86_400);
+        let wday = (t.div_euclid(86_400) + 4).rem_euclid(7);
+        (y, mo, d, (secs / 3600) as u32, ((secs / 60) % 60) as u32, (secs % 60) as u32, wday as u32)
+    }
+
+    /// Set the clock to these fields (kept as an offset from host time).
+    pub fn set_fields(&mut self, (y, mo, d, h, mi, s): (i64, u32, u32, u32, u32, u32), elapsed_secs: i64) {
+        let t = days_from_civil(y, mo.clamp(1, 12), d.clamp(1, 31)) * 86_400 + h as i64 * 3600 + mi as i64 * 60 + s as i64;
+        self.offset = t - (self.host_epoch + elapsed_secs);
+    }
+
     pub fn read(&mut self, reg: u8, elapsed_secs: i64) -> u8 {
         self.latch(elapsed_secs);
         self.regs.get(reg as usize).copied().unwrap_or(0x0F)

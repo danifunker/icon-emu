@@ -51,6 +51,10 @@ pub struct Board {
     pub variant: Variant,
     /// The I/O card's SCSI controller (B13); its ports answer only on that card.
     pub scsi: crate::devices::wd33c93::Wd33c93,
+    /// The Disk card's PC floppy controller (3F2-3F7).
+    pub fdc: crate::devices::fdc765::Fdc765,
+    /// The Disk card's serial real-time clock (F040, data back on F042 bit 6).
+    pub serial_rtc: crate::devices::serial_rtc::SerialRtc,
 }
 
 /// The I/O card's SCSI controller: address / auxiliary status, data, and
@@ -61,6 +65,26 @@ pub const DMA_PORT: u16 = 0xF080;
 /// Interrupt request (active low on the I/O card) and mask latches.
 pub const INT_REQ: u16 = 0xF042;
 pub const INT_MASK: u16 = 0xF044;
+/// The Disk card's serial clock control (chip select, data, shift clock).
+pub const DISK_RTC: u16 = 0xF040;
+
+/// The Disk card's serial clock reads and sets the board's clock.
+struct SerialClock<'a> {
+    rtc: &'a mut crate::devices::rtc::Msm5832,
+    secs: i64,
+}
+
+impl crate::devices::serial_rtc::Clock for SerialClock<'_> {
+    fn get(&mut self) -> [u8; 7] {
+        let (y, mo, d, h, mi, s, wd) = self.rtc.fields(self.secs);
+        [s as u8, mi as u8, h as u8, wd as u8 + 1, d as u8, mo as u8, y.rem_euclid(100) as u8]
+    }
+    fn set(&mut self, r: [u8; 7]) {
+        let y = if r[6] >= 70 { 1900 + r[6] as i64 } else { 2000 + r[6] as i64 };
+        let h = if r[2] & 0x80 != 0 { (r[2] & 0x1F) % 12 + if r[2] & 0x20 != 0 { 12 } else { 0 } } else { r[2] & 0x3F };
+        self.rtc.set_fields((y, r[5] as u32, r[4] as u32, h as u32, r[1] as u32, r[0] as u32), self.secs);
+    }
+}
 
 /// Which expansion card the ICON2 has; the kernel's probe (docs/icon2_hardware.md
 /// §7) tells them apart by F046 and the PC printer port 378h, and the
@@ -160,7 +184,7 @@ pub const NET_CONTROL: u16 = 0xF7F8;
 impl Board {
     pub fn new(rom: Vec<u8>) -> Self {
         assert_eq!(rom.len(), ROM_SIZE, "an ICON2 ROM is 32 KB");
-        Self { ram: vec![0; RAM_TOP as usize], rom, arcnet: Com9026::default(), ports: HashMap::new(), port_log: Vec::new(), cycles: 0, node_reg: 0, kbd_queue: Default::default(), kbd_byte: None, kbd_next_at: 0, kbd_sending: false, rtc: crate::devices::rtc::Msm5832::new(0), rtc_reg: 0, rtc_data: 0, variant: Variant::default(), scsi: Default::default() }
+        Self { ram: vec![0; RAM_TOP as usize], rom, arcnet: Com9026::default(), ports: HashMap::new(), port_log: Vec::new(), cycles: 0, node_reg: 0, kbd_queue: Default::default(), kbd_byte: None, kbd_next_at: 0, kbd_sending: false, rtc: crate::devices::rtc::Msm5832::new(0), rtc_reg: 0, rtc_data: 0, variant: Variant::default(), scsi: Default::default(), fdc: Default::default(), serial_rtc: Default::default() }
     }
 }
 
@@ -191,9 +215,16 @@ impl CpuBus for Board {
             // Bit 7 always reads 1: the ICON2's video can show 640 x 240 x 4
             // (ui_mgr and the ROM's fn 0Fh refuse that mode without it).
             VIDEO_MODE => return self.ports.get(&VIDEO_MODE).copied().unwrap_or(0x20) | 0x80,
+            0x3F2..=0x3F7 if self.variant == Variant::Disk => return self.fdc.read(port),
+            // The Disk card's PC UARTs aren't modelled: absent, not echoing.
+            0x2F8..=0x2FF | 0x3F8..=0x3FF if self.variant == Variant::Disk => return 0xFF,
             SCSI_ADDR if self.variant == Variant::Io => return self.scsi.read_address(),
             SCSI_DATA if self.variant == Variant::Io => return self.scsi.read_data(),
             DMA_PORT if self.variant == Variant::Io => return self.scsi.dma_read(),
+            // The Disk card: interrupt requests are active high (none modelled
+            // yet) and bit 6 is the serial clock's data line.
+            DISK_RTC if self.variant == Variant::Disk => return self.serial_rtc.latch(),
+            INT_REQ if self.variant == Variant::Disk => return (self.serial_rtc.data as u8) << 6,
             // Requests are active low on the I/O card: bit 2 is the SCSI controller.
             INT_REQ if self.variant == Variant::Io => return if self.scsi.irq() { !0x04 } else { 0xFF },
             // The probe: F046 reads FEh/FFh only on the Video-card board, and
@@ -229,9 +260,15 @@ impl CpuBus for Board {
         match port {
             NET_STATUS => return self.arcnet.write_mask(val),
             KBD_STATUS => self.kbd_sending = val & 7 == 7,
+            0x3F2..=0x3F7 if self.variant == Variant::Disk => return self.fdc.write(port, val),
             SCSI_ADDR if self.variant == Variant::Io => return self.scsi.write_address(val),
             SCSI_DATA if self.variant == Variant::Io => return self.scsi.write_data(val),
             DMA_PORT if self.variant == Variant::Io => return self.scsi.dma_write(val),
+            DISK_RTC if self.variant == Variant::Disk => {
+                let secs = self.rtc_secs();
+                let mut clock = SerialClock { rtc: &mut self.rtc, secs };
+                return self.serial_rtc.write(val, &mut clock);
+            }
             RTC_ADDR => {
                 self.rtc_reg = val & 0x0F;
                 self.rtc_data = val >> 4;
@@ -548,13 +585,16 @@ pub struct Icon2 {
     pub watch_log: Vec<(u64, u32, crate::cpu::Regs)>,
     /// Debugging: when set, the last instructions' addresses (CS:IP), newest last.
     pub trace: Option<std::collections::VecDeque<(u16, u16)>>,
+    /// Debugging: a RAM word to watch for writes, its last value, and each
+    /// change as (cycles, CS:IP of the instruction, new value).
+    pub watch_write: Option<(u32, u16, Vec<(u64, u16, u16, u16)>)>,
 }
 
 impl Icon2 {
     pub fn new(rom: Vec<u8>) -> Self {
         let mut cpu = I80186::default();
         cpu.reset();
-        Self { cpu, board: Board::new(rom), boot_entry: None, watch: Vec::new(), watch_log: Vec::new(), trace: None }
+        Self { cpu, board: Board::new(rom), boot_entry: None, watch: Vec::new(), watch_log: Vec::new(), trace: None, watch_write: None }
     }
 
     /// One instruction; returns its clocks.
@@ -563,6 +603,7 @@ impl Icon2 {
         if !self.watch.is_empty() && self.watch.contains(&pc) && self.watch_log.len() < 100_000 {
             self.watch_log.push((self.board.cycles, pc, self.cpu.regs()));
         }
+        let before = self.cpu.regs();
         if let Some(t) = self.trace.as_mut() {
             if t.len() == 400 {
                 t.pop_front();
@@ -576,6 +617,14 @@ impl Icon2 {
             self.boot_entry = Some(self.cpu.regs());
         }
         self.board.cycles += c as u64;
+        if let Some((addr, last, log)) = self.watch_write.as_mut() {
+            let a = *addr as usize;
+            let v = u16::from_le_bytes([self.board.ram[a], self.board.ram[a + 1]]);
+            if v != *last && log.len() < 1000 {
+                log.push((self.board.cycles, before.cs, before.ip, v));
+                *last = v;
+            }
+        }
         self.board.arcnet.tick(self.board.cycles);
         self.board.service_keyboard();
         self.cpu.set_int_line(1, self.board.int1());
@@ -783,6 +832,7 @@ mod tests {
         let mut i2 = Icon2::new(rom_with_nvram(nv));
         i2.watch = std::env::var("WATCH").map(|w| w.split(',').map(|x| u32::from_str_radix(x, 16).unwrap()).collect()).unwrap_or(vec![0xFF000]);
         i2.trace = Some(Default::default());
+        if let Ok(w) = std::env::var("WATCHW") { i2.watch_write = Some((u32::from_str_radix(&w, 16).unwrap(), 0, Vec::new())); }
         match std::env::var("VARIANT").as_deref() { Ok("io") => i2.board.set_variant(Variant::Io), Ok("disk") => i2.board.set_variant(Variant::Disk), _ => {} }
         if let Ok(id) = std::env::var("SCSI_ID") { 
             let id = id.parse().unwrap();
@@ -821,6 +871,12 @@ mod tests {
         eprintln!("regs {:X?}", m.cpu.regs());
         eprintln!("packets {}", lan.packets);
         eprintln!("scsi log {:02X?}", m.board.scsi.log);
+        eprintln!("fdc log {:02X?}", m.board.fdc.log);
+        let (isr, req, pm, ext) = m.cpu.intr_debug();
+        eprintln!("intr in-service {isr:04X} request {req:04X} priority-mask {pm:X} ext {ext:04X?} IF {}", m.cpu.regs().flags & 0x200 != 0);
+        if let Some((a, _, log)) = &m.watch_write {
+            for (c, cs, ip, v) in log { eprintln!("write {a:05X} t={:.3} {cs:04X}:{ip:04X} = {v:04X}", *c as f64 / 7_159_090.0); }
+        }
         if let Some(t) = &m.board.scsi.trace { eprintln!("scsi trace ({}): {}", t.len(), t.iter().take(400).cloned().collect::<Vec<_>>().join(" ")); }
         if std::env::var_os("GLYPHS").is_some() {
             eprintln!("text:\n{}", m.board.screen_text());

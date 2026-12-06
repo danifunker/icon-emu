@@ -921,6 +921,13 @@ impl I80186 {
         c
     }
 
+    /// Debugging: the interrupt controller's in-service, request and
+    /// priority-mask registers and the four external sources' control words.
+    pub fn intr_debug(&self) -> (u16, u16, u16, [u16; 4]) {
+        let i = &self.pcb.intr;
+        (i.in_service, i.request, i.priority_mask, i.ext)
+    }
+
     /// Hardware reset: CS=FFFF IP=0000, flags cleared, PCB at I/O FF00,
     /// UMCS=FFFB, timers/DMA stopped, interrupt sources masked.
     pub fn reset(&mut self) {

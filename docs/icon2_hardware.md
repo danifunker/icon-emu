@@ -292,11 +292,24 @@ Read from `/util/nv_config` 1.10 (5.00.02, its ICON2 branch at 0x636–0x6F1 and
 | w0 bit 1 | 0 = keyboard present | 0x64D |
 | w0 bit 4 | 0 = numeric co-processor present | 0x658 |
 | w1 | The card's ports, each **installed when clear**: bit 0 SCSI, 1 serial (1), 2 parallel, 5 serial 2, 6 floppy port, 7 hard disk port, 8 hard disk | 0x697–0x6EE |
+| w1 bit 3 | Set: **no real-time clock**. misl.icon2's int 5Ch 4Ah/4Bh then answer FFFFh without reading a clock (0x67–0x77); nv_config doesn't show it | misl.icon2 |
 | w2 bit 8 | 1 = workstation, 0 = fileserver: `misl.icon2` answers int 5Ch 4Dh with it (0x4D9); on the ICON it is w0 bit 2 | misl.icon2 |
 | w10, w12, w13 | Node / boot server, boot type (the bundled ROM netboots with bits 0–4: 16 = `icon2_ws_boot`), monitor `(w13 >> 2) & 3`: 1 = Composite, 2 = Standard Analog | int 5Ch 34h/35h/33h/40h |
 | w15, w16 | Console background and text colours (§11) | kernel |
 
 **Serial numbers [C].** int 5Ch 3Bh and 3Ch take a pointer to a long and store the number there (high word at +2), as every 5.00 misl does (misl.icon1 0x699: w1:w2 and w3:w4); nv_config reads the variable, not AX, and shows the ICON2's as a nine-digit number. On an ICON2, w1 holds the ports, so the real ROM must keep its hardware serial elsewhere. **icon-emu's ROM uses w17–w18** (a choice, not a finding) and still returns the number in DX:AX.
 
-**In icon-emu.** Each ICON2 slot in the app and on the web page has its own 32-word NVRAM (64-byte image, words low byte first), edited in the NVRAM window. The card fitted at power-on is the one the NVRAM names. `icon-ci icon2 K on NODE io|video|disk` builds the NVRAM for that card. The Disk card's board doesn't boot release 5.00 yet (blank screen; its floppy, hard disk and serial clock aren't modelled), with any NVRAM.
+**In icon-emu.** Each ICON2 slot in the app and on the web page has its own 32-word NVRAM (64-byte image, words low byte first), edited in the NVRAM window. The card fitted at power-on is the one the NVRAM names. `icon-ci icon2 K on NODE io|video|disk` builds the NVRAM for that card. With the Disk card it netboots release 5.00 to the login (§14).
+
+## 14. The Disk card (plan B4)
+
+Read from the 5.00.02 kernel's Disk-card paths and `misl.icon2`, and checked by booting it; icon-emu models the parts below in `devices/fdc765.rs` and `devices/serial_rtc.rs`.
+
+- **Floppy controller [C]**: a PC-style µPD765 at 3F2 (digital output), 3F4 (main status), 3F5 (data), 3F7. The kernel's probe sends Sense Interrupt Status (08h) and reads result bytes while the status says busy, so an absent controller (FFh) hangs it; then Specify (03h DF 0E: DMA mode) and Recalibrate drive 0. With no drive, the recalibrate ends in equipment check (ST0 70h). How the card does floppy DMA isn't known yet.
+- **Hard disk [C]**: the kernel then reads 1F1 (AT error register) and 3F7; both FFh means no AT disk.
+- **Serial ports and printer [C]**: PC UARTs at 3F8 and 2F8 (the kernel probes them with writes it reads back) and the PC printer port 378–37A. icon-emu leaves the UARTs absent.
+- **INT3 [C]** (kernel CEEE:8F09 under 5.00): requests are F042 AND NOT F044, **active high**: bit 0 → int 66h, 1 → int 54h, 2 and 3 → int 5Eh (the serial ports), 4 → int 5Bh. The kernel unmasks bits 2–4 (F044 = E3h). None of these devices interrupts in icon-emu yet.
+- **Serial real-time clock [C]**: F040 bit 2 = chip select (low), bit 1 = data to the clock, bit 0 = shift clock; data back on F042 bit 6. A command byte MSB first, taken on rising edges: register | 00h reads (8 bits back, one after each falling edge), register | A0h writes 8 more bits. Registers 20h–26h: seconds, minutes, hours (bit 7 = 12-hour mode, bit 5 = PM), weekday + 1, date, month, two-digit year, binary (misl.icon2 0x31B–0x4B4). The chip isn't identified.
+- **What hung the netboot**: with no clock (NVRAM w1 bit 3 set) the Disk card's `/sys/timer` asks the fileserver for the time over and over (thousands of 65-byte requests from 57 s), and `ui_mgr`'s first message to the fileserver over its virtual circuit never goes out, so the login never draws. With the clock present, the Disk card boots to the graphical login and ICON-LOOK, and `nv_config` lists its two serial ports, parallel, floppy and hard disk ports.
+- **Not done**: booting from a local disk (boot type 20, `icon2_dcio_boot`) needs the AT hard disk controller, the floppy DMA path and a solo system disk; the UARTs and printer aren't modelled.
 

@@ -9,4 +9,6 @@ pub mod wd1002;
 pub mod keyboard;
 pub mod rtc;
 pub mod tms5220;
+pub mod fdc765;
+pub mod serial_rtc;
 pub mod wd33c93;

@@ -122,12 +122,13 @@ pub const ICON2_FIELDS: &[NvFieldSpec] = &[
     NvFieldSpec {
         name: "card",
         label: "Expansion card",
-        kind: NvKind::Select(&[("io", "I/O card (SCSI, serial, parallel)"), ("video", "Video card"), ("disk", "Disk card (doesn't boot yet)")]),
+        kind: NvKind::Select(&[("io", "I/O card (SCSI, serial, parallel)"), ("video", "Video card"), ("disk", "Disk card (floppy and hard disk ports, two serial)")]),
     },
     NvFieldSpec { name: "board", label: "Board", kind: NvKind::Select(&[("workstation", "Workstation"), ("fileserver", "Fileserver")]) },
     NvFieldSpec { name: "ram", label: "Memory", kind: NvKind::Select(&[("512", "512 KB"), ("1024", "1 MB")]) },
     NvFieldSpec { name: "keyboard", label: "Keyboard", kind: NvKind::Check },
     NvFieldSpec { name: "fpu", label: "Numeric co-processor", kind: NvKind::Check },
+    NvFieldSpec { name: "rtc", label: "Real-time clock", kind: NvKind::Check },
     NvFieldSpec { name: "scsi", label: "SCSI port", kind: NvKind::Check },
     NvFieldSpec { name: "serial1", label: "Serial port (1)", kind: NvKind::Check },
     NvFieldSpec { name: "serial2", label: "Serial port 2", kind: NvKind::Check },
@@ -147,7 +148,7 @@ pub const ICON2_FIELDS: &[NvFieldSpec] = &[
 pub const ICON2_GROUPS: &[(&str, &[&str])] = &[
     ("Board", &["card", "board", "boot-file"]),
     ("Network", &["node", "server"]),
-    ("Hardware", &["ram", "keyboard", "fpu"]),
+    ("Hardware", &["ram", "keyboard", "fpu", "rtc"]),
     ("Card ports", &["scsi", "serial1", "serial2", "parallel", "floppy-port", "hd-port", "hard-disk"]),
     ("Display", &["monitor", "background", "text"]),
     ("Identity", &["serial"]),
