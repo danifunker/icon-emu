@@ -62,6 +62,17 @@ if [ "${COURSEWARE_PHASE:-}" = copy ]; then
         disk "$img" cp "$p" "$TMP" "$(dirname "$p")" --replace >/dev/null
         echo "copied $p from $(basename "$img")"
     done
+    # The tour needs the window manager running before it starts: started
+    # by the tour itself it loads just after the tour's data, QNX moves that
+    # data as it grows, and the tour's window requests arrive as zeros (no
+    # window, no colours, no pointer; docs/ADMIN.md). start_appl waits for
+    # each command of an interface file, so a two-line script starts it in
+    # the background, then the tour's own launcher with ICON-LOOK's arguments.
+    printf '/sys/win_mgr &\n/oess/tourcntrl #1 #2 #3 #4\n' > "$work/tour_start"
+    disk "$TMP" put "$work/tour_start" /oess/tour_start --text --replace >/dev/null
+    disk "$TMP" chmod /oess/tour_start rwaem re re >/dev/null
+    printf '"ICON_LOOK\036swr QNX_R -ui -dbase +icon1 +gtask +speech $SNAP\036/cmds/stty -edit -echo\036!/cmds/sh /oess/tour_start $R_SPACE $U_TYPE $C_FILE $W_FILE\036' > "$work/tour_if"
+    disk "$TMP" put "$work/tour_if" /icon_look/if/tourcntrl --replace >/dev/null
     # The tour's sources and build files.
     for f in $(disk "$TMP" ls /oess/tour | awk '{sub("/$", "", $NF); print $NF}' | grep -E '\.[cho]$|^(makefile|makedb|mktour|tlink|dialog\.new)$'); do
         rmq "/oess/tour/$f"
@@ -113,7 +124,7 @@ fi
 export COURSEWARE_PHASE=copy CW_DISK1="$1" CW_DISK2="$2" CW_TOUR="$3"
 export EXTRA="$0" MENU_SOURCES="$2"
 export USERS="admin:password:4:255.255 teacher:password:2:2.1 student:password:1:2.2"
-# The tour, and Spectricon by the launcher that is on the disk
+# The tour (its interface file is written above), and Spectricon by the launcher that is on the disk
 # (/school_board/spectricon starts /spectricon/progs/CONTROL.EXE; the first
 # disk's menu named a spec.exe it did not have). Foodfare (tandoffexec) is
 # left out by itself: only an empty folder of it is on either disk.
