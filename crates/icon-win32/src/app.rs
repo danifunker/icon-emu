@@ -587,7 +587,7 @@ pub fn run() -> i32 {
     SCRIPT.with(|s| *s.borrow_mut() = script::Runner::from_env("ICON_WIN32_SCRIPT"));
     with(|s| {
         s.main.show();
-        s.main.refresh(&s.app);
+        refresh(s); // the first launch's wizard too
     });
     unsafe {
         SetTimer(main_hwnd(), TIMER_FRAME, TIMER_MS, None);

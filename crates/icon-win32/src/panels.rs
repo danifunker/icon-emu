@@ -219,12 +219,13 @@ impl NewNetworkWindow {
         let (w, _) = win::client_size(self.scroll);
         let mut flow = Flow::new(self.page, w);
         flow.y = flow.s(20);
-        flow.text("A new network: one LEXICON fileserver and its workstations on their own segment, or a solo ICON.", F::Body, Tone::Text);
+        win::set_text(self.hwnd, view.title);
+        flow.text(view.intro, F::Body, Tone::Text);
         flow.gap(8);
         crate::form::fields(&mut flow, app, &view.fields);
         let fdpi = flow.dpi;
     let s = |d| win::sc(fdpi, d);
-        let cancel = win::control(self.page, Kind::Button, "Cancel", newnet::CANCEL);
+        let cancel = win::control(self.page, Kind::Button, view.cancel, newnet::CANCEL);
         let create = win::control(self.page, Kind::DefaultButton, "Create", newnet::CREATE);
         let x = flow.x + s(144);
         win::place(cancel, x, flow.y, s(96), s(30));

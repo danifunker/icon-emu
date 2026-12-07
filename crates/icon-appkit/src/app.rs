@@ -137,6 +137,7 @@ fn start(mtm: MainThreadMarker) {
     #[allow(deprecated)]
     NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
     SCRIPT.with(|s| *s.borrow_mut() = script::Runner::from_env("ICON_APPKIT_SCRIPT"));
+    with(sync_windows); // the first launch's wizard
     run_effects(fx);
 }
 

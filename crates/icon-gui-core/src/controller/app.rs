@@ -128,7 +128,8 @@ pub enum AppAction {
     FilesGo(String),
     /// Expand or collapse a folder in the tree.
     FilesToggleFolder(String),
-    /// Fix Watcom Pascal's palette bug in `/util`'s programs.
+    /// Fix the programs the notice names: Watcom Pascal's in `/util`,
+    /// Adventure Ontario in `/oess`.
     FilesFixWatcom,
     /// Start copying the selected file or folder somewhere.
     FilesCopyStart,
@@ -197,7 +198,11 @@ pub enum AppAction {
     /// Open this network (every machine must be off).
     OpenNetwork(String),
     OpenNewNetwork,
+    /// Its window was closed. The first launch's question stays open: it is
+    /// asked again next time.
     CloseNewNetwork,
+    /// Its Cancel, or Skip: an answer.
+    CancelNewNetwork,
     /// The wizard's answers.
     NewNetworkSet { name: String, kind: usize, workstations: usize, disk: usize, ram_kb: u32 },
     NewNetworkPickDisk,
@@ -390,7 +395,7 @@ impl AppController {
             let _ = lib.save_prefs(&prefs);
             notes.extend(n);
         }
-        let prefs = lib.prefs();
+        let mut prefs = lib.prefs();
         let list = lib.list();
         let id = want
             .into_iter()
@@ -402,6 +407,7 @@ impl AppController {
                 let mut c = NetworkConfig::default();
                 c.network.name = Some("Default network".into());
                 let _ = lib.save(&id, &c);
+                prefs.set_up = false; // a stand-in: ask what it should be
                 id
             });
         let config = match lib.load(&id) {
@@ -481,6 +487,9 @@ impl AppController {
         };
         let mut fx: Vec<Effect> = notes.into_iter().map(Effect::Toast).collect();
         app.save_settings();
+        if !app.settings.set_up {
+            app.ask_first_network();
+        }
         app.load_rom(&mut fx);
         app.load_printouts();
         app.load_last_screens();
@@ -775,6 +784,7 @@ impl AppController {
             }
             AppAction::OpenNewNetwork
             | AppAction::CloseNewNetwork
+            | AppAction::CancelNewNetwork
             | AppAction::NewNetworkSet { .. }
             | AppAction::NewNetworkPickDisk
             | AppAction::RenameNetwork(_)
@@ -928,7 +938,7 @@ impl AppController {
             cmd::PREPARE_SOLO => AppAction::PrepareSolo,
             super::ids::newnet::PICK => AppAction::NewNetworkPickDisk,
             super::ids::newnet::CREATE => AppAction::CreateNetwork,
-            super::ids::newnet::CANCEL => AppAction::CloseNewNetwork,
+            super::ids::newnet::CANCEL => AppAction::CancelNewNetwork,
             cmd::FILES_OPEN => AppAction::FilesOpen(self.files()?.selected.clone()?),
             cmd::NVRAM_LOAD => AppAction::NvramLoad,
             cmd::NVRAM_SAVE => AppAction::NvramSave,
@@ -1845,6 +1855,7 @@ impl AppController {
             AppAction::OpenNetwork(_)
             | AppAction::OpenNewNetwork
             | AppAction::CloseNewNetwork
+            | AppAction::CancelNewNetwork
             | AppAction::NewNetworkSet { .. }
             | AppAction::NewNetworkPickDisk
             | AppAction::CreateNetwork
@@ -2524,6 +2535,7 @@ mod tests {
     fn networks_wizard_switch_rename_delete() {
         let dir = temp_dir("networks");
         let (mut a, _) = AppController::with_settings_file(dir.join("x"));
+        a.apply(AppAction::CancelNewNetwork); // past the first launch
         assert_eq!(a.networks().len(), 1);
         let first = a.network_id.clone();
 

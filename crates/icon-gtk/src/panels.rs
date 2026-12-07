@@ -182,14 +182,15 @@ impl NewNetworkWindow {
         page.set_margin_bottom(18);
         page.set_margin_start(18);
         page.set_margin_end(18);
-        page.append(&form::text("A new network: one LEXICON fileserver and its workstations on their own segment, or a solo ICON.", &[]));
+        self.window.set_title(Some(view.title));
+        page.append(&form::text(view.intro, &[]));
         let grid = form_grid();
         let mut row = 0;
         form::fields(&grid, &mut row, ctl, &view.fields);
         page.append(&grid);
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         buttons.set_halign(gtk::Align::End);
-        let cancel = button_with(None, "Cancel", newnet::CANCEL);
+        let cancel = button_with(None, view.cancel, newnet::CANCEL);
         let create = button_with(None, "Create", newnet::CREATE);
         create.add_css_class("suggested-action");
         set_enabled(create.upcast_ref(), &view.create, "");

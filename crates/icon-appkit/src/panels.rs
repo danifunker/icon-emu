@@ -226,7 +226,7 @@ pub struct NewNetworkWindow {
 
 impl NewNetworkWindow {
     pub fn new(mtm: MainThreadMarker, target: &Target) -> Self {
-        let (window, close) = window(mtm, NSSize::new(760.0, 460.0), "New Network", ids::newnet::WINDOW, 6);
+        let (window, close) = window(mtm, NSSize::new(760.0, 490.0), "New Network", ids::newnet::WINDOW, 6);
         window.makeKeyAndOrderFront(None);
         Self { window, target: target.retain(), _close: close, shown: None }
     }
@@ -240,14 +240,17 @@ impl NewNetworkWindow {
         let t = &*self.target;
         let col = stack(mtm, true, 14.0);
         col.setEdgeInsets(NSEdgeInsets { top: 20.0, left: 24.0, bottom: 20.0, right: 24.0 });
-        let h = label(mtm, "A new network: one LEXICON fileserver and its workstations on their own segment, or a solo ICON.", 13.0);
+        self.window.setTitle(&ns(view.title));
+        let h = objc2_app_kit::NSTextField::wrappingLabelWithString(&ns(view.intro), mtm);
+        h.setFont(Some(&NSFont::systemFontOfSize(13.0)));
+        h.setSelectable(false);
         h.setPreferredMaxLayoutWidth(680.0);
         col.addArrangedSubview(&h);
         for f in &view.fields {
             col.addArrangedSubview(&crate::form::field_row(mtm, t, app, f));
         }
         let buttons = stack(mtm, false, 10.0);
-        buttons.addArrangedSubview(&button(mtm, "Cancel", ids::newnet::CANCEL, t, sel!(act:)));
+        buttons.addArrangedSubview(&button(mtm, view.cancel, ids::newnet::CANCEL, t, sel!(act:)));
         let create = button(mtm, "Create", ids::newnet::CREATE, t, sel!(act:));
         create.setKeyEquivalent(&ns("\r"));
         create.setEnabled(view.create.is_yes());
