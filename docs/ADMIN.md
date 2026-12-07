@@ -214,6 +214,17 @@ After an unclean stop, run `chkfsys 1` (and `chkfsys 3` on a 64 MB disk). It sho
 
 In the browser, the hard disk is saved to browser storage every 5 seconds and again when the fileserver is switched off. **Download .img** makes a copy you can keep.
 
+## Sound
+
+An ICON2 has a sound chip of its own besides the speaker, and release 5.00 has demonstrations for it. Log in on an ICON2 as `root`:
+
+```
+cd /sound_demos
+demo
+```
+
+It plays a piece by Bach. For others, start the sound administrator first (`speech_stop`, then `sound_start`): `tgen all_tones` plays a scale up from C2. The scores, `bach` and `all_tones`, are text files. They work only on an ICON2; an original ICON has the speaker and the speech chip (below).
+
 ## Speech
 
 ICON workstations have a TI TMS5220C speech chip; the emulator plays it through the page's sound. Fileservers have none. The Speech Administrator (`/sys/speech`) starts automatically on a workstation.

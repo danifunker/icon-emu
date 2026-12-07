@@ -91,8 +91,13 @@ pub struct Board {
     /// Sound (docs/icon2_hardware.md §16): the sample clock's next tick and
     /// its request to DMA channel 0, the DAC (F7E8) and speaker (F7E0 bit
     /// 4) levels, and their changes (cycle, level) not yet rendered.
+    /// When the sample clock next ticks, in 1/65536ths of a cycle.
     snd_next_at: u64,
     pub snd_drq: bool,
+    /// The PC speaker, once a DOS program has used it.
+    pc_speaker: Option<PcSpeaker>,
+    /// The sample to play at the next tick of the sample clock.
+    snd_latch: Option<u16>,
     dac: f32,
     snd_events: Vec<(u64, f32)>,
     audio_cursor: u64,
@@ -180,6 +185,7 @@ pub const KBD_DATA: u16 = 0xF7F2;
 /// the clock's period, F7E8 the DAC (a word, by DMA
 /// channel 0). docs/icon2_hardware.md §16.
 pub const SOUND_CTL: u16 = 0xF7E0;
+pub const SOUND_PRESCALE: u16 = 0xF7E2;
 pub const SOUND_PERIOD: u16 = 0xF7E4;
 pub const SOUND_DAC: u16 = 0xF7E8;
 /// A frame: 1/60 s.
@@ -326,7 +332,7 @@ pub const NET_CONTROL: u16 = 0xF7F8;
 impl Board {
     pub fn new(rom: Vec<u8>) -> Self {
         assert_eq!(rom.len(), ROM_SIZE, "an ICON2 ROM is 32 KB");
-        Self { ram: vec![0; RAM_TOP as usize], rom, arcnet: Com9026::default(), ports: HashMap::new(), port_log: Vec::new(), cycles: 0, node_reg: 0, kbd_queue: Default::default(), kbd_byte: None, kbd_next_at: 0, motion: (0, 0), settle_at: None, motion_rest: (0, 0), keys_down: Vec::new(), kbd_sending: false, kbd_last: 0, kbd_cmd: 0, kbd_xt: false, kbd_raw_left: 0, kbd_sent: Default::default(), rtc: crate::devices::rtc::Msm5832::new(0), rtc_reg: 0, rtc_data: 0, variant: Variant::default(), scsi: Default::default(), fdc: Default::default(), serial_rtc: Default::default(), atdisk: None, last_pc: (0, 0), disk_cmd_pcs: Vec::new(), trap_ctl: 0, traps: Vec::new(), trap_nmi: false, frame_flag: false, frame_next_at: 0, pc_pixels: false, snd_next_at: 0, snd_drq: false, dac: 0.0, snd_events: Vec::new(), audio_cursor: 0, audio_level_at_cursor: 0.0, audio_dc: 0.0, audio_prev: 0.0, cga_dirty: true, trap_log: Default::default() }
+        Self { ram: vec![0; RAM_TOP as usize], rom, arcnet: Com9026::default(), ports: HashMap::new(), port_log: Vec::new(), cycles: 0, node_reg: 0, kbd_queue: Default::default(), kbd_byte: None, kbd_next_at: 0, motion: (0, 0), settle_at: None, motion_rest: (0, 0), keys_down: Vec::new(), kbd_sending: false, kbd_last: 0, kbd_cmd: 0, kbd_xt: false, kbd_raw_left: 0, kbd_sent: Default::default(), rtc: crate::devices::rtc::Msm5832::new(0), rtc_reg: 0, rtc_data: 0, variant: Variant::default(), scsi: Default::default(), fdc: Default::default(), serial_rtc: Default::default(), atdisk: None, last_pc: (0, 0), disk_cmd_pcs: Vec::new(), trap_ctl: 0, traps: Vec::new(), trap_nmi: false, frame_flag: false, frame_next_at: 0, pc_pixels: false, snd_next_at: 0, snd_drq: false, pc_speaker: None, snd_latch: None, dac: 0.0, snd_events: Vec::new(), audio_cursor: 0, audio_level_at_cursor: 0.0, audio_dc: 0.0, audio_prev: 0.0, cga_dirty: true, trap_log: Default::default() }
     }
 }
 
@@ -412,6 +418,13 @@ impl Board {
         self.trap_log.push_back((port, read, data, self.last_pc));
         if self.traps.len() < TRAP_MAX {
             self.traps.push((port, 0x80 | status, data));
+        }
+        // Not a read, nor a write to memory.
+        if status & 0x60 == 0 && matches!(port, 0x42 | 0x43 | 0x61) {
+            let v = if port & 1 != 0 && status & 0x10 != 0 { (data >> 8) as u8 } else { data as u8 };
+            let now = self.cycles;
+            self.pc_speaker.get_or_insert_default().write(port, v, now);
+            self.sound_changed();
         }
         if self.ports.get(&TRAP_NMI_ENABLE).copied().unwrap_or(0) & 2 != 0 {
             self.trap_nmi = true;
@@ -572,7 +585,12 @@ impl CpuBus for Board {
         }
         match port {
             TRAP_CTL => self.trap_ctl = (self.trap_ctl & 0xFF00) | val as u16,
-            TRAP_CTL_HI => self.trap_ctl = (self.trap_ctl & 0x00FF) | (val as u16) << 8,
+            TRAP_CTL_HI => {
+                self.trap_ctl = (self.trap_ctl & 0x00FF) | (val as u16) << 8;
+                if val & 1 == 0 && self.pc_speaker.take().is_some() {
+                    self.sound_changed(); // DOS has ended
+                }
+            }
             INT1_SOURCE => {
                 self.frame_flag = false;
                 return;
@@ -582,10 +600,11 @@ impl CpuBus for Board {
                 let before = self.ports.get(&SOUND_CTL).copied().unwrap_or(0);
                 self.ports.insert(port, val);
                 if val & 1 != 0 && before & 1 == 0 {
-                    self.snd_next_at = self.cycles + self.sample_period();
+                    self.snd_next_at = (self.cycles << 16) + self.sample_period();
                 }
                 if val & 1 == 0 {
                     self.snd_drq = false;
+                    self.snd_latch = None;
                     self.dac = 0.0;
                 }
                 self.sound_changed();
@@ -775,6 +794,59 @@ pub fn ppm_line_doubled(rgba: &[u8]) -> Vec<u8> {
         ppm.extend_from_slice(&rgb);
     }
     ppm
+}
+
+/// The PC speaker, as a DOS program under QDOS drives it: the PIT's channel
+/// 2 (ports 42h and 43h) and port 61h, whose accesses trap. QDOS's xtm plays
+/// it on the ICON2's own sound hardware, and not well: nothing below 73 Hz,
+/// the tone starts afresh at every change of pitch, and it stops while xtm
+/// copies the DOS screen (docs/icon2_hardware.md §16). icon-emu plays what
+/// the program asked for instead, while xtm's trapping is on.
+#[derive(Default)]
+struct PcSpeaker {
+    /// Port 61h: bit 0 the PIT's gate, bit 1 the speaker.
+    port61: u8,
+    /// The divisor's low byte, waiting for the high one.
+    low: Option<u8>,
+    /// 0 until one is loaded.
+    divisor: u32,
+    /// The PIT's output, and when it next changes.
+    out: bool,
+    next_at: u64,
+}
+
+impl PcSpeaker {
+    /// CPU clocks of half a period: the PIT's clock is the CPU's / 6.
+    /// None: not counting, or too high to hear.
+    fn half(&self) -> Option<u64> {
+        (self.port61 & 1 != 0 && self.divisor >= 60).then_some(self.divisor as u64 * 3)
+    }
+
+    fn write(&mut self, port: u16, v: u8, now: u64) {
+        let was_counting = self.half().is_some();
+        match port {
+            0x61 => self.port61 = v,
+            0x43 if v >> 6 == 2 => (self.low, self.divisor, self.out) = (None, 0, true),
+            0x42 => match self.low.take() {
+                None => self.low = Some(v),
+                // While it counts, a new divisor waits for the next change.
+                Some(l) => self.divisor = match (v as u32) << 8 | l as u32 {
+                    0 => 0x10000,
+                    d => d,
+                },
+            },
+            _ => {}
+        }
+        match self.half() {
+            Some(h) if !was_counting => (self.out, self.next_at) = (true, now + h),
+            None => self.out = true,
+            _ => {}
+        }
+    }
+
+    fn level(&self) -> f32 {
+        if self.port61 & 2 != 0 && self.out { 0.5 } else { -0.5 }
+    }
 }
 
 impl Board {
@@ -1008,44 +1080,68 @@ impl Board {
         self.kbd_byte.is_some() || self.frame_flag
     }
 
-    /// CPU cycles between samples: F7E4 ticks of the sound clock, the CPU
-    /// clock / 6 (1.193182 MHz, as a PC's timer) [I: the pitch xtm's tables
-    /// then give is the PC's, to 1%]. F7E2 (xtm: 0Fh) and F7E6 (xtm: twice
-    /// F7E4) are not understood. 0 = stopped.
+    /// CPU cycles between samples, in 1/65536ths: the 20 MHz sound clock
+    /// divided by F7E2 + 1 and by F7E4 + 1, as release 5.00's sound_admin
+    /// sets them (19 and 82 for its 12000 samples a second).
     fn sample_period(&self) -> u64 {
-        self.ports.get(&SOUND_PERIOD).copied().unwrap_or(0) as u64 * 6
+        let by = |p: u16| self.ports.get(&p).copied().unwrap_or(0) as u64 + 1;
+        ((by(SOUND_PRESCALE) * by(SOUND_PERIOD) * crate::machine::CPU_HZ as u64) << 16) / 20_000_000
     }
 
     /// The sample clock: while F7E0 bit 0 is set, it asks DMA channel 0
     /// for the next sample.
     fn service_sound(&mut self) {
-        if self.ports.get(&SOUND_CTL).copied().unwrap_or(0) & 1 == 0 || self.cycles < self.snd_next_at {
+        while let Some(p) = &mut self.pc_speaker {
+            let Some(half) = p.half().filter(|_| self.cycles >= p.next_at) else { break };
+            let at = p.next_at;
+            p.out = !p.out;
+            p.next_at += half;
+            self.sound_changed_at(at);
+        }
+        if self.ports.get(&SOUND_CTL).copied().unwrap_or(0) & 1 == 0 || self.cycles < self.snd_next_at >> 16 {
             return;
         }
         let period = self.sample_period();
-        if period == 0 {
-            return;
+        // One instruction (a long REP MOVS) can take several samples' time.
+        while self.cycles >= self.snd_next_at >> 16 {
+            // The sample that came since the last tick plays now.
+            if let Some(w) = self.snd_latch.take() {
+                self.dac = w as i16 as f32 / 32768.0;
+                self.sound_changed_at(self.snd_next_at >> 16);
+            }
+            self.snd_drq = true;
+            self.snd_next_at += period;
         }
-        self.snd_drq = true;
-        self.snd_next_at = (self.snd_next_at + period).max(self.cycles + 1);
     }
 
-    /// A word for the DAC: signed, full scale 8000h.
+    /// A word for the DAC: signed, full scale 8000h. With the sample clock
+    /// running it plays at the next tick, so the samples stay evenly spaced.
     fn dac_sample(&mut self, w: u16) {
         self.snd_drq = false;
+        if self.ports.get(&SOUND_CTL).copied().unwrap_or(0) & 1 != 0 {
+            self.snd_latch = Some(w);
+            return;
+        }
         self.dac = w as i16 as f32 / 32768.0;
         self.sound_changed();
     }
 
     fn sound_level(&self) -> f32 {
+        if let Some(p) = &self.pc_speaker {
+            return p.level();
+        }
         let spk = if self.ports.get(&SOUND_CTL).copied().unwrap_or(0) & 0x10 != 0 { 0.5 } else { -0.5 };
         self.dac + spk
     }
 
     fn sound_changed(&mut self) {
+        self.sound_changed_at(self.cycles);
+    }
+
+    fn sound_changed_at(&mut self, at: u64) {
         if self.snd_events.len() < 1 << 18 {
             let l = self.sound_level();
-            self.snd_events.push((self.cycles, l));
+            self.snd_events.push((at, l));
         }
     }
 
@@ -1093,6 +1189,8 @@ impl Board {
         self.snd_events.clear();
         self.audio_cursor = self.cycles;
         self.audio_level_at_cursor = self.sound_level();
+        // From rest at this level: no pop.
+        (self.audio_prev, self.audio_dc) = (self.audio_level_at_cursor, 0.0);
     }
 
     /// Start a frame every 1/60 s: the frame interrupt.
@@ -1349,26 +1447,61 @@ mod tests {
         assert_eq!(b.ram[fb as usize], 0x80);
     }
 
-    /// The sample clock asks DMA channel 0 for a word every F7E4 x 6 cycles
-    /// while F7E0 bit 0 is set; the word goes to the DAC.
+    /// The sample clock asks DMA channel 0 for a word at 20 MHz / (F7E2 + 1)
+    /// / (F7E4 + 1) while F7E0 bit 0 is set; the word goes to the DAC.
     #[test]
     fn the_sound_clock_requests_samples_for_the_dac() {
         let mut b = Board::new(BUNDLED_ROM.to_vec());
-        b.io_write8(SOUND_PERIOD, 100);
+        b.io_write8(SOUND_PRESCALE, 19); // 1 MHz
+        b.io_write8(SOUND_PERIOD, 99); // 10 kHz: 715.9 cycles
         b.io_write8(SOUND_CTL, 1);
-        b.cycles += 599;
+        b.cycles += 714;
         b.service_sound();
         assert!(!b.snd_drq);
-        b.cycles += 1;
+        b.cycles += 2;
         b.service_sound();
         assert!(b.snd_drq);
         b.io_write16(SOUND_DAC, 0x4000);
         assert!(!b.snd_drq);
-        assert_eq!(b.dac, 0.5);
+        b.cycles += 716;
+        b.service_sound();
+        assert_eq!(b.dac, 0.5, "played at the next tick");
         b.io_write8(SOUND_CTL, 0);
         b.cycles += 10_000;
         b.service_sound();
         assert!(!b.snd_drq, "stopped");
+    }
+
+    /// A DOS program's PC speaker: the PIT's tone at its own pitch, however
+    /// low, the speaker bit by itself, and the ICON2's sound afterwards.
+    #[test]
+    fn the_pc_speaker_plays_what_dos_programs_ask() {
+        let mut b = Board::new(BUNDLED_ROM.to_vec());
+        b.audio_restart();
+        b.io_write16(TRAP_CTL, 0x0102);
+        let hz = |b: &mut Board, divisor: u16| {
+            b.io_write8(0x43, 0xB6);
+            b.io_write8(0x42, divisor as u8);
+            b.io_write8(0x42, (divisor >> 8) as u8);
+            b.io_write8(0x61, 3);
+            b.take_audio(22_050);
+            for _ in 0..71_590 {
+                b.cycles += 100;
+                b.service_sound();
+            }
+            let a = b.take_audio(22_050);
+            a.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count()
+        };
+        assert!((439..=441).contains(&hz(&mut b, 2712)));
+        assert!((29..=31).contains(&hz(&mut b, 39773)), "below what xtm can play");
+        b.io_write8(0x61, 0);
+        assert_eq!(b.sound_level(), -0.5);
+        b.io_write8(0x61, 2);
+        assert_eq!(b.sound_level(), 0.5);
+        b.io_write8(SOUND_CTL, 0);
+        assert_eq!(b.sound_level(), 0.5, "what xtm makes of it is not heard");
+        b.io_write16(TRAP_CTL, 0);
+        assert_eq!(b.sound_level(), -0.5);
     }
 
     /// After `F0 01` the keyboard sends XT scan codes; `F0 04` ends it.
