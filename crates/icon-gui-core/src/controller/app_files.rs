@@ -296,6 +296,12 @@ impl AppController {
                         ));
                     }
                 }
+                if f.path == "/oess" && view.problem.is_none() {
+                    let mut img = self.disk_bytes(src.kind).unwrap_or_default();
+                    if qfiles::adventure_unfixed(&mut img, src.offset).unwrap_or(false) {
+                        view.watcom = Some("ao.exe (Adventure Ontario, 1991) stops at an empty box on an ICON2 when you answer a question: it divides by zero, which only the original ICON's system lets pass. Fix changes 9 bytes, keeping permissions and dates.".into());
+                    }
+                }
             }
         }
         if let Some(c) = &f.copy {
@@ -485,12 +491,15 @@ impl AppController {
                 self.refresh_files();
             }
             AppAction::FilesFixWatcom => {
+                // The notice is about the folder shown: /oess or /util.
+                let oess = self.files.as_ref().is_some_and(|f| f.path == "/oess");
                 let mut fixed = Vec::new();
                 if self.edit_volume(fx, "fix the programs", |img, offset| {
-                    fixed = qfiles::fix_watcom(img, offset).map_err(qerr)?;
+                    fixed = if oess { qfiles::fix_adventure(img, offset).map_err(qerr)?.into_iter().collect() } else { qfiles::fix_watcom(img, offset).map_err(qerr)? };
                     Ok(())
                 }) {
-                    fx.push(Effect::Toast(format!("Fixed {}: the screen shows again.", fixed.join(", "))));
+                    let now = if oess { "Adventure Ontario works on an ICON2 too" } else { "the screen shows again" };
+                    fx.push(Effect::Toast(format!("Fixed {}: {now}.", fixed.join(", "))));
                 }
             }
             AppAction::FilesCopyStart => {

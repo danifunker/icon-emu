@@ -414,6 +414,49 @@ pub fn fix_watcom(image: &mut Vec<u8>, offset: u64) -> qnx2fs::Result<Vec<String
     Ok(paths)
 }
 
+// ---- Adventure Ontario on an ICON2
+//
+// The game (First Course, 1991) wraps its message boxes to 40 / (2 * size)
+// characters, and asks for size 0. The ICON's kernel answers the divide error
+// by going on with AX as it was, the 40, which is the width it wants. The
+// ICON2's kernel (5.00, int 0 at kern:8690) loses AX, so the wrapping never
+// ends: the box stays empty and the game writes over all its memory. 40 >> size
+// is the same for sizes 1 and 2, and 40 for 0.
+
+/// The game, where its own programs and ICON-LOOK look for it.
+const ADVENTURE: &str = "/oess/ao.exe";
+/// `mov ax,40; mov cx,[bp+10h]`, then `shl cx,1; cwd; push cx; mov cx,cx; idiv cx; pop cx`, then `push ax`.
+const ADVENTURE_BUG: [u8; 16] = [0xB8, 0x28, 0x00, 0x8B, 0x4E, 0x10, 0xD1, 0xE1, 0x99, 0x51, 0x8B, 0xC9, 0xF7, 0xF9, 0x59, 0x50];
+/// The same with `shr ax,cl` and NOPs in the middle.
+const ADVENTURE_FIX: [u8; 16] = [0xB8, 0x28, 0x00, 0x8B, 0x4E, 0x10, 0xD3, 0xE8, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x50];
+
+fn adventure_bug(data: &[u8]) -> Option<usize> {
+    data.windows(ADVENTURE_BUG.len()).position(|w| w == ADVENTURE_BUG)
+}
+
+/// Whether the volume has Adventure Ontario with its divide by zero.
+pub fn adventure_unfixed(image: &mut Vec<u8>, offset: u64) -> qnx2fs::Result<bool> {
+    let mut vol = open(image, offset)?;
+    let Ok(e) = vol.lookup(ADVENTURE) else { return Ok(false) };
+    Ok(!e.is_dir && e.size < 1 << 20 && adventure_bug(&vol.read_file(&e, usize::MAX)?).is_some())
+}
+
+/// Fix Adventure Ontario's divide by zero, keeping the file's permissions,
+/// owner and date. Returns the path if it changed it.
+pub fn fix_adventure(image: &mut Vec<u8>, offset: u64) -> qnx2fs::Result<Option<String>> {
+    if !adventure_unfixed(image, offset)? {
+        return Ok(None);
+    }
+    let mut vol = open(image, offset)?;
+    let e = vol.lookup(ADVENTURE)?;
+    let mut data = vol.read_file(&e, usize::MAX)?;
+    let Some(at) = adventure_bug(&data) else { return Ok(None) };
+    data[at..at + ADVENTURE_FIX.len()].copy_from_slice(&ADVENTURE_FIX);
+    let keep = qnx2fs::NewEntry { mtime: e.modified(), ..qnx2fs::NewEntry::like(&e) };
+    vol.replace(ADVENTURE, &data, &keep)?;
+    Ok(Some(ADVENTURE.to_string()))
+}
+
 /// Files and folders inside the folder at `path` (not counting it).
 pub fn count_tree<D: std::io::Read + std::io::Seek>(vol: &mut Volume<D>, path: &str) -> qnx2fs::Result<(usize, usize)> {
     let (mut files, mut dirs) = (0, 0);
@@ -510,6 +553,31 @@ mod tests {
         assert!(vol.lookup("/a").is_err());
         assert!(vol.free_blocks() > free);
         assert!(remove_tree(&mut vol, "/").is_err());
+        assert!(vol.check().unwrap().is_clean());
+    }
+
+    #[test]
+    fn adventure_ontarios_divide_by_zero_is_fixed_once_and_dates_kept() {
+        let mut prog = vec![0x90u8; 700];
+        prog.extend_from_slice(&ADVENTURE_BUG);
+        prog.push(0xC3);
+        let mut img = Disk::formatted_floppy_640k();
+        assert!(!adventure_unfixed(&mut img, 0).unwrap());
+        {
+            let mut vol = open(&mut img, 0).unwrap();
+            vol.set_clock(670_000_000); // 1991
+            vol.mkdir("/oess", &NewEntry::default()).unwrap();
+            vol.put("/oess/ao.exe", &prog, &NewEntry { mode: Some(0o555), ..Default::default() }).unwrap();
+        }
+        let before = open(&mut img, 0).unwrap().lookup("/oess/ao.exe").unwrap();
+        assert_eq!(fix_adventure(&mut img, 0).unwrap().as_deref(), Some("/oess/ao.exe"));
+        assert_eq!(fix_adventure(&mut img, 0).unwrap(), None);
+        let mut vol = open(&mut img, 0).unwrap();
+        let after = vol.lookup("/oess/ao.exe").unwrap();
+        assert_eq!(after.attributes(), before.attributes());
+        assert_eq!(after.modified(), before.modified());
+        let data = vol.get("/oess/ao.exe").unwrap();
+        assert_eq!((data.len(), &data[700..716]), (prog.len(), &ADVENTURE_FIX[..]));
         assert!(vol.check().unwrap().is_clean());
     }
 

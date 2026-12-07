@@ -47,6 +47,8 @@ const USAGE: &str = "icon-cli disk IMAGE [--part N] COMMAND
                                      between releases; a 5.00 disk boots as it is
   fix-watcom                         fix Watcom Pascal 3.00 programs (wedit, pascal_m) that
                                      blank the screen on system 4.10 (keeps dates, permissions)
+  fix-adventure                      fix Adventure Ontario (/oess/ao.exe), which stops at an
+                                     empty box on an ICON2 (keeps dates, permissions)
 
 IMAGE is a diskette or hard-disk image; --part picks a hard-disk partition
 (default the first QNX one). Changes are written back to IMAGE. --text converts
@@ -198,7 +200,7 @@ fn run(argv: Vec<String>) -> Result<(), String> {
     }
     let off = files::select(&img, part)?;
     let get_is_dir = cmd == "get" && pos.get(2).is_some_and(|p| files::open(&mut img.clone(), off).ok().and_then(|mut v| v.lookup(p).ok()).is_some_and(|x| x.is_dir));
-    if padded && matches!(cmd.as_str(), "put" | "mkdir" | "rm" | "chown" | "chmod" | "rdf" | "fix-watcom") {
+    if padded && matches!(cmd.as_str(), "put" | "mkdir" | "rm" | "chown" | "chmod" | "rdf" | "fix-watcom" | "fix-adventure") {
         return Err("this image stores padding heads; save a plain copy first (the web page's Download image does), then edit that".into());
     }
     let e = |x: qnx2fs::Error| x.to_string();
@@ -328,6 +330,13 @@ fn run(argv: Vec<String>) -> Result<(), String> {
                 changed = true;
             }
         }
+        "fix-adventure" => match files::fix_adventure(&mut img, off).map_err(e)? {
+            None => println!("nothing to fix: no /oess/ao.exe with the divide by zero"),
+            Some(path) => {
+                println!("fixed: {path}");
+                changed = true;
+            }
+        },
         "check" => {
             let r = files::open(&mut img, off).and_then(|mut v| v.check()).map_err(e)?;
             for i in r.errors.iter().chain(r.warnings.iter().filter(|w| !w.debug)) {

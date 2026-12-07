@@ -316,6 +316,20 @@ pub fn fix_watcom(image: Vec<u8>, offset: f64) -> Result<Vec<u8>, JsError> {
     Ok(img)
 }
 
+/// Whether /oess/ao.exe is Adventure Ontario with its divide by zero (it hangs on an ICON2).
+#[wasm_bindgen]
+pub fn adventure_unfixed(image: &[u8], offset: f64) -> bool {
+    files::adventure_unfixed(&mut image.to_vec(), offset as u64).unwrap_or(false)
+}
+
+/// Fix it (see `icon_core::files::fix_adventure`); returns the changed image.
+#[wasm_bindgen]
+pub fn fix_adventure(image: Vec<u8>, offset: f64) -> Result<Vec<u8>, JsError> {
+    let mut img = image;
+    files::fix_adventure(&mut img, offset as u64).map_err(js_err)?;
+    Ok(img)
+}
+
 /// How many files and folders are inside a folder, as JSON `{"files", "folders"}`.
 #[wasm_bindgen]
 pub fn disk_count(image: &[u8], offset: f64, path: &str) -> Result<String, JsError> {

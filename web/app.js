@@ -1,7 +1,7 @@
 import init, {
   Network, blank_hard_disk_10mb, blank_floppy_640k,
   disk_volumes, disk_view, disk_read, disk_put, disk_mkdir, disk_remove, disk_count, disk_copy, qnx_name, normalize_hard_disk,
-  text_open, text_save, watcom_unfixed, fix_watcom, nvram_decode, nvram_set,
+  text_open, text_save, watcom_unfixed, fix_watcom, adventure_unfixed, fix_adventure, nvram_decode, nvram_set,
   printout_pdf, printout_preview, printout_pages, printout_progress,
 } from "./pkg/icon_web.js";
 
@@ -1101,13 +1101,24 @@ function frefresh() {
   if (fl.sel) fselect(fl.sel);
   // Watcom Pascal 3.00 (1987) blanks the screen on system 4.10: offer the one-byte fix.
   const broken = fl.path === "/util" ? JSON.parse(watcom_unfixed(fimage(fl.src), fl.src.offset)) : [];
-  $("files-notice").hidden = broken.length === 0;
+  // Adventure Ontario (1991) divides by zero, which hangs it on an ICON2.
+  const adventure = fl.path === "/oess" && adventure_unfixed(fimage(fl.src), fl.src.offset);
+  $("files-notice").hidden = broken.length === 0 && !adventure;
+  if (adventure) {
+    $("fn-text").textContent = "ao.exe (Adventure Ontario, 1991) stops at an empty box on an ICON2 when you answer a question: it divides by zero, which only the original ICON's system lets pass. Fix changes 9 bytes, keeping permissions and dates.";
+  }
   if (broken.length) {
     $("fn-text").textContent = `${broken.map((p) => p.split("/").pop()).join(" and ")} (Watcom Pascal 3.00, 1987) ${broken.length === 1 ? "shows" : "show"} a blank blue screen on ICON system 4.10, whose kernel stores the screen colours differently. Fix changes one byte, keeping permissions and dates.`;
   }
 }
 $("fn-fix").addEventListener("click", () => {
   try {
+    if (fl.path === "/oess") {
+      fedit((img) => fix_adventure(img, fl.src.offset));
+      frefresh();
+      fstatus("Fixed /oess/ao.exe: Adventure Ontario works on an ICON2 too.");
+      return;
+    }
     const before = JSON.parse(watcom_unfixed(fimage(fl.src), fl.src.offset));
     fedit((img) => fix_watcom(img, fl.src.offset));
     frefresh();
