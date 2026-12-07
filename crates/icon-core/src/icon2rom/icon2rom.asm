@@ -133,6 +133,11 @@ start:
         mov al, 02h             ; receiver off
         out dx, al
 
+        mov si, msg_waiting
+        test byte [v_loaders], 1
+        jz .say
+        mov si, msg_disk
+.say:   call say
         test byte [v_loaders], 1
         jz request
 disk_only:                      ; the network is disabled: the hard disk or nothing
@@ -145,8 +150,8 @@ request:
         call send_request
         call arm_receive
 .wait:
-        mov cx, 0               ; about 0.3 s of polling before asking again
-        mov bx, 8
+        mov cx, 0               ; about 1 s of polling before asking again
+        mov bx, 3
 .poll:
         mov dx, NET_STATUS
         in al, dx
@@ -156,7 +161,7 @@ request:
         dec bx
         jnz .poll
         inc byte [v_attempt]
-        ; No server has answered for about 3 s: try the hard disk, if enabled.
+        ; No server has answered for about 10 s: try the hard disk, if enabled.
         cmp byte [v_got], 0
         jne request
         inc byte [v_tries]
@@ -168,7 +173,6 @@ request:
         call disk_boot          ; returns when it can't boot the disk
         jmp request
 .got:
-        mov byte [v_got], 1
         call take_reply         ; CF = 1 when the whole image is in
         jc boot
         call arm_receive
@@ -182,6 +186,84 @@ boot:
         mov es, cx
         xor cx, cx
         jmp far [v_entry]
+
+; ---- What the ROM is doing, in the middle of the screen: a fileserver takes
+; half a minute to start, and a black screen looks like a dead machine. Mode
+; 0, in the place the kernel's own screen will be, in its console's colours
+; (NVRAM words 15 and 16). SI = the text in CS, ending in 0; the texts are 30
+; characters, so one covers another. Keeps DS and ES.
+SCREEN_SEG  equ 0A530h          ; the palette; the picture is 20h bytes on
+TEXT_AT     equ 20h + 116 * 80 + 25
+say:
+        push es
+        mov ax, SCREEN_SEG
+        mov es, ax
+        mov ax, [cs:NVRAM_AT + 15 * 2]
+        mov [es:0], ax
+        mov ax, [cs:NVRAM_AT + 16 * 2]
+        mov [es:2], ax
+        mov dx, 0F708h
+        mov ax, SCREEN_SEG
+        out dx, ax
+        mov di, TEXT_AT
+.char:
+        mov al, [cs:si]
+        inc si
+        or al, al
+        jz .done
+        mov bx, font            ; find its glyph; the first is the space
+        mov cx, FONT_CHARS
+.find:
+        cmp al, [cs:bx]
+        je .draw
+        add bx, 9
+        loop .find
+        mov bx, font
+.draw:
+        push di
+        mov cx, 8
+.row:
+        inc bx
+        mov al, [cs:bx]
+        stosb
+        add di, 79
+        loop .row
+        pop di
+        inc di
+        jmp .char
+.done:
+        pop es
+        ret
+
+msg_waiting db 'Waiting for the fileserver... ', 0
+msg_loading db 'Loading from the fileserver...', 0
+msg_disk    db 'Starting from the hard disk...', 0
+
+; The characters those use, 8 x 8, leftmost pixel in bit 0 as the ICON2 has
+; it (from font8x8, public domain).
+font:
+        db ' ', 000h, 000h, 000h, 000h, 000h, 000h, 000h, 000h
+        db '.', 000h, 000h, 000h, 000h, 000h, 00Ch, 00Ch, 000h
+        db 'L', 00Fh, 006h, 006h, 006h, 046h, 066h, 07Fh, 000h
+        db 'S', 01Eh, 033h, 007h, 00Eh, 038h, 033h, 01Eh, 000h
+        db 'W', 063h, 063h, 063h, 06Bh, 07Fh, 077h, 063h, 000h
+        db 'a', 000h, 000h, 01Eh, 030h, 03Eh, 033h, 06Eh, 000h
+        db 'd', 038h, 030h, 030h, 03Eh, 033h, 033h, 06Eh, 000h
+        db 'e', 000h, 000h, 01Eh, 033h, 03Fh, 003h, 01Eh, 000h
+        db 'f', 01Ch, 036h, 006h, 00Fh, 006h, 006h, 00Fh, 000h
+        db 'g', 000h, 000h, 06Eh, 033h, 033h, 03Eh, 030h, 01Fh
+        db 'h', 007h, 006h, 036h, 06Eh, 066h, 066h, 067h, 000h
+        db 'i', 00Ch, 000h, 00Eh, 00Ch, 00Ch, 00Ch, 01Eh, 000h
+        db 'k', 007h, 006h, 066h, 036h, 01Eh, 036h, 067h, 000h
+        db 'l', 00Eh, 00Ch, 00Ch, 00Ch, 00Ch, 00Ch, 01Eh, 000h
+        db 'm', 000h, 000h, 033h, 07Fh, 07Fh, 06Bh, 063h, 000h
+        db 'n', 000h, 000h, 01Fh, 033h, 033h, 033h, 033h, 000h
+        db 'o', 000h, 000h, 01Eh, 033h, 033h, 033h, 01Eh, 000h
+        db 'r', 000h, 000h, 03Bh, 06Eh, 066h, 006h, 00Fh, 000h
+        db 's', 000h, 000h, 03Eh, 003h, 01Eh, 030h, 01Fh, 000h
+        db 't', 008h, 00Ch, 03Eh, 00Ch, 00Ch, 02Ch, 018h, 000h
+        db 'v', 000h, 000h, 033h, 033h, 033h, 01Eh, 00Ch, 000h
+FONT_CHARS  equ ($ - font) / 9
 
 ; ---- Hard-disk boot (the Disk card's AT disk), as the ICON ROM boots its
 ; WD1002 disk: sector 0 holds the ICON drive record (+10h = 2, 55AA at the
@@ -390,6 +472,14 @@ take_reply:
         mov bx, [si + 9]        ; block
         cmp bx, 1024
         jae .ignore
+        cmp byte [es:v_got], 0
+        jne .known
+        mov byte [es:v_got], 1  ; the first reply
+        pusha
+        mov si, msg_loading
+        call say
+        popa
+.known:
         cmp word [si + 11], 0   ; last?
         je .notlast
         mov [es:v_last], bx
