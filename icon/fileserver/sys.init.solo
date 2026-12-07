@@ -123,8 +123,7 @@ if eq #? 0000 goto Workstation
 :icon_fs
     "ICON FILESERVER
     mount disk 2 /drivers/fd
-    /sys/machine_test +m
-    if ge #? 0400 /sys/add_cache n=35
+    "SOLO: NO DISK CACHE (ADD_CACHE N=35, 300K): ICON-LOOK NEEDS THE MEMORY
     "TEST IF CLUSTER OR STORAGE: 1 = CLUSTER FS, 2 = STORAGE FS
     /sys/machine_test +f
     if eq #? 0001 then
