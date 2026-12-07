@@ -3,6 +3,7 @@ target/
 !/web/icons/*.png
 !/crates/icon-appkit/assets/AppIcon.png
 !/crates/icon-gtk/assets/icon-*.png
+!/docs/guide/images/*.png
 /roms/
 /disks/*
 !/disks/hd64-factory.bin
