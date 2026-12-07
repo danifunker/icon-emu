@@ -39,6 +39,8 @@ pub struct Settings {
     /// The capture notice has been shown and answered once.
     #[serde(default)]
     pub capture_explained: bool,
+    /// The user has answered what to set up (`Prefs::set_up`).
+    pub set_up: bool,
     /// Screenshots get a bar with the machine's name and the time.
     pub screenshot_stamp: bool,
 }
@@ -110,6 +112,7 @@ impl Default for Settings {
             printer_online: true,
             print_look: PrintLook::default(),
             capture_explained: false,
+            set_up: true,
             screenshot_stamp: true,
         }
     }

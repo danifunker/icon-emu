@@ -57,6 +57,8 @@ fn disk_choices(kind: usize) -> &'static [(&'static str, DiskChoice)] {
 /// The wizard's answers so far.
 #[derive(Debug, Clone)]
 pub(super) struct NewNetwork {
+    /// It becomes the app's first network, in place of the stand-in.
+    first: bool,
     name: String,
     kind: usize,
     workstations: usize,
@@ -100,6 +102,11 @@ pub enum LibraryItem {
 /// The New Network wizard's form.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewNetworkView {
+    /// The window's title, and what it says above the fields.
+    pub title: &'static str,
+    pub intro: &'static str,
+    /// The button that makes nothing: "Cancel", or "Skip" the first time.
+    pub cancel: &'static str,
     pub fields: Vec<Field>,
     /// Whether Create can be pressed, and if not, why.
     pub create: Enabled,
@@ -243,8 +250,8 @@ impl AppController {
         let kind_help = match w.kind {
             KIND_ICON => "Its machines talk to each other over their own ICONET segment, and to nothing else. Install system 4.x on the fileserver's disk from the installation diskettes.",
             KIND_SOLO => "One machine on its own, as schools without a LEXICON had. Today it is the LEXICON's board started like a standalone ICON (sys.init.solo on its disk); the workstation with its own floppy drive comes later.",
-            KIND_ICON2 => "Release 5.00: the LEXICON fileserver serves ICON2 workstations (and ICONs). Its disk needs release 5.00 on it, and the fileserver gets the 1 MB card.",
-            _ => "An ICON2 on its own: the Disk card boots release 5.00 from the hard disk on it, with no fileserver. A release 5.00 disk is offered an ICON2 copy (icon-cli disk IMG icon2 OUT makes one too).",
+            KIND_ICON2 => "The LEXICON fileserver serves ICON2 workstations (and ICONs). You need a hard disk image with release 5.00 already on it.",
+            _ => "An ICON2 on its own, starting from its own hard disk, with no fileserver. You need a hard disk image with release 5.00 on it; if it was made for a fileserver, the app offers to make a copy for the ICON2.",
         };
         let mut fields = vec![
             Field::new(newnet::NAME, "Name", FieldKind::Text { value: w.name.clone(), monospace: false }).help("What you call this network: \"Lab 3\", \"4.10.05 with House\"."),
@@ -314,7 +321,16 @@ impl AppController {
         } else {
             self.all_off()
         };
-        Some(NewNetworkView { fields, create })
+        let (title, intro, cancel) = if w.first {
+            (
+                "Set Up Your Network",
+                "Welcome to the ICON Emulator. Choose the machines you want to start with: ICONs or ICON2s, on a network or on their own. You can add more machines and networks later. Skip gives you a LEXICON fileserver and one ICON, with no hard disk.",
+                "Skip",
+            )
+        } else {
+            ("New Network", "A new network: a LEXICON fileserver with its workstations, or one machine on its own. Its machines talk only to each other.", "Cancel")
+        };
+        Some(NewNetworkView { title, intro, cancel, fields, create })
     }
 
     /// The wizard's controls (`value_action`).
@@ -339,6 +355,12 @@ impl AppController {
         Some(AppAction::NewNetworkSet { name: w.name, kind: w.kind, workstations: w.workstations, disk: w.disk, ram_kb: w.ram_kb })
     }
 
+    /// On the first launch (and after a reset, or when the last network was
+    /// deleted): the wizard asks what the app's network should be.
+    pub(super) fn ask_first_network(&mut self) {
+        self.new_network = Some(NewNetwork { first: true, name: self.network_name(), kind: KIND_ICON, workstations: 1, disk: 0, existing: None, ram_kb: self.ram_kb() });
+    }
+
     /// Switch to network `id`: save this one, then open that one.
     fn switch_network(&mut self, id: &str, fx: &mut Vec<Effect>) {
         self.save_settings();
@@ -352,6 +374,10 @@ impl AppController {
     fn create_network(&mut self, disk: Option<PathBuf>, fx: &mut Vec<Effect>) {
         let Some(w) = self.new_network.take() else { return };
         let lib = self.lib();
+        if w.first {
+            // In place of the stand-in, and free to have its name.
+            let _ = lib.delete(&self.network_id);
+        }
         let id = lib.new_id(&w.name);
         let mut c = NetworkConfig::default();
         c.network.name = Some(w.name.trim().to_string());
@@ -378,10 +404,26 @@ impl AppController {
             c.fileserver.hard_disk = disk.map(|p| p.to_string_lossy().into_owned());
         }
         if let Err(e) = lib.save(&id, &c) {
+            if w.first {
+                self.new_network = Some(w);
+                self.save_settings(); // the stand-in's file again
+            }
             fx.push(alert("The network could not be saved", e));
             return;
         }
-        self.switch_network(&id, fx);
+        if w.first {
+            self.settings.set_up = true;
+            let prefs = self.settings.prefs(&id, Vec::new());
+            if let Err(e) = lib.save_prefs(&prefs) {
+                eprintln!("preferences: {e}");
+            }
+            // Not switch_network: it would write the stand-in's file back.
+            let (next, more) = Self::open(self.data_dir(), Some(id));
+            self.become_network(next);
+            fx.extend(more);
+        } else {
+            self.switch_network(&id, fx);
+        }
         // A solo network on a disk with the system on it: set it up now.
         if w.kind == KIND_SOLO && w.disk() == DiskChoice::Existing {
             self.prepare_solo(fx);
@@ -401,11 +443,20 @@ impl AppController {
                     self.switch_network(&id, fx);
                 }
             }
+            // While the first one is being asked for, that is the new network.
+            AppAction::OpenNewNetwork if self.new_network.as_ref().is_some_and(|w| w.first) => {}
+            AppAction::OpenNewNetwork if !self.settings.set_up => self.ask_first_network(),
             AppAction::OpenNewNetwork => {
                 let n = self.networks().len() + 1;
-                self.new_network = Some(NewNetwork { name: format!("Network {n}"), kind: KIND_ICON, workstations: 1, disk: 0, existing: None, ram_kb: self.ram_kb() });
+                self.new_network = Some(NewNetwork { first: false, name: format!("Network {n}"), kind: KIND_ICON, workstations: 1, disk: 0, existing: None, ram_kb: self.ram_kb() });
             }
             AppAction::CloseNewNetwork => self.new_network = None,
+            AppAction::CancelNewNetwork => {
+                if self.new_network.take().is_some_and(|w| w.first) {
+                    self.settings.set_up = true; // skipped: the stand-in stays
+                    self.save_settings();
+                }
+            }
             AppAction::NewNetworkSet { name, kind, workstations, disk, ram_kb } => {
                 if let Some(w) = &mut self.new_network {
                     w.name = name;
@@ -444,7 +495,7 @@ impl AppController {
                 } else if self.networks().len() > 1 {
                     "\n\nIt is open: another network opens in its place."
                 } else {
-                    "\n\nIt is the only network: a new, empty Default network takes its place."
+                    "\n\nIt is the only network: you are asked what to set up in its place."
                 };
                 self.pending_network = Some(id);
                 fx.push(Effect::Confirm(ConfirmSpec {
@@ -458,7 +509,7 @@ impl AppController {
             AppAction::ResetSettings => fx.push(Effect::Confirm(ConfirmSpec {
                 purpose: CONFIRM_RESET,
                 title: "Reset all settings?".into(),
-                message: "Every network, with its machines, settings and NVRAM, is deleted, and so are the app's preferences. The app starts again with one new, empty Default network.\n\nDisk images, boot ROM files and printouts are not deleted.".into(),
+                message: "Every network, with its machines, settings and NVRAM, is deleted, and so are the app's preferences. The app starts again as it did the first time, asking what network to set up.\n\nDisk images, boot ROM files and printouts are not deleted.".into(),
                 yes: "Reset".into(),
                 destructive: true,
             })),
@@ -579,7 +630,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("icon-gui-newnet-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        (AppController::with_settings_file(dir.join("settings.json")).0, dir)
+        let (mut a, _) = AppController::with_settings_file(dir.join("settings.json"));
+        a.apply(AppAction::CancelNewNetwork); // past the first launch
+        (a, dir)
     }
 
     fn set(a: &mut AppController, id: &str, i: usize) {
@@ -645,6 +698,52 @@ mod tests {
         let (a, _) = AppController::open(dir.clone(), Some(id));
         assert!(a.standalone_icon2() && a.slots() == 1);
         assert_eq!(a.hard_disk.as_ref().map(|d| d.path.clone()), Some(copy));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The first launch asks what to set up, and that is the only network;
+    /// unanswered, it asks again; skipped, the ICON network stays.
+    #[test]
+    fn the_first_launch_sets_up_the_network_the_user_wants() {
+        let dir = std::env::temp_dir().join(format!("icon-gui-first-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let start = || AppController::with_settings_file(dir.join("x")).0;
+        assert!(start().new_network().is_some_and(|v| v.cancel == "Skip"));
+        let mut a = start();
+        a.apply(AppAction::CloseNewNetwork);
+        let mut a = start();
+        assert!(a.new_network().is_some(), "closed, not answered: asked again");
+        a.apply(AppAction::OpenNewNetwork);
+        assert_eq!(a.new_network().unwrap().cancel, "Skip", "New Network is the same question");
+        set(&mut a, newnet::KIND, KIND_ICON2);
+        set(&mut a, newnet::DISK, 1);
+        a.apply(AppAction::CreateNetwork);
+        assert!(a.new_network().is_none());
+        let only = |a: &AppController| a.networks().into_iter().map(|n| (n.id, n.name)).collect::<Vec<_>>();
+        assert_eq!(only(&a), [("default-network".to_string(), "Default network".to_string())]);
+        assert_eq!((a.slots(), a.net.kind(1).as_str()), (2, icon_core::network::ICON2));
+        let mut a = start();
+        assert!(a.new_network().is_none(), "answered");
+        assert_eq!(a.net.kind(1), icon_core::network::ICON2);
+
+        // Under another name, after a reset; then the last network deleted, and skipped.
+        a.apply(AppAction::ResetSettings);
+        a.apply(AppAction::Answer(Answer::Confirmed { purpose: CONFIRM_RESET, yes: true }));
+        let name = a.value_action(newnet::NAME, ControlValue::Text("My ICON2".into())).unwrap();
+        a.apply(name);
+        set(&mut a, newnet::KIND, KIND_STANDALONE_ICON2);
+        set(&mut a, newnet::DISK, 1);
+        a.apply(AppAction::CreateNetwork);
+        assert_eq!(only(&a), [("my-icon2".to_string(), "My ICON2".to_string())]);
+        assert!(a.standalone_icon2());
+        a.apply(AppAction::DeleteNetwork(a.network_id.clone()));
+        a.apply(AppAction::Answer(Answer::Confirmed { purpose: CONFIRM_DELETE, yes: true }));
+        assert!(a.new_network().is_some());
+        a.apply(AppAction::CancelNewNetwork);
+        let a = start();
+        assert!(a.new_network().is_none(), "skipped");
+        assert_eq!((only(&a).len(), a.net.kind(1).as_str()), (1, icon_core::network::ICON));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

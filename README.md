@@ -8,7 +8,9 @@ It emulates the ICON's 80186 main board well enough to run the original boot ROM
 
 **Or as a desktop app**, "ICON Emulator", for macOS, Windows and Linux (an AppImage, and .deb, .rpm and Arch packages; x64, arm64 and riscv64): see [the nightly release](https://github.com/danifunker/icon-emu/releases/tag/nightly). It runs a whole network in one window, with the boot ROM included.
 
-The desktop app keeps its networks and preferences in `~/Library/Application Support/ICON Emulator` (macOS), `%APPDATA%\ICON Emulator` (Windows) or `~/.local/share/icon-emu` (Linux). **File > Delete This Network…** removes the open network and its machines; any network can also be deleted from its right-click menu in the sidebar. **File > Reset All Settings…** deletes every network and preference and starts again with one empty Default network. Neither one deletes your disk images, boot ROM files or printouts.
+The first time it starts, the app asks what to set up: an **ICON network** (a LEXICON fileserver and ICON workstations, system 4.x), a **solo ICON**, an **ICON2 network** (a LEXICON fileserver and ICON2 workstations, release 5.00) or a **standalone ICON2**. ICON2s need a hard disk image with release 5.00 already on it. **Skip** gives you one fileserver and one ICON; close the window and it asks again next time. **File > New Network…** adds others later.
+
+The desktop app keeps its networks and preferences in `~/Library/Application Support/ICON Emulator` (macOS), `%APPDATA%\ICON Emulator` (Windows) or `~/.local/share/icon-emu` (Linux). **File > Delete This Network…** removes the open network and its machines; any network can also be deleted from its right-click menu in the sidebar. **File > Reset All Settings…** deletes every network and preference and starts again as the first time. Neither one deletes your disk images, boot ROM files or printouts.
 
 **Screenshots and recordings.** The desktop app's toolbar, **Machine** menu and the screen's right-click menu can take a picture or a video of the machine on display:
 
