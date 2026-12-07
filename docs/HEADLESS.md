@@ -53,7 +53,7 @@ icon-ci script FILE [--keep-going]     # one command per line, '#' comments
 | `wait-text SLOT TEXT [TIMEOUT]` | Wait until the text appears on that screen |
 | `idle SECONDS` | Let emulated time pass |
 | `screen SLOT`, `transcript SLOT` | Decoded console: the current screen, or everything since power-on (scrolling merged) |
-| `screenshot SLOT FILE.ppm` | Screen image: 640×240, each line written twice (640×480 PPM), the monitor's 4:3 picture |
+| `screenshot SLOT FILE.ppm [corrected]` | Screen image (`corrected`: with the apps' Corrected Colours): 640×240, each line written twice (640×480 PPM), the monitor's 4:3 picture |
 | `hd-save IMG`, `floppy-save IMG` | Write the fileserver's disks, including everything QNX wrote |
 | `nvram SLOT` | The machine's NVRAM settings, as the ICON's `nv_config` reports them, and its 16 words |
 | `nvram SLOT set NAME=VALUE…` | Change settings, e.g. `nvram 1 set node=20 loaders=network`. The ROM reads them at the next power-on |
@@ -77,7 +77,7 @@ ICON2s have their own slots (0, 1, …) on the same network and boot the bundled
 | `icon2-key K HEX[,HEX…]` | Press keys by ICON2 key number (docs/icon2_hardware.md §11): one number is pressed and released (`4A` = F1, `53` = F10, `38` = Space, `56` and `49` the trackball's buttons); several are sent as given, bit 7 = a release |
 | `icon2-debug K watch HEX,…` / `profile` / `dump` / `mem SEG:OFF[:LEN]` / `regs` / `video` / `atlog` / `traps` / `poke SEG:OFF:HEX` | Debugging a stuck ICON2: log the registers each time the CPU reaches a linear address (the ROM's int 5Ch entry is `FF000`), count where it runs, then `dump` both; read memory or the registers; the video and trap registers; the AT disk's last commands; the I/O accesses trapped for `icon_emul` |
 | `icon2-mouse K DX DY [click]` | Move the trackball (+DY moves down; the pointer accelerates, so move in steps of about 100 and look) and, with `click`, press its button. A double click is two `click`s in a row |
-| `icon2-screenshot K FILE.ppm` | Its screen: 640×240, each line written twice (640×480), the monitor's 4:3 picture |
+| `icon2-screenshot K FILE.ppm [corrected]` | Its screen (`corrected`: as above): 640×240, each line written twice (640×480), the monitor's 4:3 picture |
 
 ```
 power 0

@@ -87,6 +87,8 @@ fn menus() -> Vec<(&'static str, Vec<Item>)> {
                 Cmd("&Power On", cmd::POWER, ctrl(b'P')),
                 Cmd("&Capture Keyboard and Mouse", cmd::CAPTURE, ctrl(b'K')),
                 Cmd("&Full Screen", cmd::FULL_SCREEN, Some(Keys(true, false, true, b'F' as u16))),
+                Cmd("Real &Monitor Look", cmd::REAL_MONITOR, None),
+                Cmd("Corrected Colours (Math Maze, iPaint II)", cmd::CORRECTED_COLOURS, None),
                 Cmd("&NVRAM Settings…", cmd::NVRAM, None),
                 Cmd("P&roperties…", cmd::PROPERTIES, ctrl(b'I')),
                 Sep,

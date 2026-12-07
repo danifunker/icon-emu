@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use icon_core::monitor;
 use icon_core::network::{self, Network, FILESERVER, ICON, LEXICON};
 
 #[path = "app_files.rs"]
@@ -175,6 +176,12 @@ pub enum AppAction {
     StopTyping,
     /// The selected machine's screen fills the display (or not).
     SetFullScreen(bool),
+    /// Draw screens as the ICON's monitor shows them, or as sharp dots.
+    SetRealMonitor(bool),
+    /// Math Maze's and iPaint II's corrected colours, or what they set.
+    SetCorrectedColours(bool),
+    /// The selected machine's Properties, at the Display page.
+    OpenDisplay,
     // ---- Screenshots and recording (controller::app_media) ----
     CopyScreenshot,
     SaveScreenshot,
@@ -260,6 +267,8 @@ const KNOWN_ROMS: &[(&str, &str)] = &[
 
 pub struct AppController {
     net: Network,
+    /// Draws the selected screen while `settings.real_monitor` is on.
+    monitor: std::cell::RefCell<monitor::Monitor>,
     settings: Settings,
     /// A file in the data folder (its parent is the folder).
     settings_path: PathBuf,
@@ -440,6 +449,7 @@ impl AppController {
             }
         }
         net.set_ram_kb(settings.ram_kb);
+        net.set_recolour(settings.corrected_colours);
         for (slot, hex) in &settings.nvram {
             if let Some(b) = settings::from_hex(hex) {
                 let _ = net.set_nvram(*slot, &b);
@@ -480,6 +490,7 @@ impl AppController {
             hint_from: Instant::now(),
             props: None,
             last_screens: Vec::new(),
+            monitor: Default::default(),
             net_busy: Vec::new(),
             net_seen: Vec::new(),
             #[cfg(feature = "audio")]
@@ -549,6 +560,17 @@ impl AppController {
             black
         } else {
             s
+        }
+    }
+
+    /// The selected machine's screen as the shell draws it, filling 4:3.
+    pub fn picture(&self) -> Picture {
+        let rgba = self.screen(self.selected);
+        if self.settings.real_monitor {
+            let rgba = self.monitor.borrow_mut().draw(&rgba).to_vec();
+            Picture { width: monitor::WIDTH, height: monitor::HEIGHT, rgba, smooth: true }
+        } else {
+            Picture { width: SCREEN_W, height: SCREEN_H, rgba, smooth: false }
         }
     }
 
@@ -748,6 +770,7 @@ impl AppController {
             | AppAction::ShowScreenshots
             | AppAction::ToggleRecording
             | AppAction::ShowRecording => self.media_enabled(action),
+            AppAction::OpenDisplay | AppAction::SetRealMonitor(_) | AppAction::SetCorrectedColours(_) => Enabled::Yes,
             AppAction::SetFullScreen(on) => Enabled::when(!*on || self.is_on(self.selected), || "Power the machine on first".into()),
             AppAction::CloseNvram | AppAction::OpenTyping | AppAction::CloseTyping => Enabled::Yes,
             AppAction::OpenProperties(slot) | AppAction::ForMachine(slot, _) => Enabled::when(*slot < self.slots(), || "No such machine".into()),
@@ -915,6 +938,9 @@ impl AppController {
             cmd::SHOW_SCREENSHOTS => AppAction::ShowScreenshots,
             cmd::RECORD | super::ids::light::RECORDING => AppAction::ToggleRecording,
             cmd::SHOW_RECORDING => AppAction::ShowRecording,
+            cmd::DISPLAY => AppAction::OpenDisplay,
+            cmd::REAL_MONITOR => AppAction::SetRealMonitor(!self.settings.real_monitor),
+            cmd::CORRECTED_COLOURS => AppAction::SetCorrectedColours(!self.settings.corrected_colours),
             cmd::SOUND => AppAction::SetSound(!self.settings.sound),
             cmd::FILES => AppAction::OpenFiles,
             cmd::FILES_UP => AppAction::FilesUp,
@@ -1020,6 +1046,8 @@ impl AppController {
             let mut look = self.settings.print_look;
             return match id {
                 ids::cmd::SOUND => Some(AppAction::SetSound(b)),
+                ids::cmd::REAL_MONITOR => Some(AppAction::SetRealMonitor(b)),
+                ids::cmd::CORRECTED_COLOURS => Some(AppAction::SetCorrectedColours(b)),
                 ids::cmd::PRINT_ONLINE => Some(AppAction::SetPrinterOnline(b)),
                 ids::cmd::PRINT_CLEAN => {
                     look.clean = b;
@@ -1095,6 +1123,8 @@ impl AppController {
             cmd::POWER => self.is_on(self.selected),
             cmd::RECORD => self.recording().is_some(),
             cmd::SCREENSHOT_STAMP => self.settings.screenshot_stamp,
+            cmd::REAL_MONITOR => self.settings.real_monitor,
+            cmd::CORRECTED_COLOURS => self.settings.corrected_colours,
             cmd::PRINT_ONLINE => self.settings.printer_online,
             cmd::FULL_SCREEN => self.full_screen,
             cmd::COPY_REPLACE => self.files().and_then(|f| f.copy.as_ref()).is_some_and(|c| c.replace),
@@ -1529,6 +1559,16 @@ impl AppController {
     }
 }
 
+/// A screen ready to draw over a 4:3 area.
+#[derive(Debug, Clone)]
+pub struct Picture {
+    pub width: usize,
+    pub height: usize,
+    pub rgba: Vec<u8>,
+    /// Scale it smoothly; otherwise as sharp dots.
+    pub smooth: bool,
+}
+
 /// The display's size in ICON pixels. Shown at 4:3, so each pixel is twice
 /// as tall as wide.
 pub const SCREEN_W: usize = 640;
@@ -1864,6 +1904,7 @@ impl AppController {
             | AppAction::ResetSettings
             | AppAction::PrepareSolo => self.network_action(action, &mut fx),
             AppAction::OpenProperties(slot) => self.open_properties(slot, "general"),
+            AppAction::OpenDisplay => self.open_properties(self.selected, "display"),
             AppAction::CloseProperties => self.props = None,
             AppAction::PropertiesSection(i) => {
                 if let Some(p) = &mut self.props {
@@ -1884,6 +1925,15 @@ impl AppController {
             | AppAction::ShowScreenshots
             | AppAction::ToggleRecording
             | AppAction::ShowRecording => self.media_action(action, &mut fx),
+            AppAction::SetCorrectedColours(on) => {
+                self.settings.corrected_colours = on;
+                self.net.set_recolour(on);
+                self.save_settings();
+            }
+            AppAction::SetRealMonitor(on) => {
+                self.settings.real_monitor = on;
+                self.save_settings();
+            }
             AppAction::RequestQuit => {
                 self.release_capture(&mut fx);
                 self.stop_recording();
@@ -2005,7 +2055,7 @@ mod tests {
             cmd::NEW_HARD_DISK_10, cmd::NEW_HARD_DISK_64, cmd::NEW_HARD_DISK_LARGE, cmd::SAVE_HARD_DISK_AS, cmd::DETACH_HARD_DISK,
             cmd::SHOW_HARD_DISK, cmd::SHOW_FLOPPY, cmd::COPY_SCREENSHOT, cmd::SAVE_SCREENSHOT, cmd::SCREENSHOT_STAMP,
             cmd::SHOW_SCREENSHOTS, cmd::RECORD, cmd::SHOW_RECORDING, cmd::INSERT_FLOPPY, cmd::NEW_FLOPPY, cmd::SAVE_FLOPPY_AS, cmd::EJECT_FLOPPY, cmd::CHOOSE_ROM,
-            cmd::BUNDLED_ROM, cmd::RAM_512, cmd::RAM_1024, cmd::SOUND, cmd::DELETE_NETWORK, cmd::RESET_SETTINGS,
+            cmd::BUNDLED_ROM, cmd::RAM_512, cmd::RAM_1024, cmd::SOUND, cmd::REAL_MONITOR, cmd::CORRECTED_COLOURS, cmd::DELETE_NETWORK, cmd::RESET_SETTINGS,
         ] {
             assert!(a.action_for(id).is_some(), "{id}");
         }
@@ -2371,13 +2421,14 @@ mod tests {
 
     #[test]
     fn properties_and_menus() {
+        use crate::controller::ids::cmd;
         let mut a = app();
         assert_eq!(a.action_for(crate::controller::ids::cmd::PROPERTIES), Some(AppAction::OpenProperties(0)));
         let fx = a.apply(AppAction::OpenProperties(0));
         assert!(fx.is_empty(), "{fx:?}");
         let p = a.properties().expect("open");
         let ids: Vec<&str> = p.sections.iter().map(|s| s.id).collect();
-        assert_eq!(ids, ["general", "rom", "storage", "printer"]);
+        assert_eq!(ids, ["general", "display", "rom", "storage", "printer"]);
         a.apply(AppAction::PropertiesSection(2));
         assert_eq!(a.properties().unwrap().selected, 2);
         // NVRAM is its own window, beside Properties.
@@ -2386,6 +2437,18 @@ mod tests {
         a.apply(a2);
         assert_eq!(a.node(0), 7);
         assert!(a.properties().is_some());
+        // The display's options: the page, its tick boxes and the toolbar's menu.
+        a.apply(a.action_for(cmd::DISPLAY).unwrap());
+        assert_eq!(a.properties().unwrap().sections[a.properties().unwrap().selected].id, "display");
+        for (id, on) in [(cmd::REAL_MONITOR, false), (cmd::CORRECTED_COLOURS, true)] {
+            assert_eq!(a.checked(id), on);
+            let act = a.value_action(id, ControlValue::Bool(!on)).unwrap();
+            a.apply(act);
+            assert_eq!(a.checked(id), !on);
+            let menu = a.toolbar_menu(crate::controller::ids::toolbar::DISPLAY).unwrap();
+            assert_eq!(menu.sections[0].iter().find(|e| e.id == id).unwrap().checked, !on);
+            assert!(a.screen_menu().sections.iter().flatten().any(|e| e.id == id && e.checked != on));
+        }
         // Workstations have no storage or printer pages.
         a.apply(AppAction::OpenProperties(1));
         assert!(!a.properties().unwrap().sections.iter().any(|s| s.id == "storage"));
@@ -2449,6 +2512,14 @@ mod tests {
         let fx = a.apply(AppAction::CopyScreenshot);
         assert!(matches!(&fx[..], [Effect::CopyImage(s)] if (s.width, s.height) == (1280, 1008)), "{fx:?}");
         a.apply(AppAction::SetScreenshotStamp(false));
+        assert_eq!((a.picture().width, a.picture().height, a.picture().smooth), (640, 240, false));
+        a.apply(AppAction::SetRealMonitor(true));
+        assert!(a.checked(cmd::CORRECTED_COLOURS), "on from the start");
+        a.apply(AppAction::SetCorrectedColours(false));
+        let p = a.picture();
+        assert_eq!((p.width, p.height, p.rgba.len(), p.smooth), (1280, 960, 1280 * 960 * 4, true));
+        let fx = a.apply(AppAction::CopyScreenshot);
+        assert!(matches!(&fx[..], [Effect::CopyImage(s)] if s.rgb[..3] == p.rgba[..3] && (s.width, s.height) == (1280, 960)), "{fx:?}");
         a.apply(AppAction::SaveScreenshot);
         a.apply(AppAction::SaveScreenshot);
         let pics: Vec<_> = std::fs::read_dir(dir.join("pics")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
@@ -2482,6 +2553,8 @@ mod tests {
         drop(a);
         let (a, _) = AppController::with_settings_file(dir.join("data/settings.json"));
         assert!(!a.checked(cmd::SCREENSHOT_STAMP));
+        assert!(a.checked(cmd::REAL_MONITOR));
+        assert!(!a.checked(cmd::CORRECTED_COLOURS));
         std::fs::remove_dir_all(&dir).ok();
     }
 

@@ -12,6 +12,10 @@ The first time it starts, the app asks what to set up: an **ICON network** (a LE
 
 The desktop app keeps its networks and preferences in `~/Library/Application Support/ICON Emulator` (macOS), `%APPDATA%\ICON Emulator` (Windows) or `~/.local/share/icon-emu` (Linux). **File > Delete This Network…** removes the open network and its machines; any network can also be deleted from its right-click menu in the sidebar. **File > Reset All Settings…** deletes every network and preference and starts again as the first time. Neither one deletes your disk images, boot ROM files or printouts.
 
+**Real Monitor Look** (the **Display** button in the toolbar, or **Display** in Properties; a tick box on the web page) draws the screen as the ICON's own monitor did. Programs mix their few colours with fine patterns of dots, which ran together on the tube into creams, oranges and mauves; normally you see every dot. It is matched to a photograph of an ICON2. Screenshots follow it; the desktop apps' recordings keep the sharp dots.
+
+**Corrected Colours** (same places, on by default) draws Math Maze's pictures in the colours stored in their files, with white text, and iPaint II's title in green and black. The game reads those colours but never uses them, so without this its green dragon is grey and its knight purple. iPaint II's title does ask for its purple; green is how it is remembered from a school's ICON2s. Nothing on the disk changes. On a real ICON, the [`mmcolour`](icon/mmcolour/README.md) program does the same for Math Maze (tried in the emulator only so far).
+
 **Screenshots and recordings.** The desktop app's toolbar, **Machine** menu and the screen's right-click menu can take a picture or a video of the machine on display:
 
 | Command | Mac | Windows, Linux | Result |

@@ -25,6 +25,8 @@ mod imp {
     #[derive(Default)]
     pub struct ScreenView {
         pub texture: RefCell<Option<gdk::Texture>>,
+        /// The texture is drawn at a monitor's size, not as the ICON's dots.
+        pub smooth: Cell<bool>,
         /// The reminder pill: (headline, the way out).
         pub hint: RefCell<Option<(String, String)>>,
         /// Takes the keyboard and mouse (the summary's last screen does not).
@@ -69,7 +71,7 @@ mod imp {
             // The live screen: square-cornered pixels, each twice as tall as
             // wide (4:3). A picture of one (the summary's) is smoothed, being
             // smaller than the ICON's own pixels.
-            let filter = if self.live.get() { gsk::ScalingFilter::Nearest } else { gsk::ScalingFilter::Linear };
+            let filter = if self.live.get() && !self.smooth.get() { gsk::ScalingFilter::Nearest } else { gsk::ScalingFilter::Linear };
             match self.texture.borrow().as_ref() {
                 Some(t) => snapshot.append_scaled_texture(t, filter, &rect),
                 None => snapshot.append_color(&gdk::RGBA::BLACK, &rect),
@@ -150,16 +152,14 @@ impl ScreenView {
         let v: Self = glib::Object::new();
         v.set_size_request(width, width * 3 / 4);
         v.set_halign(gtk::Align::Center);
-        v.set_frame(rgba);
+        *v.imp().texture.borrow_mut() = (rgba.len() == SCREEN_W * SCREEN_H * 4).then(|| texture(rgba, SCREEN_W, SCREEN_H));
         v
     }
 
-    /// Show `rgba` (640x240).
-    pub fn set_frame(&self, rgba: &[u8]) {
-        if rgba.len() != SCREEN_W * SCREEN_H * 4 {
-            return;
-        }
-        *self.imp().texture.borrow_mut() = Some(texture(rgba, SCREEN_W, SCREEN_H));
+    /// Show one frame.
+    pub fn set_frame(&self, p: &icon_gui_core::controller::app::Picture) {
+        *self.imp().texture.borrow_mut() = Some(texture(&p.rgba, p.width, p.height));
+        self.imp().smooth.set(p.smooth);
         self.queue_draw();
     }
 
@@ -407,7 +407,7 @@ impl FullScreen {
     }
 
     pub fn draw(&mut self, app: &AppController) {
-        self.view.set_frame(&app.screen(app.selected()));
+        self.view.set_frame(&app.picture());
         self.view.set_hint(app.capture_hint());
     }
 

@@ -523,6 +523,24 @@ impl Board {
         None
     }
 
+    /// `render_rgba` with Math Maze's and iPaint II's corrected colours.
+    pub fn render_corrected(&self) -> Vec<u8> {
+        let mut rgba = self.render_rgba();
+        if let Some(s) = self.four_colour_screen() {
+            crate::recolour::redraw(&mut rgba, &s, &mut None);
+        }
+        rgba
+    }
+
+    /// The screen for `recolour`, in the 320-pixel mode on a colour monitor.
+    pub(crate) fn four_colour_screen(&self) -> Option<crate::recolour::Screen<'_>> {
+        if self.mono_monitor || self.ppi_a.port_b_out() & 4 != 0 {
+            return None;
+        }
+        let base = self.frame_base() as usize;
+        Some(crate::recolour::Screen { colours: self.palette, lines: self.ram.get(base..base + 80 * 240)?, ram: &self.ram })
+    }
+
     /// Render the display as 640x240 RGBA. 1 bpp: pixel 0 -> F900, pixel 1
     /// -> F906. 2 bpp (320 wide, doubled): value v -> F900 + 2v. LSB = left.
     pub fn render_rgba(&self) -> Vec<u8> {
@@ -530,10 +548,7 @@ impl Board {
         // reverse of CGA): system 4.10's `set_colour` and its help name 1
         // "dark red", 3 "dark yellow", 4 "dark blue", 6 "dark turquoise", so the
         // NVRAM default F4F4 is white on dark blue. Levels are the ICON2's.
-        const IBGR: [u16; 16] = [
-            0x000, 0xA00, 0x090, 0xAB0, 0x00B, 0x909, 0x099, 0x999,
-            0x333, 0xF00, 0x0F0, 0xFF0, 0x00F, 0xF0F, 0x0FF, 0xFFF,
-        ];
+        const IBGR: [u16; 16] = crate::recolour::COLOURS;
         // On a monochrome monitor the nibble is a grey level, 0 black to 15
         // white: the kernel's set-colour table (kern:755D) gives each colour
         // a grey level in its high nibble and loads that when the monitor is

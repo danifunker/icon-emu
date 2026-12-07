@@ -55,13 +55,15 @@ pub fn picture(rgba: &[u8]) -> Vec<u8> {
     out
 }
 
-/// `rgba` (a 640 x 240 screen) as a PNG. `machine` and `taken_at`
+/// `rgba` (a 640 x 240 screen, or one drawn at `WIDTH` x `HEIGHT`) as a PNG. `machine` and `taken_at`
 /// ("2026-12-06 14:32:05") name the file and, with `stamp`, go in the bar.
 pub fn screenshot(rgba: &[u8], machine: &str, taken_at: &str, stamp: bool) -> Result<Screenshot, String> {
-    if rgba.len() != 640 * 240 * 4 {
-        return Err("there is no picture".into());
-    }
-    let mut img = Image { width: WIDTH, height: HEIGHT, rgb: picture(rgba) };
+    let rgb = match rgba.len() {
+        n if n == 640 * 240 * 4 => picture(rgba),
+        n if n == WIDTH * HEIGHT * 4 => rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect(),
+        _ => return Err("there is no picture".into()),
+    };
+    let mut img = Image { width: WIDTH, height: HEIGHT, rgb };
     if stamp {
         img.add_bar(machine, taken_at);
     }

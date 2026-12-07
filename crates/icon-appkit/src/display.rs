@@ -12,9 +12,9 @@ use objc2_app_kit::{NSCursor, NSEvent, NSEventModifierFlags, NSResponder, NSView
 use objc2_core_foundation::CFData;
 use objc2_core_graphics::{CGAssociateMouseAndMouseCursorPosition, CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage, CGImageAlphaInfo};
 use objc2_foundation::NSRect;
-use objc2_quartz_core::{kCAFilterNearest, kCAGravityResize};
+use objc2_quartz_core::{kCAFilterLinear, kCAFilterNearest, kCAGravityResize};
 
-use icon_gui_core::controller::app::{AppAction, SCREEN_H, SCREEN_W};
+use icon_gui_core::controller::app::AppAction;
 use icon_gui_core::controller::keys::Key;
 
 thread_local! {
@@ -177,13 +177,11 @@ impl DisplayView {
         v
     }
 
-    /// Show one 640x240 RGBA frame.
-    pub fn show(&self, rgba: &[u8]) {
-        if rgba.len() != SCREEN_W * SCREEN_H * 4 {
-            return;
-        }
+    /// Show one frame.
+    pub fn show(&self, p: &icon_gui_core::controller::app::Picture) {
         let Some(layer) = self.layer() else { return };
-        let Some(image) = rgba_image(SCREEN_W, SCREEN_H, rgba) else { return };
+        let Some(image) = rgba_image(p.width, p.height, &p.rgba) else { return };
+        layer.setMagnificationFilter(unsafe { if p.smooth { kCAFilterLinear } else { kCAFilterNearest } });
         // A CGImage is a valid layer contents object (CF types are objects).
         let obj: &AnyObject = unsafe { &*(objc2_core_foundation::CFRetained::as_ptr(&image).as_ptr() as *const AnyObject) };
         unsafe { layer.setContents(Some(obj)) };

@@ -14,12 +14,11 @@ use objc2_app_kit::{NSBezierPath, NSBitmapImageFileType, NSColor, NSGraphicsCont
 use objc2_core_graphics::{CGContext, CGInterpolationQuality};
 use objc2_foundation::{NSDictionary, NSString};
 
-use icon_gui_core::controller::app::{SCREEN_H, SCREEN_W};
 
 /// A screen in the window: its view, the frame it shows, and its pill.
 pub struct Screen<'a> {
     pub view: &'a NSView,
-    pub rgba: &'a [u8],
+    pub picture: &'a icon_gui_core::controller::app::Picture,
     pub pill: Option<&'a NSView>,
 }
 
@@ -53,11 +52,11 @@ pub fn save(window: &NSWindow, screen: Option<Screen>, plain: &[&NSView], path: 
         }
     }
     if let Some(s) = screen.filter(|s| !s.view.isHiddenOrHasHiddenAncestor()) {
-        // Square-cornered pixels, as the layer draws them.
+        // As the layer draws it: square-cornered pixels, or smooth.
         let r = s.view.convertRect_toView(s.view.bounds(), Some(content));
-        if let Some(image) = crate::display::rgba_image(SCREEN_W, SCREEN_H, s.rgba) {
+        if let Some(image) = crate::display::rgba_image(s.picture.width, s.picture.height, &s.picture.rgba) {
             let cg = ctx.CGContext();
-            CGContext::set_interpolation_quality(Some(&cg), CGInterpolationQuality::None);
+            CGContext::set_interpolation_quality(Some(&cg), if s.picture.smooth { CGInterpolationQuality::High } else { CGInterpolationQuality::None });
             CGContext::draw_image(Some(&cg), r, Some(&image));
         }
         // The pill: its dark rounded box (a layer's colour) and its text.

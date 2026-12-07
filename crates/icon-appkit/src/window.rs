@@ -301,9 +301,9 @@ pub struct MainWindow {
 }
 
 impl MainWindow {
-    /// The test hook's `shot:`: this window, with its screen showing `rgba`.
-    pub fn shot(&self, rgba: &[u8], path: &std::path::Path) -> Result<(), String> {
-        let screen = crate::shot::Screen { view: &self.display, rgba, pill: Some(self.hint.view()) };
+    /// The test hook's `shot:`: this window, with its screen showing `picture`.
+    pub fn shot(&self, picture: &icon_gui_core::controller::app::Picture, path: &std::path::Path) -> Result<(), String> {
+        let screen = crate::shot::Screen { view: &self.display, picture, pill: Some(self.hint.view()) };
         crate::shot::save(&self.window, Some(screen), &[&self.library], path)
     }
 
@@ -732,7 +732,7 @@ impl MainWindow {
     /// The per-frame part: the screen, the library's dots and the status bar.
     pub fn draw(&mut self, app: &AppController) {
         if app.is_on(app.selected()) {
-            self.display.show(&app.screen(app.selected()));
+            self.display.show(&app.picture());
         }
         if !self.sync_machines(app) || self.screen.isHidden() == app.is_on(app.selected()) {
             self.refresh(app);

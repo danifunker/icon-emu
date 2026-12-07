@@ -25,6 +25,10 @@ pub struct Prefs {
     pub capture_explained: bool,
     /// Screenshots get a bar with the machine's name and the time.
     pub screenshot_stamp: bool,
+    /// Draw screens as the ICON's monitor shows them (`icon_core::monitor`).
+    pub real_monitor: bool,
+    /// Math Maze's and iPaint II's corrected colours (`icon_core::recolour`).
+    pub corrected_colours: bool,
     /// False from the first launch until the user has answered what network
     /// to set up: until then the one there is a stand-in.
     pub set_up: bool,
@@ -32,7 +36,7 @@ pub struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { network: None, sound: true, print_look: PrintLook::default(), collapsed: Vec::new(), capture_explained: false, screenshot_stamp: true, set_up: true }
+        Self { network: None, sound: true, print_look: PrintLook::default(), collapsed: Vec::new(), capture_explained: false, screenshot_stamp: true, real_monitor: false, corrected_colours: true, set_up: true }
     }
 }
 
@@ -192,6 +196,8 @@ impl Library {
             collapsed: Vec::new(),
             capture_explained: false,
             screenshot_stamp: true,
+            real_monitor: false,
+            corrected_colours: true,
             set_up: true,
         };
         let mut loaded = NetworkConfig::from_table(table).ok()?;
@@ -259,6 +265,8 @@ impl Settings {
             capture_explained: prefs.capture_explained,
             set_up: prefs.set_up,
             screenshot_stamp: prefs.screenshot_stamp,
+            real_monitor: prefs.real_monitor,
+            corrected_colours: prefs.corrected_colours,
         }
     }
 
@@ -287,7 +295,7 @@ impl Settings {
     }
 
     pub fn prefs(&self, network: &str, collapsed: Vec<String>) -> Prefs {
-        Prefs { network: Some(network.to_string()), sound: self.sound, print_look: self.print_look, collapsed, capture_explained: self.capture_explained, screenshot_stamp: self.screenshot_stamp, set_up: self.set_up }
+        Prefs { network: Some(network.to_string()), sound: self.sound, print_look: self.print_look, collapsed, capture_explained: self.capture_explained, screenshot_stamp: self.screenshot_stamp, real_monitor: self.real_monitor, corrected_colours: self.corrected_colours, set_up: self.set_up }
     }
 }
 

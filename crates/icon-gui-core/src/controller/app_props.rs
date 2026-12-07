@@ -118,12 +118,18 @@ impl AppController {
         m
     }
 
+    /// The display's options, as the toolbar and the screen's menu list them.
+    pub(super) fn display_entries(&self) -> [(&'static str, &'static str); 2] {
+        [("Real Monitor Look", cmd::REAL_MONITOR), ("Corrected Colours (Math Maze, iPaint II)", cmd::CORRECTED_COLOURS)]
+    }
+
     /// The screen's right-click menu (while the mouse is not captured).
     pub fn screen_menu(&self) -> Menu {
         let s = self.selected();
         let mut m = Menu::default();
         m.sections.push(vec![self.entry_if(cmd::PASTE, "Paste", self.is_on(s), "Power it on first"), self.entry(cmd::TYPE_TEXT, "Type Text…")]);
         m.sections.push(vec![self.entry(cmd::CAPTURE, "Capture Keyboard and Mouse"), self.entry(cmd::FULL_SCREEN, "Full Screen")]);
+        m.sections.push(self.display_entries().into_iter().map(|(label, id)| self.entry(id, label)).collect());
         let mut record = self.entry(cmd::RECORD, self.menu_label(cmd::RECORD).unwrap_or_default());
         record.checked = false; // the label says it
         m.sections.push(vec![self.entry(cmd::COPY_SCREENSHOT, "Copy Screenshot"), self.entry(cmd::SAVE_SCREENSHOT, "Save Screenshot"), record]);
@@ -185,6 +191,26 @@ impl AppController {
             summary: format!("node {} · {}", self.node(slot), if self.ram_kb() == 1024 { "1 MB" } else { "512 KB" }),
             icon: if fs { Icon::Fileserver } else { Icon::Workstation },
             fields: general,
+        });
+
+        // Display.
+        sections.push(Section {
+            id: "display",
+            title: "Display",
+            summary: if self.settings.real_monitor { "like a real monitor" } else { "sharp dots" }.into(),
+            icon: Icon::Monitor,
+            fields: vec![
+                Field::new(cmd::REAL_MONITOR, "Real monitor look", FieldKind::Toggle(self.settings.real_monitor))
+                    .help("Dots run together and colours are softer, as on the ICON's own monitor. Off: every dot is sharp. For every machine, at once."),
+                Field::new(cmd::CORRECTED_COLOURS, "Corrected colours", FieldKind::Toggle(self.settings.corrected_colours))
+                    .help("Math Maze's pictures in the colours stored in their files, with white text, and iPaint II's title in green and black. Off: the purple the programs ask for. Other programs are not changed."),
+                Field::new(
+                    "prop.monitor",
+                    "Monitor",
+                    FieldKind::Path { value: self.monitor_label(slot), buttons: vec![("Change in NVRAM Settings…".into(), ids::nvram(slot))] },
+                )
+                .help("The kind of monitor this machine's NVRAM says it has. Programs get the wrong colours when it is the wrong one: with Colour RGB, set_colour's dark blue comes out red."),
+            ],
         });
 
         // Boot ROM.

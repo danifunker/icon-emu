@@ -1242,6 +1242,32 @@ impl Board {
         u16::from_le_bytes([self.ports.get(&p).copied().unwrap_or(0xFF), self.ports.get(&(p + 1)).copied().unwrap_or(0xFF)])
     }
 
+    /// `render_rgba` with Math Maze's and iPaint II's corrected colours.
+    pub fn render_corrected(&self) -> Vec<u8> {
+        let mut rgba = self.render_rgba();
+        if let Some(s) = self.four_colour_screen() {
+            crate::recolour::redraw(&mut rgba, &s, &mut None);
+        }
+        rgba
+    }
+
+    /// The screen for `recolour`, in the 320 x 240 x 4 mode with four of the
+    /// ICON's own colours.
+    pub(crate) fn four_colour_screen(&self) -> Option<crate::recolour::Screen<'_>> {
+        if self.ports.get(&VIDEO_MODE).copied().unwrap_or(0x20) & 0x27 != 0x24 {
+            return None;
+        }
+        let header = self.port16(VIDEO_HEADER) as usize * 16;
+        let mut colours = [0; 4];
+        for (i, n) in colours.iter_mut().enumerate() {
+            let w = self.ram.get(header + 2 * i..header + 2 * i + 2)?;
+            let w = u16::from_le_bytes([w[0], w[1]]);
+            let rgb = (w >> 4 & 15) << 8 | (w >> 8 & 15) << 4 | w >> 12;
+            *n = crate::recolour::COLOURS.iter().position(|c| *c == rgb)? as u8;
+        }
+        Some(crate::recolour::Screen { colours, lines: self.ram.get(header + 32..header + 32 + 80 * 240)?, ram: &self.ram })
+    }
+
     /// The screen as 640 x 240 RGBA. F700 bits 0-2 pick the mode and bit 5
     /// enables the picture; the 16-word palette (`0xBGR0`) is at F708:0000
     /// and the frame buffer follows it at (F708 + 2) * 16. Modes: 0 =

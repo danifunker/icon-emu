@@ -181,6 +181,8 @@ pub fn install(mtm: MainThreadMarker, target: &Target) {
             Cmd("Power On", cmd::POWER, "p"),
             Cmd("Capture Keyboard and Mouse", cmd::CAPTURE, "k"),
             CmdCtrl("Full Screen", cmd::FULL_SCREEN, "f"),
+            Cmd("Real Monitor Look", cmd::REAL_MONITOR, ""),
+            Cmd("Corrected Colours (Math Maze, iPaint II)", cmd::CORRECTED_COLOURS, ""),
             Cmd("NVRAM Settings…", cmd::NVRAM, ""),
             Cmd("Properties…", cmd::PROPERTIES, "i"),
             Sep,
