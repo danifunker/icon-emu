@@ -315,10 +315,14 @@ impl AppController {
         self.data_dir().join("screens").join(&self.network_id)
     }
 
-    /// Keep what a machine's screen showed as it powers off.
+    /// Keep what a machine's screen showed as it powers off. A blank screen
+    /// (it was still starting, say) does not replace an earlier picture.
     pub(super) fn keep_last_screen(&mut self, slot: usize) {
         let px = self.net.screen(slot);
         if px.len() != SCREEN_W * SCREEN_H * 4 {
+            return;
+        }
+        if self.last_screen(slot).is_some() && px.chunks_exact(4).all(|p| p == &px[..4]) {
             return;
         }
         let dir = self.screens_dir();
