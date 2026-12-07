@@ -330,7 +330,7 @@ impl MainWindow {
                 self.enable_summary_buttons(ctl);
             }
         } else {
-            self.screen.set_frame(&ctl.screen(ctl.selected()));
+            self.screen.set_frame(&ctl.picture());
         }
         self.title.set_title(&ctl.machine_label(ctl.selected()));
         self.title.set_subtitle(&format!("{} · {}", if on { "Running" } else { "Off" }, ctl.network_name()));
@@ -346,7 +346,7 @@ impl MainWindow {
             return self.refresh(ctl);
         }
         if on {
-            self.screen.set_frame(&ctl.screen(ctl.selected()));
+            self.screen.set_frame(&ctl.picture());
         }
         self.draw_status(ctl);
     }

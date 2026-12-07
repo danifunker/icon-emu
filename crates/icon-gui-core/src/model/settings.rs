@@ -43,6 +43,10 @@ pub struct Settings {
     pub set_up: bool,
     /// Screenshots get a bar with the machine's name and the time.
     pub screenshot_stamp: bool,
+    /// Draw screens as the ICON's monitor shows them.
+    pub real_monitor: bool,
+    /// Math Maze's and iPaint II's corrected colours.
+    pub corrected_colours: bool,
 }
 
 /// How a printout looks (`icon_printer::Options`).
@@ -114,6 +118,8 @@ impl Default for Settings {
             capture_explained: false,
             set_up: true,
             screenshot_stamp: true,
+            real_monitor: false,
+            corrected_colours: true,
         }
     }
 }

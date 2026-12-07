@@ -326,6 +326,8 @@ pub fn menu_bar() -> Vec<MenuBarMenu> {
                 c("Power On or Off", cmd::POWER, Shortcut::ctrl('P')),
                 check("Capture Keyboard and Mouse", cmd::CAPTURE, Shortcut::ctrl('K')),
                 check("Full Screen", cmd::FULL_SCREEN, Shortcut::ctrl_alt('F')),
+                check("Real Monitor Look", cmd::REAL_MONITOR, None),
+                check("Corrected Colours (Math Maze, iPaint II)", cmd::CORRECTED_COLOURS, None),
                 c("NVRAM Settings…", cmd::NVRAM, None),
                 c("Properties…", cmd::PROPERTIES, Shortcut::ctrl('I')),
                 Sep,

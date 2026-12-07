@@ -316,6 +316,24 @@ pub fn fix_watcom(image: Vec<u8>, offset: f64) -> Result<Vec<u8>, JsError> {
     Ok(img)
 }
 
+/// Draws a machine's screen as the ICON's monitor shows it (`icon_core::monitor`).
+#[wasm_bindgen]
+#[derive(Default)]
+pub struct Monitor(icon_core::monitor::Monitor);
+
+#[wasm_bindgen]
+impl Monitor {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Monitor {
+        Monitor::default()
+    }
+
+    /// 640x240 RGBA in, 1280x960 RGBA out.
+    pub fn draw(&mut self, rgba: &[u8]) -> Vec<u8> {
+        self.0.draw(rgba).to_vec()
+    }
+}
+
 /// Whether /oess/ao.exe is Adventure Ontario with its divide by zero (it hangs on an ICON2).
 #[wasm_bindgen]
 pub fn adventure_unfixed(image: &[u8], offset: f64) -> bool {
@@ -535,6 +553,11 @@ impl Network {
     /// The display as 640x240 RGBA (empty when off).
     pub fn screen(&self, slot: usize) -> Vec<u8> {
         self.0.screen(slot)
+    }
+
+    /// Math Maze's and iPaint II's corrected colours (on unless turned off).
+    pub fn set_recolour(&mut self, on: bool) {
+        self.0.set_recolour(on)
     }
 
     /// Queue a raw ICON key code (key number; bit 7 set = release).

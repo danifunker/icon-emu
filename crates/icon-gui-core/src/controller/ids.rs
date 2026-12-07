@@ -112,6 +112,12 @@ pub mod cmd {
     /// Edit > Paste: the shell reads the clipboard and sends `AppAction::Paste`.
     pub const PASTE: &str = "cmd.paste";
     pub const FULL_SCREEN: &str = "cmd.full-screen";
+    /// Draw the screen as the ICON's monitor shows it (a toggle).
+    pub const REAL_MONITOR: &str = "cmd.real-monitor";
+    /// Math Maze's and iPaint II's corrected colours (a toggle).
+    pub const CORRECTED_COLOURS: &str = "cmd.corrected-colours";
+    /// Properties, at the Display page.
+    pub const DISPLAY: &str = "cmd.display";
     pub const COPY_SCREENSHOT: &str = "cmd.screenshot-copy";
     pub const SAVE_SCREENSHOT: &str = "cmd.screenshot-save";
     /// The machine's name and the time under each screenshot (a toggle).
@@ -178,6 +184,7 @@ pub const TYPING_GO: &str = "typing.go";
 pub mod toolbar {
     pub const KEYS: &str = "toolbar.keys";
     pub const DISKETTE: &str = "toolbar.diskette";
+    pub const DISPLAY: &str = "toolbar.display";
 }
 
 /// The status bar's lights; clicking one does what `AppController::action_for` says.

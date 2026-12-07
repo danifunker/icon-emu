@@ -127,7 +127,7 @@ pub fn command(id: &str) {
             with(|s| s.editor.as_ref().map(|e| e.underline()));
             return;
         }
-        ids::toolbar::KEYS | ids::toolbar::DISKETTE => {
+        ids::toolbar::KEYS | ids::toolbar::DISKETTE | ids::toolbar::DISPLAY => {
             with(|s| s.main.drop_down(id));
             return;
         }

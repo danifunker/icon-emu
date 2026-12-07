@@ -34,6 +34,9 @@ impl AppController {
             (String::new(), String::new()),
             ("Save a Copy of the Diskette…".into(), cmd::SAVE_FLOPPY_AS.into()),
         ];
+        let mut display: Vec<(String, String)> = self.display_entries().map(|(l, id)| (l.to_string(), id.to_string())).into();
+        display.push((String::new(), String::new()));
+        display.push(("Display Settings…".into(), cmd::DISPLAY.into()));
         Toolbar {
             leading: vec![
                 ToolItem {
@@ -57,6 +60,7 @@ impl AppController {
                     tooltip: format!("Full screen ({} leaves)", Self::release_keys()),
                     menu: Vec::new(),
                 },
+                ToolItem { id: ids::toolbar::DISPLAY, icon: Icon::Monitor, label: "Display", tooltip: "How the screen looks: real monitor look, corrected colours".into(), menu: display },
                 ToolItem {
                     id: cmd::COPY_SCREENSHOT,
                     icon: Icon::CopyScreenshot,
@@ -213,6 +217,15 @@ impl AppController {
             format!("boots from {loaders}")
         };
         Some(format!("{boots} · {}", icon_core::nvconfig::monitor(&words).1))
+    }
+
+    /// The monitor a machine's NVRAM says it has, as nv_config names it.
+    pub(super) fn monitor_label(&self, slot: usize) -> String {
+        let image = self.net.nvram(slot);
+        if let (true, Ok(w)) = (image.len() == icon_core::icon2nv::FILE_LEN, icon_core::icon2nv::from_bin(&image)) {
+            return icon_core::icon2nv::fields(&w).into_iter().find(|f| f.name == "monitor").map(|f| f.meaning.replace("Monitor: ", "")).unwrap_or_default();
+        }
+        icon_core::nvconfig::from_bin(&image).map(|w| icon_core::nvconfig::monitor(&w).1.to_string()).unwrap_or_default()
     }
 
     /// The status bar for the selected machine.

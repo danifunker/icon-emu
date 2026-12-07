@@ -16,7 +16,7 @@
 //!   mouse SLOT DX DY | click SLOT [right]
 //!   wait-text SLOT 'TEXT' [TIMEOUT]
 //!   idle SECONDS
-//!   screen [SLOT] | transcript [SLOT] | screenshot SLOT FILE.ppm
+//!   screen [SLOT] | transcript [SLOT] | screenshot SLOT FILE.ppm [corrected]
 //!   speech-wav SLOT FILE.wav   (the speech chip's recent output, 8 kHz)
 //!   hd-save FILE | floppy-save FILE
 //!
@@ -25,14 +25,16 @@
 //!   icon2 K on [NODE [io|video|disk [IMG]]] | icon2 K off   power ICON2 K (default
 //!                                  node 24, Video card; the card decides the kernel's board
 //!                                  probe; with io, IMG is a CD-ROM at SCSI ID 1; with disk,
-//!                                  IMG is its AT hard disk and it boots from it)
+//!                                  IMG is its AT hard disk and it boots from it); in place of
+//!                                  IMG, wN=HEX,... sets raw NVRAM words
 //!   icon2-hd-save K FILE           write the Disk card's hard disk to FILE
 //!   icon2-type K 'TEXT'            type (\r = Enter)
 //!   icon2-key K HEX[,HEX…]         press keys by ICON2 key number (one: tap; several: as given, bit 7 = release)
 //!   icon2-audio K start|save FILE.wav   record the ICON2's sound
 //!   icon2-mouse K DX DY [click]    move the trackball (+DY down) and click its button
 //!   icon2-debug K watch|profile|dump [HEX,...]   where a stuck ICON2 runs
-//!   icon2-screenshot K FILE.ppm    its screen (640x240, each line twice: 640x480)
+//!   icon2-screenshot K FILE.ppm [corrected]   its screen (640x240, each line twice: 640x480);
+//!                                  corrected: Math Maze's and iPaint II's corrected colours
 //!   icon2-screen K                 its text console, decoded (mode 0)
 //!
 //! NVRAM (16 words per machine; FILE is a 32-byte image, low byte first, as
@@ -156,10 +158,12 @@ fn exec(sock: &mut UnixStream, reader: &mut BufReader<UnixStream>, words: &[Stri
         "wait-text" => ("wait-text".into(), json!({"slot": num(1, 0), "text": w(2), "timeout": w(3).parse::<f64>().unwrap_or(120.0)})),
         "idle" => ("idle".into(), json!({"seconds": w(1).parse::<f64>().unwrap_or(1.0)})),
         "screen" | "transcript" => (w(0), json!({"slot": num(1, 0)})),
-        "screenshot" => ("screenshot".into(), json!({"slot": num(1, 0), "path": w(2)})),
+        "screenshot" => ("screenshot".into(), json!({"slot": num(1, 0), "path": w(2), "corrected": w(3) == "corrected"})),
         "icon2" => {
             let mut a = json!({"k": num(1, 0), "on": w(2) != "off", "node": num(3, 24), "card": if w(4).is_empty() { "video".to_string() } else { w(4) }});
-            if !w(5).is_empty() {
+            if w(5).starts_with('w') && w(5).contains('=') {
+                a["nv"] = json!(w(5)); // raw NVRAM words: w13=EBF6,w14=0000
+            } else if !w(5).is_empty() {
                 // A CD-ROM image for the I/O card's SCSI bus (ID 1), or the Disk card's AT
                 // hard disk; the server runs elsewhere, so an absolute path.
                 let key = if w(4) == "disk" { "atdisk" } else { "cdrom" };
@@ -176,7 +180,7 @@ fn exec(sock: &mut UnixStream, reader: &mut BufReader<UnixStream>, words: &[Stri
             ("icon2-mouse".into(), json!({"k": num(1, 0), "dx": int(2)?, "dy": int(3)?, "click": w(4) == "click"}))
         }
         "icon2-hd-save" => ("icon2-hd-save".into(), json!({"k": num(1, 0), "path": std::path::absolute(w(2)).map(|p| p.display().to_string()).unwrap_or(w(2))})),
-        "icon2-screenshot" => ("icon2-screenshot".into(), json!({"k": num(1, 0), "path": w(2)})),
+        "icon2-screenshot" => ("icon2-screenshot".into(), json!({"k": num(1, 0), "path": w(2), "corrected": w(3) == "corrected"})),
         "icon2-screen" => ("icon2-screen".into(), json!({"k": num(1, 0)})),
         "hd-save" | "floppy-save" => (w(0), json!({"path": w(1)})),
         "ls" | "get" | "put" | "mkdir" | "rm" | "cp" => {

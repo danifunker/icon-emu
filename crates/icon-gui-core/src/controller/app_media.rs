@@ -113,7 +113,7 @@ impl AppController {
 
     fn screenshot(&self) -> Result<media::Screenshot, String> {
         let s = self.selected();
-        media::screenshot(&self.screen(s), &self.machine_label(s), &media::now(), self.settings.screenshot_stamp)
+        media::screenshot(&self.picture().rgba, &self.machine_label(s), &media::now(), self.settings.screenshot_stamp)
     }
 
     /// The frame just run, for the recording: `sound` is its machine's own.

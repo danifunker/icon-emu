@@ -166,11 +166,11 @@ fn script_step() {
         }
         Step::Shot { window, path } => {
             let r = with(|s| {
-                let rgba = s.app.screen(s.app.selected());
+                let picture = s.app.picture();
                 match window.as_deref() {
-                    None => s.win.shot(&rgba, &path),
+                    None => s.win.shot(&picture, &path),
                     Some("fullscreen.window") => match &s.full {
-                        Some(f) => crate::shot::save(&f.window, Some(crate::shot::Screen { view: &f.display, rgba: &rgba, pill: Some(f.hint.view()) }), &[], &path),
+                        Some(f) => crate::shot::save(&f.window, Some(crate::shot::Screen { view: &f.display, picture: &picture, pill: Some(f.hint.view()) }), &[], &path),
                         None => Err("full screen is not up".into()),
                     },
                     Some(id) => {
@@ -531,7 +531,7 @@ pub fn tick() {
         keep_awake(s);
         s.win.draw(&s.app);
         if let Some(f) = &s.full {
-            f.display.show(&s.app.screen(s.app.selected()));
+            f.display.show(&s.app.picture());
             f.hint.show(s.app.capture_hint());
         }
         if let Some(p) = &mut s.printer {

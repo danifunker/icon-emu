@@ -14,7 +14,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_F4, 
 use windows::Win32::UI::Input::{GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_REMOVE, RID_INPUT, RIM_TYPEMOUSE};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use icon_gui_core::controller::app::{AppAction, AppController, SCREEN_H, SCREEN_W};
+use icon_gui_core::controller::app::{AppAction, AppController, Picture, SCREEN_H, SCREEN_W};
 use icon_gui_core::controller::{Controller, Effect};
 
 use crate::app;
@@ -22,7 +22,7 @@ use crate::win::{self, F};
 
 thread_local! {
     /// The last frame, as BGRA for GDI.
-    static FRAME: RefCell<Vec<u8>> = RefCell::new(vec![0; SCREEN_W * SCREEN_H * 4]);
+    static FRAME: RefCell<Picture> = RefCell::new(Picture { width: SCREEN_W, height: SCREEN_H, rgba: vec![0; SCREEN_W * SCREEN_H * 4], smooth: false });
     /// Back buffers by window.
     static BUFFERS: RefCell<HashMap<isize, Back>> = RefCell::default();
     /// The windows that show the screen and take the keyboard.
@@ -87,19 +87,9 @@ fn free(bb: Back) {
 }
 
 /// Keep the frame to draw (RGBA in, BGRA kept).
-pub fn set_frame(rgba: &[u8]) {
-    if rgba.len() != SCREEN_W * SCREEN_H * 4 {
-        return;
-    }
-    FRAME.with(|f| {
-        let mut f = f.borrow_mut();
-        for (d, s) in f.as_chunks_mut::<4>().0.iter_mut().zip(rgba.as_chunks::<4>().0) {
-            d[0] = s[2];
-            d[1] = s[1];
-            d[2] = s[0];
-            d[3] = 255;
-        }
-    });
+pub fn set_frame(mut p: Picture) {
+    p.rgba.as_chunks_mut::<4>().0.iter_mut().for_each(|px| px.swap(0, 2));
+    FRAME.with(|f| *f.borrow_mut() = p);
 }
 
 /// The largest 4:3 rectangle in `rc`, centred.
@@ -180,7 +170,10 @@ pub fn paint(hwnd: HWND, hdc: HDC, hint: Option<&(String, String)>) {
     let full = RECT { left: 0, top: 0, right: w, bottom: h };
     win::fill(dc, &full, win::rgb(0, 0, 0));
     let dest = fit43(full);
-    FRAME.with(|f| blit(dc, dest, &f.borrow(), SCREEN_W as i32, SCREEN_H as i32, false));
+    FRAME.with(|f| {
+        let f = f.borrow();
+        blit(dc, dest, &f.rgba, f.width as i32, f.height as i32, f.smooth);
+    });
     if let Some((title, detail)) = hint {
         unsafe {
             let _ = GdiFlush();

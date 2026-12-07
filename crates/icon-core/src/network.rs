@@ -31,6 +31,10 @@ const NODE_KINDS: [&str; 2] = [ICON, ICON2];
 
 pub struct Network {
     lan: Lan,
+    /// Draw Math Maze's and iPaint II's pictures in other colours (`recolour`).
+    recolour: bool,
+    /// Which screens were found to be theirs, by slot.
+    recoloured: std::cell::RefCell<std::collections::HashMap<usize, Option<[u8; 4]>>>,
     /// Kind of machine in each slot.
     kinds: Vec<String>,
     /// Boot ROM per machine kind.
@@ -54,7 +58,7 @@ impl Default for Network {
 impl Network {
     /// A segment with the fileserver and one ICON workstation, and no ROMs yet.
         pub fn new() -> Network {
-        Network { lan: Lan::new(2), kinds: vec![LEXICON.into(), ICON.into()], roms: Default::default(), ram_kb: 512, nvram: vec![None; 2], icon2_nvram: vec![None; 2], printers: vec![true, false] }
+        Network { recolour: true, recoloured: Default::default(), lan: Lan::new(2), kinds: vec![LEXICON.into(), ICON.into()], roms: Default::default(), ram_kb: 512, nvram: vec![None; 2], icon2_nvram: vec![None; 2], printers: vec![true, false] }
     }
 
     /// Set the boot ROM for one machine kind ("lexicon", "icon"). Machines
@@ -343,10 +347,24 @@ impl Network {
 
     /// The display as 640x240 RGBA (empty when off).
     pub fn screen(&self, slot: usize) -> Vec<u8> {
-        if let Some(m) = self.i2(slot) {
-            return m.board.render_rgba();
+        let (mut rgba, four) = if let Some(m) = self.i2(slot) {
+            (m.board.render_rgba(), m.board.four_colour_screen())
+        } else if let Some(m) = self.m(slot) {
+            (m.board.render_rgba(), m.board.four_colour_screen())
+        } else {
+            return Vec::new();
+        };
+        if let Some(s) = four.filter(|_| self.recolour) {
+            crate::recolour::redraw(&mut rgba, &s, self.recoloured.borrow_mut().entry(slot).or_default());
         }
-        self.m(slot).map(|m| m.board.render_rgba()).unwrap_or_default()
+        rgba
+    }
+
+    /// Draw Math Maze's pictures in the colours stored in their files, and
+    /// iPaint II's title in green and black (the default), or both in what
+    /// the programs set (`recolour` says why).
+    pub fn set_recolour(&mut self, on: bool) {
+        self.recolour = on;
     }
 
     /// The text on a machine's screen, as `icon-ci screen` reads it (empty

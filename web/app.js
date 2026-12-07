@@ -1,5 +1,5 @@
 import init, {
-  Network, blank_hard_disk_10mb, blank_floppy_640k,
+  Network, Monitor, blank_hard_disk_10mb, blank_floppy_640k,
   disk_volumes, disk_view, disk_read, disk_put, disk_mkdir, disk_remove, disk_count, disk_copy, qnx_name, normalize_hard_disk,
   text_open, text_save, watcom_unfixed, fix_watcom, adventure_unfixed, fix_adventure, nvram_decode, nvram_set,
   printout_pdf, printout_preview, printout_pages, printout_progress,
@@ -665,7 +665,7 @@ function power(slot) {
     filesPowerChanged();
     if (slot === FS) { $("paper-out").classList.remove("show"); showPrinter(); }
     m.power.classList.remove("on");
-    m.ctx.fillRect(0, 0, 640, 240);
+    m.ctx.fillRect(0, 0, m.canvas.width, m.canvas.height);
     m.status.textContent = "off";
     showRecording();
     return;
@@ -1709,6 +1709,23 @@ $("tray-clear").addEventListener("click", () => {
   showTray();
 });
 
+// The screen as sharp dots, or as the ICON's monitor shows it (icon_core::monitor).
+$("real-monitor").checked = local.get("icon-emu.real-monitor") === "1";
+$("real-monitor").addEventListener("change", () => local.set("icon-emu.real-monitor", $("real-monitor").checked ? "1" : "0"));
+function drawScreen(m, rgba) {
+  const real = $("real-monitor").checked;
+  const [w, h] = real ? [1280, 960] : [640, 240];
+  if (m.canvas.width !== w) {
+    m.canvas.width = w;
+    m.canvas.height = h;
+    m.canvas.classList.toggle("real", real);
+    m.image = m.ctx.createImageData(w, h);
+  }
+  if (real) m.monitor ??= new Monitor();
+  m.image.data.set(real ? m.monitor.draw(rgba) : rgba);
+  m.ctx.putImageData(m.image, 0, 0);
+}
+
 function frame() {
   requestAnimationFrame(frame);
   if (!net) return;
@@ -1730,8 +1747,7 @@ function frame() {
       nvSave(slot);
       if (nvSlot === slot) nvRender();
     }
-    m.image.data.set(net.screen(slot));
-    m.ctx.putImageData(m.image, 0, 0);
+    drawScreen(m, net.screen(slot));
     const l = net.lights(slot);
     m.trouble.classList.toggle("on", (l & 0x11) !== 0);
     if (slot === FS) {
@@ -1770,6 +1786,12 @@ fetch("version.json", { cache: "no-store" })
 
 await init();
 net = new Network();
+$("corrected-colours").checked = local.get("icon-emu.corrected-colours") !== "0";
+net.set_recolour($("corrected-colours").checked);
+$("corrected-colours").addEventListener("change", () => {
+  local.set("icon-emu.corrected-colours", $("corrected-colours").checked ? "1" : "0");
+  net.set_recolour($("corrected-colours").checked);
+});
 while (net.slots() < machines.length) net.add_node(machines[net.slots()].kind);
 // ROMs come from browser storage; a shared one can also come from a local
 // build's rom/ folder (`make web` copies it there; it is never published).

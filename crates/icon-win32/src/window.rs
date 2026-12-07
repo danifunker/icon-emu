@@ -336,7 +336,7 @@ impl MainWindow {
                 build_summary(&ui, app, s);
             }
         } else {
-            crate::display::set_frame(&app.screen(app.selected()));
+            crate::display::set_frame(app.picture());
         }
         let title = format!("{} — {} · {}", app.machine_label(app.selected()), if on { "Running" } else { "Off" }, app.network_name());
         win::set_text(self.hwnd, &title);
@@ -408,7 +408,7 @@ impl MainWindow {
             return;
         }
         if on {
-            crate::display::set_frame(&app.screen(app.selected()));
+            crate::display::set_frame(app.picture());
             crate::display::present(self.ui.page, self.ui.hint.borrow().as_ref());
         }
         self.draw_status(app);

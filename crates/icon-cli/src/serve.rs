@@ -387,6 +387,12 @@ impl Server {
                         // A disk to boot: the hard disk only (made with `icon-cli disk IMG icon2 OUT`).
                         icon_core::icon2nv::set(&mut nv, "loaders", "hd")?;
                     }
+                    // Raw NVRAM words, "wN=HEX,...", to try settings by hand.
+                    for set in a["nv"].as_str().unwrap_or("").split(',').filter(|s| !s.is_empty()) {
+                        let word = set.strip_prefix('w').and_then(|s| s.split_once('=')).and_then(|(n, v)| Some((n.parse::<usize>().ok().filter(|n| *n < nv.len())?, u16::from_str_radix(v, 16).ok()?)));
+                        let (n, v) = word.ok_or(format!("{set:?} is not wN=HEX (N 0 to 31)"))?;
+                        nv[n] = v;
+                    }
                     let mut m = Icon2::new(rom_with_nvram(nv));
                     m.board.variant = card;
                     if let Some(p) = atdisk {
@@ -576,14 +582,15 @@ impl Server {
                 let k = a["k"].as_u64().unwrap_or(0) as usize;
                 let path = s("path")?;
                 let m = self.rig.lan.icon2.get(k).and_then(|m| m.as_ref()).ok_or(format!("ICON2 {k} is off"))?;
-                let ppm = icon_core::icon2::ppm_line_doubled(&m.board.render_rgba());
+                let ppm = icon_core::icon2::ppm_line_doubled(&if a["corrected"] == true { m.board.render_corrected() } else { m.board.render_rgba() });
                 std::fs::write(&path, ppm).map_err(|x| x.to_string())?;
                 Ok(json!({"path": path, "format": "ppm"}))
             }
             "screenshot" => {
                 let path = s("path")?;
                 // 640x240, each line written twice: the monitor's 4:3 picture.
-                let rgba = self.rig.machine(slot()).map_err(e)?.board.render_rgba();
+                let b = &self.rig.machine(slot()).map_err(e)?.board;
+                let rgba = if a["corrected"] == true { b.render_corrected() } else { b.render_rgba() };
                 let ppm = icon_core::icon2::ppm_line_doubled(&rgba);
                 std::fs::write(&path, ppm).map_err(|x| x.to_string())?;
                 Ok(json!({"path": path, "format": "ppm"}))
