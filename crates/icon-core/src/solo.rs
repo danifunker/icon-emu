@@ -536,6 +536,15 @@ mod tests {
         assert_eq!(files::read_file(&mut img, off, "/sys/add_cache", false).unwrap(), cache);
     }
 
+    /// An ICON fileserver's 300K disk cache leaves ICON-LOOK too little of
+    /// 1 MB beside the speech service, which a real ICON's chip keeps loaded.
+    #[test]
+    fn the_solo_start_up_takes_no_disk_cache_on_an_icon() {
+        let icon = SYS_INIT_SOLO.split_once("\n:icon_fs\n").unwrap().1;
+        assert!(!icon.contains("/sys/add_cache"), "{icon}");
+        assert!(icon.contains("/sys/speech &"));
+    }
+
     #[test]
     fn rle_round_trips() {
         let data = [0u8, 0, 0, 1, 0x9D, 2, 0, 3, 0, 0];
