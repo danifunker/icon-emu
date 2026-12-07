@@ -56,6 +56,11 @@ fn have_icons() -> bool {
     face() != "Segoe UI Symbol"
 }
 
+/// Copy Screenshot: a clipboard, on which `draw_glyph` puts a camera, as
+/// MiSTerKVMS has it.
+const CLIPBOARD: char = '\u{E77F}';
+const CAMERA: char = '\u{E722}';
+
 /// The glyph for `icon`.
 pub fn glyph(icon: Icon) -> char {
     let c = match icon {
@@ -77,7 +82,7 @@ pub fn glyph(icon: Icon) -> char {
         Icon::Rom => '\u{E950}',
         Icon::Monitor => '\u{EC4E}',
         Icon::Properties => '\u{E713}',
-        Icon::CopyScreenshot => '\u{E722}',
+        Icon::CopyScreenshot => CLIPBOARD,
         Icon::SaveScreenshot => '\u{E896}',
         Icon::Record => '\u{E7C8}',
         Icon::Stop => '\u{E71A}',
@@ -212,6 +217,10 @@ pub fn draw_glyph(hdc: HDC, dpi: u32, g: char, size: i32, c: COLORREF, rc: RECT)
     let s = g.encode_utf16(&mut buf);
     let f = if have_icons() || !g.is_ascii() { F::Glyph(size) } else { F::Bold };
     win::draw_text(hdc, dpi, f, c, &String::from_utf16_lossy(s), rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    if g == CLIPBOARD {
+        let down = win::sc(dpi, size) / 8;
+        draw_glyph(hdc, dpi, CAMERA, size / 2, c, RECT { top: rc.top + down, bottom: rc.bottom + down, ..rc });
+    }
 }
 
 /// WM_DRAWITEM for our owner-drawn buttons; `false` when not ours.

@@ -244,6 +244,8 @@ const PICK_ROM_WS: &str = "rom-workstations";
 const SYNC_EVERY: Duration = Duration::from_secs(5);
 /// The keyboard's repeat tick for held keys.
 const REPEAT_EVERY: Duration = Duration::from_millis(50);
+/// How long the way out of exclusive mode shows over the screen.
+pub(super) const HINT_TIME: Duration = Duration::from_secs(4);
 
 /// Known boot ROM dumps, by SHA-1 of the 32 KB interleaved image.
 const KNOWN_ROMS: &[(&str, &str)] = &[
@@ -295,6 +297,8 @@ pub struct AppController {
     nvram_window: Option<app_machine::NvramState>,
     typing: app_machine::TypingState,
     full_screen: bool,
+    /// When exclusive mode or full screen began (`capture_hint`).
+    pub(super) hint_from: Instant,
     media: app_media::MediaState,
     props: Option<app_props::PropsState>,
     /// Each machine's screen when it last powered off, and when.
@@ -467,6 +471,7 @@ impl AppController {
             typing: Default::default(),
             media: Default::default(),
             full_screen: false,
+            hint_from: Instant::now(),
             props: None,
             last_screens: Vec::new(),
             net_busy: Vec::new(),
@@ -604,10 +609,13 @@ impl AppController {
         self.locks.get(slot).is_some_and(|l| l.contains(&code))
     }
 
-    /// The reminder shown over the screen while the keyboard and mouse are
-    /// captured, or in full screen: (headline, how to get out). Always shown
-    /// then, so the way out is never a guess.
+    /// The reminder over the screen as exclusive mode or full screen begins:
+    /// (headline, how to get out). It goes after `HINT_TIME`, so as not to
+    /// cover the picture; the status bar goes on saying it (`exit_keys`).
     pub fn capture_hint(&self) -> Option<(String, String)> {
+        if self.hint_from.elapsed() >= HINT_TIME {
+            return None;
+        }
         if self.captured.is_some() {
             Some(("Exclusive mode".into(), format!("{} exits", Self::release_keys())))
         } else if self.full_screen {
@@ -1733,6 +1741,7 @@ impl AppController {
                     return fx;
                 }
                 self.captured = Some(self.selected);
+                self.hint_from = Instant::now();
                 self.mouse_acc = (0.0, 0.0);
                 fx.push(Effect::CaptureMouse(true));
             }
@@ -2785,6 +2794,8 @@ mod tests {
         let fx = a.apply(AppAction::Answer(Answer::Confirmed { purpose: CONFIRM_CAPTURE, yes: true }));
         assert!(fx.contains(&Effect::CaptureMouse(true)), "{fx:?}");
         assert!(a.capture_hint().unwrap().1.contains("exits"));
+        a.hint_from = Instant::now() - HINT_TIME;
+        assert!(a.capture_hint().is_none(), "it goes after a few seconds");
         assert!(a.status_bar().exit_keys.starts_with("Exclusive mode"));
         // Holding only a modifier sends no repeat ticks (they would repeat the last letter).
         a.apply(AppAction::KeyDown(Key::ShiftLeft));

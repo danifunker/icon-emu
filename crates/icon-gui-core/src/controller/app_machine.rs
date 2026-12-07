@@ -243,6 +243,7 @@ impl AppController {
             }
             AppAction::SetFullScreen(on) => {
                 self.full_screen = on && self.is_on(self.selected);
+                self.hint_from = std::time::Instant::now();
                 if !self.full_screen {
                     self.release_capture(fx);
                 }

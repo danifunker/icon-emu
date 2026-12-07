@@ -708,6 +708,7 @@ dependencies = [
 name = "icon-appkit"
 version = "0.1.0"
 dependencies = [
+ "block2",
  "icon-gui-core",
  "objc2",
  "objc2-app-kit",
