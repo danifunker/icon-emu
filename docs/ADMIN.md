@@ -257,6 +257,12 @@ Open **Type text into the selected machine** on the web page, paste `hello.paste
 
 `lpc_encode.py` is a plain LPC-10 analysis (pre-emphasis, autocorrelation, Levinson-Durbin, autocorrelation pitch), with each parameter rounded to the nearest entry in the chip's tables. `--gain` sets the loudness; the default 0.5 avoids clipping the chip's 8-bit output. `--pitch-shift` raises or lowers the voice. The ICON's own `say` produces the same audio as `lpc-render`.
 
+## Adventure Ontario on an ICON2
+
+Adventure Ontario (`/oess/ao.exe`, 1991) works on an ICON. On an ICON2 it stops at an **empty box** as soon as you answer a question, and the machine has to be switched off. The game divides by zero while laying out the message. The ICON's system lets the number through unchanged, and it happens to be the right one; the ICON2's system loses it. The same system software runs on a real ICON2, so it should stop there too. The fix changes 9 bytes, works on both machines, and keeps the file's permissions and date:
+- in the apps and on the web page, open `/oess` in **Files** with every machine off, and click **Fix** in the notice;
+- headless: `icon-cli disk IMAGE fix-adventure`.
+
 ## Watcom Pascal and the `wedit` editor
 
 The Watcom Pascal 3.00 diskette (in the YUCoM `Programming` folder) installs with `install_software`. It provides `pascal`, a full-screen Pascal editor and interpreter, and `wedit`, Watcom's general editor, with help in `/util/watcom/wedit/help`.

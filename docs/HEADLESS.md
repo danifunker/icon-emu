@@ -156,13 +156,14 @@ icon-cli disk IMAGE [--part N] rm PATH
 icon-cli disk IMAGE [--part N] check
 icon-cli disk IMAGE [--part N] cp PATH TO_IMAGE DIR [--to-part N] [--replace]
 icon-cli disk IMAGE [--part N] fix-watcom
+icon-cli disk IMAGE [--part N] fix-adventure
 icon-cli disk IMAGE new [--mb N]
 icon-cli disk IMAGE [--part N] lexicon OUT [--node N] [--type N] [--replace]
 icon-cli disk IMAGE [--part N] solo OUT [--replace]
 icon-cli disk IMAGE fix-starts OUT [--to one-based|zero-based] [--replace]
 ```
 
-`fix-watcom` patches Watcom Pascal 3.00's `wedit` and `pascal_m`, which show a blank screen on system 4.10 (see the administrator notes).
+`fix-watcom` patches Watcom Pascal 3.00's `wedit` and `pascal_m`, which show a blank screen on system 4.10, and `fix-adventure` patches Adventure Ontario, which hangs on an ICON2 (see the administrator notes for both).
 
 `cp` copies between two images (or within one), keeping permissions, owners and dates. `get` gives the saved file the ICON file's date.
 

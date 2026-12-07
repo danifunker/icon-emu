@@ -72,7 +72,8 @@ pub struct FilesView {
     pub problem: Option<String>,
     /// The folders, as far as they are expanded.
     pub tree: Vec<TreeRow>,
-    /// Programs here with Watcom Pascal's palette bug, and what fixing does.
+    /// Programs here with a bug Fix can cure (Watcom Pascal's palette,
+    /// Adventure Ontario's divide by zero), and what fixing does.
     pub watcom: Option<String>,
     /// A copy being set up.
     pub copy: Option<CopyView>,
