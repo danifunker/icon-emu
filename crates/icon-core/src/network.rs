@@ -442,9 +442,17 @@ impl Network {
     }
 
     pub fn status(&self, slot: usize) -> String {
-        let Some(m) = self.m(slot) else { return "off".into() };
-        let r = m.cpu.regs();
-        format!("node {} · {:04X}:{:04X}", m.board.arcnet.node_id, r.cs, r.ip)
+        let (r, node) = match (self.i2(slot), self.m(slot)) {
+            (Some(m), _) => (m.cpu.regs(), m.board.arcnet.node_id),
+            (_, Some(m)) => (m.cpu.regs(), m.board.arcnet.node_id),
+            _ => return "off".into(),
+        };
+        format!("node {node} · {:04X}:{:04X}", r.cs, r.ip)
+    }
+
+    /// A running machine's node number on the network.
+    pub fn node(&self, slot: usize) -> Option<u8> {
+        self.i2(slot).map(|m| m.board.arcnet.node_id).or_else(|| self.m(slot).map(|m| m.board.arcnet.node_id))
     }
 
     pub fn packets(&self) -> f64 {

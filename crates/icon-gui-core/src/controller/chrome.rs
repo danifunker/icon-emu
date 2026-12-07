@@ -116,7 +116,7 @@ pub struct Light {
 /// The status bar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusBar {
-    /// "Running · F800:07AD · 1,653 packets"
+    /// "Running · node 16 · 1653 packets"
     pub state: String,
     /// How to leave exclusive mode or full screen: always shown.
     pub exit_keys: String,

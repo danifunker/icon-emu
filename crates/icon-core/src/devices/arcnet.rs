@@ -23,6 +23,8 @@ pub struct Com9026 {
     pub node_id: u8,
     /// Receive enabled into this page; also accept broadcasts.
     pub rx_page: Option<(u8, bool)>,
+    /// The page and broadcast flag the last packet was received with.
+    last_rx: Option<(u8, bool)>,
     /// Transmit pending from this page.
     pub tx_page: Option<u8>,
     in_reset: bool,
@@ -46,6 +48,7 @@ impl Default for Com9026 {
             mask: 0,
             node_id: 0,
             rx_page: None,
+            last_rx: None,
             tx_page: None,
             in_reset: false,
             recon_at: None,
@@ -72,6 +75,7 @@ impl Com9026 {
             self.status = ST_RI | ST_POR | ST_TA;
             self.mask = 0;
             self.rx_page = None;
+            self.last_rx = None;
             self.tx_page = None;
             self.recon_at = Some(now + RECON_DELAY_CYCLES);
             self.joined = true;
@@ -162,10 +166,26 @@ impl Com9026 {
 
     /// Store a received packet and inhibit the receiver (one packet per enable).
     pub fn deliver(&mut self, packet: &[u8; 512]) {
-        if let Some((page, _)) = self.rx_page.take() {
-            let p = page as usize * 512;
+        if let Some(rx) = self.rx_page.take() {
+            self.last_rx = Some(rx);
+            let p = rx.0 as usize * 512;
             self.ram[p..p + 512].copy_from_slice(packet);
             self.status |= ST_RI;
+        }
+    }
+
+    /// The receiver is still off since the last packet.
+    pub fn receiver_left_off(&self) -> bool {
+        self.last_rx.is_some() && self.rx_page.is_none() && self.status & ST_RI != 0
+    }
+
+    /// Enable the receiver and its interrupt as they were before the last
+    /// packet, for a driver that forgot to (`Lan::revive_receivers`).
+    pub fn listen_again(&mut self) {
+        if self.rx_page.is_none() {
+            self.rx_page = self.last_rx;
+            self.status &= !ST_RI;
+            self.mask |= ST_RI;
         }
     }
 

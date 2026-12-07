@@ -220,7 +220,10 @@ impl AppController {
         let s = self.selected();
         let on = self.is_on(s);
         let l = self.lights(s);
-        let mut state = if on { format!("Running · {}", self.net.status(s)) } else { "Off".to_string() };
+        let mut state = match self.net.node(s) {
+            Some(n) if on => format!("Running · node {n}"),
+            _ => "Off".to_string(),
+        };
         state += &format!(" · {} packets", self.net.packets());
         let mut lights = Vec::new();
         if let Some(t) = self.recording_text() {

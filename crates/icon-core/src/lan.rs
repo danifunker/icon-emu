@@ -13,6 +13,9 @@ use crate::machine::Machine;
 
 /// CPU cycles between a transmit being queued and its delivery (~140 us).
 const DELIVERY_DELAY: u64 = 1_000;
+/// How long a node may leave its receiver off after a boot request before
+/// `revive_receivers` turns it on (1 s; a boot server takes 1 ms).
+const DROPPED_REQUEST: u64 = crate::machine::CPU_HZ as u64;
 /// Lockstep slice length in CPU cycles.
 const SLICE: u64 = 500;
 
@@ -29,6 +32,9 @@ pub struct Lan {
     clock: u64,
     /// Per node: when its current transmit was first seen.
     tx_seen: Vec<Option<u64>>,
+    /// Per node: when it last received a boot request, until its receiver is
+    /// on again.
+    asked: Vec<Option<u64>>,
     pub packets: u64,
     /// Per node: packets it has sent or received (for activity lights).
     pub activity: Vec<u64>,
@@ -36,13 +42,14 @@ pub struct Lan {
 
 impl Lan {
     pub fn new(slots: usize) -> Self {
-        Self { nodes: (0..slots).map(|_| None).collect(), icon2: Vec::new(), clock: 0, tx_seen: vec![None; slots], packets: 0, activity: vec![0; slots] }
+        Self { nodes: (0..slots).map(|_| None).collect(), icon2: Vec::new(), clock: 0, tx_seen: vec![None; slots], asked: vec![None; slots], packets: 0, activity: vec![0; slots] }
     }
 
     /// Keep internal per-slot state in step after `nodes` grows.
     pub fn grow(&mut self) {
         let n = self.nodes.len() + self.icon2.len();
         self.tx_seen.resize(n, None);
+        self.asked.resize(n, None);
         self.activity.resize(n, 0);
     }
 
@@ -117,6 +124,7 @@ impl Lan {
         if self.tx_seen.len() < self.stations() {
             self.grow();
         }
+        self.revive_receivers();
         // A node that came out of reset makes everyone reconfigure.
         let mut joined = false;
         for i in 0..self.stations() {
@@ -172,12 +180,37 @@ impl Lan {
                     if let Some((c, _)) = self.station(j) {
                         c.deliver(&packet);
                     }
+                    if is_boot_request(&packet) {
+                        self.asked[j] = Some(now);
+                    }
                     self.activity[j] += 1;
                     self.finish(i, true);
                 }
                 Some(_) => {} // NAK: the receiver is busy; retry at the next pass
                 None => self.finish(i, false),
             }
+        }
+    }
+
+    /// The fileserver's network driver turns its receiver on about 5 seconds
+    /// before its boot server runs. A boot request in between is dropped, and
+    /// the driver returns without turning the receiver on again (release 5.00,
+    /// net driver 0x1F9D: no task has the boot server's name), so a
+    /// workstation switched on too early would cut the fileserver off from
+    /// every workstation until it is restarted. The emulator turns it on.
+    fn revive_receivers(&mut self) {
+        for i in 0..self.stations() {
+            let Some(at) = self.asked[i] else { continue };
+            match self.station(i) {
+                Some((c, now)) if c.receiver_left_off() => {
+                    if now < at + DROPPED_REQUEST {
+                        continue;
+                    }
+                    c.listen_again();
+                }
+                _ => {}
+            }
+            self.asked[i] = None;
         }
     }
 
@@ -189,6 +222,13 @@ impl Lan {
         self.packets += 1;
         self.activity[i] += 1;
     }
+}
+
+/// A workstation ROM's request for a system to boot: `FF FF 00 03 n 00 's'
+/// 'e' 'g' type`, in a short packet.
+fn is_boot_request(packet: &[u8; 512]) -> bool {
+    let at = packet[2] as usize;
+    at != 0 && packet[at..].starts_with(&[0xFF, 0xFF, 0x00, 0x03]) && packet[at + 6..].starts_with(b"seg")
 }
 
 #[cfg(test)]
@@ -238,5 +278,36 @@ mod tests {
         lan.power_off(1);
         lan.power_on(0, looping());
         assert_eq!(lan.nodes[0].as_ref().unwrap().board.cycles, 0);
+    }
+
+    /// A boot request whose receiver never turns on again (the fileserver's
+    /// driver, before its boot server runs) does not cut that node off; any
+    /// other packet leaves its receiver to the driver.
+    #[test]
+    fn a_dropped_boot_request_leaves_the_fileserver_reachable() {
+        for (kind, heard_again) in [(*b"seg", true), (*b"xyz", false)] {
+            let mut lan = Lan::new(2);
+            for i in 0..2 {
+                lan.power_on(i, looping());
+                let c = &mut lan.nodes[i].as_mut().unwrap().board.arcnet;
+                c.node_id = 1 + i as u8;
+                c.command(0x1E);
+            }
+            let server = &mut lan.nodes[0].as_mut().unwrap().board.arcnet;
+            server.command(0x04);
+            server.write_mask(0x80);
+            let ask = &mut lan.nodes[1].as_mut().unwrap().board.arcnet;
+            ask.ram[1..3].copy_from_slice(&[1, 0xF6]);
+            ask.ram[0xF6..0xFC].copy_from_slice(&[0xFF, 0xFF, 0, 3, 5, 0]);
+            ask.ram[0xFC..0xFF].copy_from_slice(&kind);
+            ask.command(0x03);
+            lan.run(CPU_HZ as u64 / 10);
+            let server = &mut lan.nodes[0].as_mut().unwrap().board.arcnet;
+            assert!(server.receiver_left_off(), "the request arrived");
+            server.write_mask(0); // the driver's interrupt handler, and no more
+            lan.run(CPU_HZ as u64 * 3 / 2);
+            let server = &lan.nodes[0].as_ref().unwrap().board.arcnet;
+            assert_eq!((server.rx_ready(false), server.mask == 0x80), (heard_again, heard_again));
+        }
     }
 }
