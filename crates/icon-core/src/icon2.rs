@@ -81,6 +81,8 @@ pub struct Board {
     pub traps: Vec<(u16, u16, u16)>,
     /// Raise the NMI after the instruction that trapped.
     pub trap_nmi: bool,
+    /// A trapped write raises it after the next instruction.
+    trap_nmi_next: bool,
     /// The frame interrupt (INT1, F7FC bit 2), 60 times a second: set when
     /// a frame starts, cleared when F7FC is read or written. The kernel's
     /// int 5Dh is an IRET; QDOS's /sys/xtm redraws the DOS screen in it.
@@ -332,7 +334,7 @@ pub const NET_CONTROL: u16 = 0xF7F8;
 impl Board {
     pub fn new(rom: Vec<u8>) -> Self {
         assert_eq!(rom.len(), ROM_SIZE, "an ICON2 ROM is 32 KB");
-        Self { ram: vec![0; RAM_TOP as usize], rom, arcnet: Com9026::default(), ports: HashMap::new(), port_log: Vec::new(), cycles: 0, node_reg: 0, kbd_queue: Default::default(), kbd_byte: None, kbd_next_at: 0, motion: (0, 0), settle_at: None, motion_rest: (0, 0), keys_down: Vec::new(), kbd_sending: false, kbd_last: 0, kbd_cmd: 0, kbd_xt: false, kbd_raw_left: 0, kbd_sent: Default::default(), rtc: crate::devices::rtc::Msm5832::new(0), rtc_reg: 0, rtc_data: 0, variant: Variant::default(), scsi: Default::default(), fdc: Default::default(), serial_rtc: Default::default(), atdisk: None, last_pc: (0, 0), disk_cmd_pcs: Vec::new(), trap_ctl: 0, traps: Vec::new(), trap_nmi: false, frame_flag: false, frame_next_at: 0, pc_pixels: false, snd_next_at: 0, snd_drq: false, pc_speaker: None, snd_latch: None, dac: 0.0, snd_events: Vec::new(), audio_cursor: 0, audio_level_at_cursor: 0.0, audio_dc: 0.0, audio_prev: 0.0, cga_dirty: true, trap_log: Default::default() }
+        Self { ram: vec![0; RAM_TOP as usize], rom, arcnet: Com9026::default(), ports: HashMap::new(), port_log: Vec::new(), cycles: 0, node_reg: 0, kbd_queue: Default::default(), kbd_byte: None, kbd_next_at: 0, motion: (0, 0), settle_at: None, motion_rest: (0, 0), keys_down: Vec::new(), kbd_sending: false, kbd_last: 0, kbd_cmd: 0, kbd_xt: false, kbd_raw_left: 0, kbd_sent: Default::default(), rtc: crate::devices::rtc::Msm5832::new(0), rtc_reg: 0, rtc_data: 0, variant: Variant::default(), scsi: Default::default(), fdc: Default::default(), serial_rtc: Default::default(), atdisk: None, last_pc: (0, 0), disk_cmd_pcs: Vec::new(), trap_ctl: 0, traps: Vec::new(), trap_nmi: false, trap_nmi_next: false, frame_flag: false, frame_next_at: 0, pc_pixels: false, snd_next_at: 0, snd_drq: false, pc_speaker: None, snd_latch: None, dac: 0.0, snd_events: Vec::new(), audio_cursor: 0, audio_level_at_cursor: 0.0, audio_dc: 0.0, audio_prev: 0.0, cga_dirty: true, trap_log: Default::default() }
     }
 }
 
@@ -416,6 +418,9 @@ impl Board {
             self.trap_log.pop_front();
         }
         self.trap_log.push_back((port, read, data, self.last_pc));
+        // The NMI line goes up with the first record and stays up until F722
+        // clears them: an access that joins the queue raises no other NMI.
+        let line_was_up = !self.traps.is_empty();
         if self.traps.len() < TRAP_MAX {
             self.traps.push((port, 0x80 | status, data));
         }
@@ -426,8 +431,18 @@ impl Board {
             self.pc_speaker.get_or_insert_default().write(port, v, now);
             self.sound_changed();
         }
-        if self.ports.get(&TRAP_NMI_ENABLE).copied().unwrap_or(0) & 2 != 0 {
-            self.trap_nmi = true;
+        if !line_was_up && self.ports.get(&TRAP_NMI_ENABLE).copied().unwrap_or(0) & 2 != 0 {
+            // An IN waits for its bus cycle, so its NMI comes right after it. A
+            // write is handed to the bus and the CPU goes on: its NMI comes one
+            // instruction later. icon_emul counts on that: to answer a read
+            // of the trackball's chips it finds the port on the program's
+            // stack where it is once the library's `out` has popped BP (its
+            // 0x9A7); else the program gets each count a bit out of place.
+            if read {
+                self.trap_nmi = true;
+            } else {
+                self.trap_nmi_next = true;
+            }
         }
     }
 
@@ -1312,8 +1327,9 @@ impl Icon2 {
         }
         let from_rom = pc >= ROM_BASE;
         self.board.last_pc = (before.cs, before.ip);
+        let late = std::mem::take(&mut self.board.trap_nmi_next);
         let c = self.cpu.step(&mut self.board);
-        if std::mem::take(&mut self.board.trap_nmi) {
+        if std::mem::take(&mut self.board.trap_nmi) || late {
             self.cpu.set_nmi(true);
             self.cpu.set_nmi(false);
         }
@@ -1394,6 +1410,10 @@ mod tests {
         assert_eq!((b.io_read16(TRAP_RECORDS + 6), b.io_read16(TRAP_RECORDS + 8), b.io_read16(TRAP_RECORDS + 10)), (0xF983, 0x90, 0x5A00), "an odd port's byte on the high lane");
         assert_eq!((b.io_read16(TRAP_RECORDS + 12), b.io_read16(TRAP_RECORDS + 16)), (0xFF58, 0x1234));
         assert_eq!(b.io_read16(TRAP_RECORDS + 20), 0, "no fourth record");
+        assert!(!b.trap_nmi && !b.trap_nmi_next, "they joined the queue: the line was up already");
+        b.io_write16(TRAP_CLEAR, 0xFFFF);
+        b.io_write8(0xF987, 3);
+        assert!(!b.trap_nmi && std::mem::take(&mut b.trap_nmi_next), "a write's NMI comes an instruction later");
         b.io_write16(TRAP_CLEAR, 0xFFFF);
         assert_eq!(b.io_read16(TRAP_STATUS) & 2, 0);
         b.io_write16(TRAP_CTL, 0);
