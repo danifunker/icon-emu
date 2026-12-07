@@ -1,0 +1,15 @@
+# Build icon/mmcolour/mmcolour with the ICON's own C compiler (Quantum C 3.00),
+# on an emulated fileserver whose hard disk has it (/cmds/cc). From the repo:
+#   icon-cli serve --hd YOUR-IMAGE-WITH-CC &
+#   icon-ci script icon/mmcolour/build.txt
+# The disk image file is not changed (the server never saves it unasked).
+power 0
+login
+floppy-new
+put fd icon/mmcolour/mmcolour.c /mmcolour.c --text
+run mkdir 1:/tmp/mmbuild
+run cd 1:/tmp/mmbuild
+run copy 2:/mmcolour.c 1:/tmp/mmbuild/mmcolour.c
+run --timeout 600 cc mmcolour.c c=mmcolour
+run copy 1:/tmp/mmbuild/mmcolour 2:/mmcolour
+get fd /mmcolour icon/mmcolour/mmcolour
