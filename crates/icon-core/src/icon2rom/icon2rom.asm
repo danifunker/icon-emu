@@ -627,13 +627,18 @@ f_2f:   push word 15h
         jmp out
 .neg:   mov ax, 0FFFFh
         jmp out
-; fn 30h, 31h: the trackball's X (+82h) and Y (+80h). /sys/icon_emul drives
-; the ICON's two counter chips from them (docs/input_video.md §3.2).
+; fn 30h, 31h: the trackball's X (+82h) and Y (+80h), counted from 8000h.
+; /sys/icon_emul drives the ICON's two counter chips from them
+; (docs/input_video.md §3.2), and takes them as unsigned: counted from 0, as
+; misl.icon3r has them, every move across 0 was a leap of 32767 counts for
+; the ICON programs that read the chips themselves (iPaint II).
 f_30:   call sysword
         mov ax, [es:bx + 82h]
+        xor ax, 8000h
         jmp out
 f_31:   call sysword
         mov ax, [es:bx + 80h]
+        xor ax, 8000h
         jmp out
 ; fn 32h (&a, &b): the trackball position, +82h then +80h; AX = +80h too.
 f_32:   call sysword
