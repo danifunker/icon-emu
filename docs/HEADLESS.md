@@ -42,7 +42,7 @@ icon-ci script FILE [--keep-going]     # one command per line, '#' comments
 | `ping`, `status` | Liveness check; slots, which are powered, packets, emulated seconds |
 | `hd-load IMG`, `hd-new [10mb\|64mb\|NNNmb]` | Disk used at the next fileserver power-on (`hd-new 64mb` is a blank drive; use `disks/hd64-factory.bin` + `hd-load` for a prepared one; a larger size such as `256mb` is an empty release 5.00 disk, see docs/REBUILD.md) |
 | `floppy IMG`, `eject` | Insert or eject the fileserver's diskette (takes effect immediately if it is on) |
-| `floppy-new` | Insert a blank 640K diskette, already formatted for QNX |
+| `floppy-new [640\|1200\|1440]` | Insert a blank diskette, already formatted for QNX (default 640K; 1.2 and 1.44 MB need `icon-cli disk IMG hd-diskettes on` on the fileserver's hard disk) |
 | `power SLOT [off] [--no-wait]` | Power a node on and wait for `Login:` (or turn it off) |
 | `add-workstation` | Add a workstation slot; it becomes node 15 + slot |
 | `login [SLOT] [USER] [PASS]` | Default `root` / `superuser`; waits for the shell prompt |
@@ -157,13 +157,17 @@ icon-cli disk IMAGE [--part N] check
 icon-cli disk IMAGE [--part N] cp PATH TO_IMAGE DIR [--to-part N] [--replace]
 icon-cli disk IMAGE [--part N] fix-watcom
 icon-cli disk IMAGE [--part N] fix-adventure
+icon-cli disk IMAGE [--part N] hd-diskettes [on|off]
 icon-cli disk IMAGE new [--mb N]
+icon-cli disk IMAGE new-diskette [--kb 640|1200|1440]
 icon-cli disk IMAGE [--part N] lexicon OUT [--node N] [--type N] [--replace]
 icon-cli disk IMAGE [--part N] solo OUT [--replace]
 icon-cli disk IMAGE fix-starts OUT [--to one-based|zero-based] [--replace]
 ```
 
 `fix-watcom` patches Watcom Pascal 3.00's `wedit` and `pascal_m`, which show a blank screen on system 4.10, and `fix-adventure` patches Adventure Ontario, which hangs on an ICON2 (see the administrator notes for both).
+
+`hd-diskettes on` lets a release 5.00 fileserver use 1.2 MB and 1.44 MB diskettes, `off` puts its own driver back, and with neither it says which is set (see the administrator notes, 1.44 MB diskettes). `new-diskette` makes a blank QNX diskette image of 640K (the default), 1200K or 1440K.
 
 `cp` copies between two images (or within one), keeping permissions, owners and dates. `get` gives the saved file the ICON file's date.
 

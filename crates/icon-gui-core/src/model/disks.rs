@@ -67,6 +67,13 @@ pub fn blank_floppy_640k() -> Vec<u8> {
     Disk::formatted_floppy_640k()
 }
 
+/// A pre-formatted 1.44 MB QNX diskette, as `fdformat 2 +1440k` and `dinit 2`
+/// leave it. A release 5.00 fileserver reads it once its hard disk has
+/// high-density diskettes turned on (`icon_core::hd_diskettes`).
+pub fn blank_floppy_1440k() -> Vec<u8> {
+    icon_core::hd_diskettes::blank_diskette(1440).expect("1440 is a known size")
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

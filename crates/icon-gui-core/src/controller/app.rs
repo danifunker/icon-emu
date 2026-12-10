@@ -61,6 +61,8 @@ pub enum AppAction {
     ShowFloppy,
     InsertFloppy,
     NewFloppy,
+    /// A blank 1.44 MB diskette.
+    NewFloppy1440,
     SaveFloppyCopy,
     EjectFloppy,
     /// One boot ROM for every machine.
@@ -223,6 +225,8 @@ pub enum AppAction {
     ResetSettings,
     /// Set the hard disk up to start like a solo ICON (`icon_core::solo`).
     PrepareSolo,
+    /// Turn 1.2/1.44 MB diskettes on or off on the fileserver's hard disk.
+    HdDiskettes,
 }
 
 /// Front-panel lights, as `Network::lights` packs them.
@@ -246,6 +250,7 @@ const PICK_HD_LEXICON: &str = "hd-lexicon";
 const CONFIRM_HD_LEXICON: &str = "hd-lexicon-copy";
 const PICK_FD_INSERT: &str = "fd-insert";
 const PICK_FD_NEW: &str = "fd-new";
+const PICK_FD_NEW_1440: &str = "fd-new-1440";
 const PICK_FD_COPY: &str = "fd-copy";
 const PICK_ROM: &str = "rom";
 const CONFIRM_CAPTURE: &str = "capture-intro";
@@ -791,7 +796,7 @@ impl AppController {
                 }
             }
             AppAction::ResetSettings => Enabled::when((0..self.slots()).all(|s| !self.is_on(s)), || "Power every machine off first".into()),
-            AppAction::PrepareSolo => {
+            AppAction::PrepareSolo | AppAction::HdDiskettes => {
                 if self.hard_disk.is_none() {
                     Enabled::No("No hard disk".into())
                 } else {
@@ -845,6 +850,7 @@ impl AppController {
             AppAction::Select(_)
             | AppAction::InsertFloppy
             | AppAction::NewFloppy
+            | AppAction::NewFloppy1440
             | AppAction::ChooseRom
             | AppAction::ChooseRomFor { .. }
             | AppAction::SetSound(_)
@@ -962,6 +968,8 @@ impl AppController {
             cmd::PROPERTIES => AppAction::OpenProperties(self.selected),
             cmd::NEW_NETWORK => AppAction::OpenNewNetwork,
             cmd::PREPARE_SOLO => AppAction::PrepareSolo,
+            cmd::HD_DISKETTES => AppAction::HdDiskettes,
+            cmd::NEW_FLOPPY_1440 => AppAction::NewFloppy1440,
             super::ids::newnet::PICK => AppAction::NewNetworkPickDisk,
             super::ids::newnet::CREATE => AppAction::CreateNetwork,
             super::ids::newnet::CANCEL => AppAction::CancelNewNetwork,
@@ -1490,9 +1498,10 @@ impl AppController {
                             Err(e) => fx.push(alert("The diskette image could not be opened", e)),
                         }
                     }
-                    PICK_FD_NEW => {
+                    PICK_FD_NEW | PICK_FD_NEW_1440 => {
                         self.sync_disks(fx);
-                        match Self::create_image(&path, disks::blank_floppy_640k()) {
+                        let blank = if purpose == PICK_FD_NEW { disks::blank_floppy_640k() } else { disks::blank_floppy_1440k() };
+                        match Self::create_image(&path, blank) {
                             Ok(d) => self.set_floppy(Some(d), fx),
                             Err(e) => fx.push(alert("The diskette image could not be created", e)),
                         }
@@ -1663,6 +1672,7 @@ impl AppController {
             AppAction::ShowFloppy => fx.extend(self.floppy.as_ref().map(|d| Effect::Reveal(d.path.clone()))),
             AppAction::InsertFloppy => fx.push(Effect::PickFile(image_filters(PickSpec::open(PICK_FD_INSERT, "Insert Diskette Image")))),
             AppAction::NewFloppy => fx.push(Effect::PickFile(PickSpec::save(PICK_FD_NEW, "New Blank Diskette (640K, QNX-formatted)", "blank-640k.img"))),
+            AppAction::NewFloppy1440 => fx.push(Effect::PickFile(PickSpec::save(PICK_FD_NEW_1440, "New Blank 1.44 MB Diskette (QNX-formatted)", "blank-1440k.img"))),
             AppAction::SaveFloppyCopy => {
                 let name = self.floppy.as_ref().map(|d| format!("copy of {}", d.name())).unwrap_or_default();
                 fx.push(Effect::PickFile(PickSpec::save(PICK_FD_COPY, "Save a Copy of the Diskette", name)));
@@ -1902,7 +1912,8 @@ impl AppController {
             | AppAction::RenameNetwork(_)
             | AppAction::DeleteNetwork(_)
             | AppAction::ResetSettings
-            | AppAction::PrepareSolo => self.network_action(action, &mut fx),
+            | AppAction::PrepareSolo
+            | AppAction::HdDiskettes => self.network_action(action, &mut fx),
             AppAction::OpenProperties(slot) => self.open_properties(slot, "general"),
             AppAction::OpenDisplay => self.open_properties(self.selected, "display"),
             AppAction::CloseProperties => self.props = None,
@@ -2054,7 +2065,7 @@ mod tests {
             cmd::POWER, cmd::ADD_WORKSTATION, cmd::ADD_ICON2_WORKSTATION, cmd::REMOVE_WORKSTATION, cmd::CAPTURE, cmd::OPEN_HARD_DISK,
             cmd::NEW_HARD_DISK_10, cmd::NEW_HARD_DISK_64, cmd::NEW_HARD_DISK_LARGE, cmd::SAVE_HARD_DISK_AS, cmd::DETACH_HARD_DISK,
             cmd::SHOW_HARD_DISK, cmd::SHOW_FLOPPY, cmd::COPY_SCREENSHOT, cmd::SAVE_SCREENSHOT, cmd::SCREENSHOT_STAMP,
-            cmd::SHOW_SCREENSHOTS, cmd::RECORD, cmd::SHOW_RECORDING, cmd::INSERT_FLOPPY, cmd::NEW_FLOPPY, cmd::SAVE_FLOPPY_AS, cmd::EJECT_FLOPPY, cmd::CHOOSE_ROM,
+            cmd::SHOW_SCREENSHOTS, cmd::RECORD, cmd::SHOW_RECORDING, cmd::INSERT_FLOPPY, cmd::NEW_FLOPPY, cmd::NEW_FLOPPY_1440, cmd::HD_DISKETTES, cmd::SAVE_FLOPPY_AS, cmd::EJECT_FLOPPY, cmd::CHOOSE_ROM,
             cmd::BUNDLED_ROM, cmd::RAM_512, cmd::RAM_1024, cmd::SOUND, cmd::REAL_MONITOR, cmd::CORRECTED_COLOURS, cmd::DELETE_NETWORK, cmd::RESET_SETTINGS,
         ] {
             assert!(a.action_for(id).is_some(), "{id}");

@@ -257,6 +257,18 @@ Open **Type text into the selected machine** on the web page, paste `hello.paste
 
 `lpc_encode.py` is a plain LPC-10 analysis (pre-emphasis, autocorrelation, Levinson-Durbin, autocorrelation pitch), with each parameter rounded to the nearest entry in the chip's tables. `--gain` sets the loudness; the default 0.5 avoids clipping the chip's 8-bit output. `--pitch-shift` raises or lowers the voice. The ICON's own `say` produces the same audio as `lpc-render`.
 
+## 1.44 MB diskettes (an emulator extra)
+
+A real ICON's diskette drive takes 640K or 800K diskettes. Release 5.00's `fdformat` also offers `+1200k` and `+1440k`, for Unisys's other fileservers, but the ICON fileserver's diskette driver (`/boot/auxi/icon1_fd.auxi`) only accepts up to 10 sectors per track and treats anything bigger as a 640K diskette.
+
+On a release 5.00 disk, the emulator can raise that limit to 18 sectors. The fileserver then uses 1.2 MB and 1.44 MB diskette images like any other: `fdformat 2 +1440k`, `dinit 2`, `copy`, `backup`, `query 2` and `chkfsys 2` all work, and 640K diskettes still do.
+- In the apps, with every machine off: the fileserver's **1.44 MB Diskettes On/Off** button. **New Blank 1.44 MB Diskette…** in the menus (or **New 1.44 MB…** under the fileserver) makes a blank one, already formatted.
+- Headless: `icon-cli disk IMAGE hd-diskettes on` (or `off`), and `icon-cli disk BLANK.img new-diskette --kb 1440` or `icon-ci floppy-new 1440`.
+
+It changes three bytes in the driver, in `/boot/auxi/icon1_fd.auxi` (keeping its date and permissions) and in the boot image the LEXICON loads it from. Turning it off puts back release 5.00's own bytes. A real ICON has no high-density drive, so turn it off before copying a disk to real hardware.
+
+A 1.44 MB QNX diskette is what `dinit` leaves on a 2880-block disk, plus `fdformat`'s geometry record at the end of block 1 (offset 1EEh: `12 34`, four zero bytes, 2880 blocks, 36 per cylinder, 18 sectors per track, first sector 1), which the driver reads.
+
 ## Adventure Ontario on an ICON2
 
 Adventure Ontario (`/oess/ao.exe`, 1991) works on an ICON. On an ICON2 it stops at an **empty box** as soon as you answer a question, and the machine has to be switched off. The game divides by zero while laying out the message. The ICON's system lets the number through unchanged, and it happens to be the right one; the ICON2's system loses it. The same system software runs on a real ICON2, so it should stop there too. The fix changes 9 bytes, works on both machines, and keeps the file's permissions and date:

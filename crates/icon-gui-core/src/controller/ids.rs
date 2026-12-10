@@ -74,6 +74,8 @@ pub mod cmd {
     pub const SHOW_HARD_DISK: &str = "cmd.hd-show";
     pub const INSERT_FLOPPY: &str = "cmd.fd-insert";
     pub const NEW_FLOPPY: &str = "cmd.fd-new";
+    /// A blank 1.44 MB QNX diskette (an emulator extra; see HD_DISKETTES).
+    pub const NEW_FLOPPY_1440: &str = "cmd.fd-new-1440";
     pub const SAVE_FLOPPY_AS: &str = "cmd.fd-save-as";
     pub const EJECT_FLOPPY: &str = "cmd.fd-eject";
     pub const SHOW_FLOPPY: &str = "cmd.fd-show";
@@ -131,6 +133,8 @@ pub mod cmd {
     pub const FILES_OPEN: &str = "files.open";
     pub const NEW_NETWORK: &str = "cmd.new-network";
     pub const PREPARE_SOLO: &str = "cmd.prepare-solo";
+    /// Turn the fileserver's 1.2/1.44 MB diskette support on or off.
+    pub const HD_DISKETTES: &str = "cmd.hd-diskettes";
     pub const PRINT_SAVE_PDF: &str = "print.save-pdf";
     pub const PRINT_DELETE: &str = "print.delete";
     pub const PRINT_CLEAR: &str = "print.clear";

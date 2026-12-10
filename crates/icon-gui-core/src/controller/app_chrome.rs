@@ -30,6 +30,7 @@ impl AppController {
         let diskette = vec![
             ("Insert Diskette…".to_string(), cmd::INSERT_FLOPPY.to_string()),
             ("New Blank Diskette…".into(), cmd::NEW_FLOPPY.into()),
+            ("New Blank 1.44 MB Diskette…".into(), cmd::NEW_FLOPPY_1440.into()),
             ("Eject".into(), cmd::EJECT_FLOPPY.into()),
             (String::new(), String::new()),
             ("Save a Copy of the Diskette…".into(), cmd::SAVE_FLOPPY_AS.into()),

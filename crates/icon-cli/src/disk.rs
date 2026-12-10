@@ -9,6 +9,8 @@ use icon_core::files::{self, qnx2fs};
 const USAGE: &str = "icon-cli disk IMAGE [--part N] COMMAND
   new [--mb N]                       create IMAGE: an empty release 5.00 hard disk of N MB
                                      (default 256; 8 heads x 32 sectors, one QNX partition)
+  new-diskette [--kb N]              create IMAGE: a blank QNX diskette of 640 (default),
+                                     1200 or 1440 KB, as fdformat and dinit leave it
   ls [PATH] [-l]                     list a folder (default /); -l adds owner and permissions
   cat PATH                           print a text file (accents and line ends decoded)
   get PATH HOSTFILE [--text]         copy a file to this computer (a folder: its whole
@@ -47,6 +49,10 @@ const USAGE: &str = "icon-cli disk IMAGE [--part N] COMMAND
                                      between releases; a 5.00 disk boots as it is
   fix-watcom                         fix Watcom Pascal 3.00 programs (wedit, pascal_m) that
                                      blank the screen on system 4.10 (keeps dates, permissions)
+  hd-diskettes on|off                let a release 5.00 fileserver use 1.2 MB and 1.44 MB
+                                     diskettes (an emulator extra; no real ICON has the drive):
+                                     raises its diskette driver's 10-sector limit, in
+                                     /boot/auxi/icon1_fd.auxi and the boot image; off undoes it
   fix-adventure                      fix Adventure Ontario (/oess/ao.exe), which stops at an
                                      empty box on an ICON2 (keeps dates, permissions)
 
@@ -129,11 +135,13 @@ fn run(argv: Vec<String>) -> Result<(), String> {
     let mut to_base = None;
     let mut node = 1u8;
     let mut mb = icon_core::lexicon::NEW_MB;
+    let mut kb = 640u32;
     let mut boot_type = None;
     let mut it = argv.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--part" => part = it.next().and_then(|n| n.parse().ok()).ok_or("--part needs a number")?,
+            "--kb" => kb = it.next().and_then(|n| n.parse().ok()).ok_or("--kb needs a size in KB: 640, 1200 or 1440")?,
             "--mb" => mb = it.next().and_then(|n| n.parse().ok()).ok_or("--mb needs a size in MB")?,
             "--node" => node = it.next().and_then(|n| n.parse().ok()).filter(|&n| n > 0).ok_or("--node needs a node number, 1-255")?,
             "--type" => boot_type = Some(it.next().and_then(|n| n.parse().ok()).ok_or("--type needs a boot_config machine type")?),
@@ -164,6 +172,18 @@ fn run(argv: Vec<String>) -> Result<(), String> {
         let img = icon_core::lexicon::blank_disk(mb)?;
         std::fs::write(&path, &img).map_err(|e| format!("{path}: {e}"))?;
         println!("{path}: empty {mb} MB release 5.00 hard disk, 8 heads x 32 sectors, partition 1 from sector {}", icon_core::lexicon::NEW_PARTITION);
+        return Ok(());
+    }
+    if cmd == "new-diskette" {
+        if std::path::Path::new(&path).exists() && !replace {
+            return Err(format!("{path} already exists; pass --replace to overwrite it"));
+        }
+        let img = icon_core::hd_diskettes::blank_diskette(kb)?;
+        std::fs::write(&path, &img).map_err(|e| format!("{path}: {e}"))?;
+        println!("{path}: blank {kb}K QNX diskette");
+        if kb > 800 {
+            println!("  a release 5.00 fileserver needs `hd-diskettes on` on its hard disk to use it");
+        }
         return Ok(());
     }
     let raw = std::fs::read(&path).map_err(|e| format!("{path}: {e}"))?;
@@ -200,7 +220,7 @@ fn run(argv: Vec<String>) -> Result<(), String> {
     }
     let off = files::select(&img, part)?;
     let get_is_dir = cmd == "get" && pos.get(2).is_some_and(|p| files::open(&mut img.clone(), off).ok().and_then(|mut v| v.lookup(p).ok()).is_some_and(|x| x.is_dir));
-    if padded && matches!(cmd.as_str(), "put" | "mkdir" | "rm" | "chown" | "chmod" | "rdf" | "fix-watcom" | "fix-adventure") {
+    if padded && matches!(cmd.as_str(), "put" | "mkdir" | "rm" | "chown" | "chmod" | "rdf" | "fix-watcom" | "fix-adventure" | "hd-diskettes") {
         return Err("this image stores padding heads; save a plain copy first (the web page's Download image does), then edit that".into());
     }
     let e = |x: qnx2fs::Error| x.to_string();
@@ -337,6 +357,24 @@ fn run(argv: Vec<String>) -> Result<(), String> {
                 changed = true;
             }
         },
+        "hd-diskettes" => {
+            let allow = match pos.get(2).map(String::as_str) {
+                Some("on") => true,
+                Some("off") => false,
+                Some(_) => return Err("hd-diskettes takes on or off".into()),
+                None => {
+                    match icon_core::hd_diskettes::hd_diskettes(&mut img, off) {
+                        Some(true) => println!("high-density diskettes: on"),
+                        Some(false) => println!("high-density diskettes: off (release 5.00's own driver)"),
+                        None => println!("high-density diskettes: not available (no release 5.00 /boot/auxi/icon1_fd.auxi)"),
+                    }
+                    return Ok(());
+                }
+            };
+            let done = icon_core::hd_diskettes::set_hd_diskettes(&mut img, off, allow)?;
+            println!("{done}");
+            changed = !done.contains("were already");
+        }
         "check" => {
             let r = files::open(&mut img, off).and_then(|mut v| v.check()).map_err(e)?;
             for i in r.errors.iter().chain(r.warnings.iter().filter(|w| !w.debug)) {
