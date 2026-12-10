@@ -4,6 +4,7 @@ target/
 !/crates/icon-appkit/assets/AppIcon.png
 !/crates/icon-gtk/assets/icon-*.png
 !/docs/guide/images/*.png
+!/docs/setup-guide/images/*.png
 /roms/
 /disks/*
 !/disks/hd64-factory.bin
