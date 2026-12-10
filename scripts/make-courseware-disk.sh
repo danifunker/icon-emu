@@ -97,6 +97,22 @@ if [ "${COURSEWARE_PHASE:-}" = copy ]; then
     for f in $(disk "$TMP" ls /oess/tando/ppv1 2>/dev/null | awk '{sub("/$", "", $NF); print $NF}' | grep -E '^[0-9]+$|^teacher\.|^(names|nam_file)$'); do
         rmq "/oess/tando/ppv1/$f"
     done
+    # Puddles to Pondwater ends at its title ("File not open for read") without
+    # a class list of exactly 1,347 bytes: a header, then 37 records of name
+    # [17], login [17] and flags (2 = in use), the first unused. A generic one.
+    if disk "$TMP" ls /oess/tando/ppv1 >/dev/null 2>&1; then
+        python3 -c '
+import struct, sys
+b = bytearray(1347)
+struct.pack_into("<HHH", b, 0, 1347, 0x322, 0x186)
+struct.pack_into("<H", b, 13, 37)
+struct.pack_into("<17s17sH", b, 15 + 36, b"student", b"student", 2)
+open(sys.argv[1], "wb").write(b)' "$work/names"
+        for f in names nam_file; do
+            disk "$TMP" put "$work/names" "/oess/tando/ppv1/$f" --replace >/dev/null
+            disk "$TMP" chmod "/oess/tando/ppv1/$f" rwam r r >/dev/null
+        done
+    fi
     for f in $(disk "$TMP" ls /oess/tando/m2v1/units 2>/dev/null | awk '{sub("/$", "", $NF); print $NF}' | grep -v '^file$'); do
         rmq "/oess/tando/m2v1/units/$f"
     done
