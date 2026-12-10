@@ -296,6 +296,7 @@ pub fn menu_bar() -> Vec<MenuBarMenu> {
                 Sep,
                 c("Insert Diskette…", cmd::INSERT_FLOPPY, None),
                 c("New Blank Diskette…", cmd::NEW_FLOPPY, None),
+                c("New Blank 1.44 MB Diskette…", cmd::NEW_FLOPPY_1440, None),
                 c("Save a Copy of the Diskette…", cmd::SAVE_FLOPPY_AS, None),
                 c("Eject Diskette", cmd::EJECT_FLOPPY, Shortcut::ctrl('E')),
                 Sep,

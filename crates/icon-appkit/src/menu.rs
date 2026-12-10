@@ -147,6 +147,7 @@ pub fn install(mtm: MainThreadMarker, target: &Target) {
             Sep,
             Cmd("Insert Diskette…", cmd::INSERT_FLOPPY, ""),
             Cmd("New Blank Diskette…", cmd::NEW_FLOPPY, ""),
+            Cmd("New Blank 1.44 MB Diskette…", cmd::NEW_FLOPPY_1440, ""),
             Cmd("Save a Copy of the Diskette…", cmd::SAVE_FLOPPY_AS, ""),
             Cmd("Eject Diskette", cmd::EJECT_FLOPPY, "e"),
             Sep,

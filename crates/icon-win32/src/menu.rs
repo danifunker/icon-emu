@@ -59,6 +59,7 @@ fn menus() -> Vec<(&'static str, Vec<Item>)> {
                 Sep,
                 Cmd("&Insert Diskette…", cmd::INSERT_FLOPPY, None),
                 Cmd("New Blank Diskette…", cmd::NEW_FLOPPY, None),
+                Cmd("New Blank 1.44 MB Diskette…", cmd::NEW_FLOPPY_1440, None),
                 Cmd("Save a Copy of the Diskette…", cmd::SAVE_FLOPPY_AS, None),
                 Cmd("&Eject Diskette", cmd::EJECT_FLOPPY, ctrl(b'E')),
                 Sep,

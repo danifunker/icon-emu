@@ -483,6 +483,7 @@ impl AppController {
                 }
             }
             AppAction::PrepareSolo => self.prepare_solo(fx),
+            AppAction::HdDiskettes => self.toggle_hd_diskettes(fx),
             AppAction::RenameNetwork(id) => {
                 let name = self.networks().into_iter().find(|n| n.id == id).map(|n| n.name).unwrap_or_default();
                 self.pending_network = Some(id);
@@ -519,6 +520,34 @@ impl AppController {
 
     /// Set the hard disk up to start like a solo ICON: the patched kernel and
     /// the solo sys.init, originals kept beside them.
+    /// Turn the fileserver's 1.2/1.44 MB diskette support on if it is off,
+    /// off if it is on (release 5.00 disks only).
+    pub(super) fn toggle_hd_diskettes(&mut self, fx: &mut Vec<Effect>) {
+        let Some(d) = &self.hard_disk else { return };
+        let mut img = icon_core::devices::wd1002::Disk::hard_auto(d.data.clone()).data;
+        let result = icon_core::files::select(&img, 0).and_then(|off| {
+            let on = icon_core::hd_diskettes::hd_diskettes(&mut img, off)
+                .ok_or("This disk has no release 5.00 fileserver diskette driver (/boot/auxi/icon1_fd.auxi), so 1.44 MB diskettes can't be turned on.")?;
+            icon_core::hd_diskettes::set_hd_diskettes(&mut img, off, !on).map(|done| (!on, done))
+        });
+        match result {
+            Ok((on, done)) => match self.hard_disk.as_mut().map(|d| d.write(img)) {
+                Some(Ok(())) => fx.push(Effect::Alert {
+                    severity: crate::controller::Severity::Info,
+                    title: if on { "1.44 MB diskettes are on".into() } else { "1.44 MB diskettes are off".into() },
+                    message: if on {
+                        format!("{done}.\n\nThe fileserver can now use 1.2 MB and 1.44 MB diskettes: New Blank 1.44 MB Diskette makes one, or format one on the ICON with  fdformat 2 +1440k  then  dinit 2.\n\nThis is an emulator extra: no real ICON has a high-density drive, so don't copy this disk to a real machine with it on. Click again to turn it off.")
+                    } else {
+                        format!("{done}.\n\nThe diskette driver is release 5.00's own again.")
+                    },
+                }),
+                Some(Err(e)) => fx.push(alert("The disk image could not be saved", e)),
+                None => {}
+            },
+            Err(e) => fx.push(alert("Can't change the diskette driver", e)),
+        }
+    }
+
     pub(super) fn prepare_solo(&mut self, fx: &mut Vec<Effect>) {
         let Some(d) = &self.hard_disk else { return };
         let mut img = icon_core::devices::wd1002::Disk::hard_auto(d.data.clone()).data;

@@ -93,8 +93,13 @@ impl Disk {
 
     /// A QNX floppy image; geometry is inferred from the size
     /// (655,360 bytes = 80x2x8, 819,200 = 80x2x10, 327,680 = 40x2x8 ...).
+    /// 1.2 MB (80x2x15) and 1.44 MB (80x2x18) are an emulator extra: 5.00's
+    /// `fdformat` offers them (+1200k, +1440k), but an original ICON has no
+    /// high-density drive. The emulated drive doesn't model data rates.
     pub fn floppy_from_image(data: Vec<u8>) -> Option<Self> {
         let (c, h, s) = match data.len() {
+            1_474_560 => (80, 2, 18),
+            1_228_800 => (80, 2, 15),
             819_200 => (80, 2, 10),
             737_280 => (80, 2, 9),
             655_360 => (80, 2, 8),
@@ -428,5 +433,19 @@ mod tests {
         assert_eq!(disk.cylinders, 306);
         let disk = Disk::hard_auto(vec![0; 1024 * 8 * 17 * 512]);
         assert_eq!((disk.cylinders, disk.heads, disk.sectors), (1024, 8, 17));
+    }
+
+    #[test]
+    fn high_density_diskettes_have_their_geometry() {
+        for (bytes, sectors) in [(1_228_800usize, 15u8), (1_474_560, 18)] {
+            let mut img = vec![0u8; bytes];
+            img[bytes - 512..].fill(0xA5);
+            let disk = Disk::floppy_from_image(img).expect("known size");
+            assert_eq!((disk.cylinders, disk.heads, disk.sectors), (80, 2, sectors));
+            // Diskette sectors are numbered from 1: the last is cylinder 79, head 1, sector `sectors`.
+            let o = disk.offset(79, 1, sectors).expect("last sector");
+            assert!(disk.data[o..o + 512].iter().all(|&b| b == 0xA5));
+            assert_eq!(disk.offset(79, 1, sectors + 1), None);
+        }
     }
 }
