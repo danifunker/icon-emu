@@ -26,7 +26,26 @@ pub const SYS_INIT_SOLO: &str = include_str!("../../../icon/fileserver/sys.init.
 /// Release 5.00's `/config/user_fs_sys.init`, which `/sys/_si` runs on a
 /// fileserver after its own steps and before the login (LF line ends). An
 /// ICON1 only, in case the disk ever starts another machine.
+///
+/// It also mounts the floating-point library, which `_si` mounts on
+/// workstations only: without it a program that calculates stops with
+/// "NO-SLIB exception 0040" (Offshore Fishing, opening its map).
 pub const USER_INIT_500: &str = "\
+\"icon-emu solo: ICON-LOOK on the fileserver's own console
+/sys/machine_test +t
+if eq #? 0000 then
+ /sys/machine_test +8
+ if eq #? 0000 then
+  mount lib /config/float.slib
+ else
+  mount lib /config/float8087.slib
+ endif
+ /sys/env_mgr &
+endif
+";
+
+/// [`USER_INIT_500`] as it was before December 8, 2026, to replace.
+const USER_INIT_500_V1: &str = "\
 \"icon-emu solo: ICON-LOOK on the fileserver's own console
 /sys/machine_test +t
 if eq #? 0000 then
@@ -426,9 +445,8 @@ pub fn is_500(image: &mut Vec<u8>, offset: u64) -> bool {
 /// - `/sys/add_cache`: on a 1 MB fileserver `_si` always takes 35 tracks of
 ///   17 blocks, about 300K, for a disk cache, and nothing gives them back;
 ///   the student's desktop does not fit beside it. `_si` only starts that
-///   program, so a copy of the release's own `/sys/net_blink_on` (it turns
-///   the network light on and ends) takes its place; the original is
-///   `/sys/add_cache.orig`.
+///   program, so one that does nothing ([`cache_stand_in`]) takes its
+///   place; the original is `/sys/add_cache.orig`.
 /// - `/util/stop_dbase` is not executable: QDOS would stop the database
 ///   administrator ICON-LOOK is using (docs/REBUILD.md).
 ///
@@ -462,6 +480,23 @@ pub fn prepare_500(image: &mut Vec<u8>, offset: u64, now: i64) -> Result<Vec<Str
     Ok(done)
 }
 
+/// A program that ends at once, successfully, whatever its arguments: the
+/// release's `/sys/net_blink_on` with one jump changed. As it is, the
+/// arguments `_si` gives `add_cache` make it print its syntax and fail, and
+/// `_si` says "System Initialization Error: error creating /sys/add_cache".
+fn cache_stand_in(net_blink_on: &[u8]) -> Result<Vec<u8>, String> {
+    // main: cmp argc,1 / je run, and its end: exit(0).
+    const JUMP: usize = 0x8C;
+    const EXIT: usize = 0xDE;
+    if net_blink_on.get(JUMP - 4..JUMP + 2) != Some(&[0x83, 0x7E, 0x0E, 0x01, 0x74, 0x26]) || net_blink_on.get(EXIT..EXIT + 5) != Some(&[0xB8, 0x00, 0x00, 0x50, 0xE8]) {
+        return Err("/sys/net_blink_on is not release 5.00's".into());
+    }
+    let mut p = net_blink_on.to_vec();
+    p[JUMP] = 0xEB; // jmp EXIT
+    p[JUMP + 1] = (EXIT - JUMP - 2) as u8;
+    Ok(p)
+}
+
 /// [`prepare_500`]'s changes for a LEXICON: the environment manager and the
 /// disk cache.
 fn prepare_500_lexicon(image: &mut Vec<u8>, offset: u64, now: i64, done: &mut Vec<String>) -> Result<(), String> {
@@ -473,17 +508,24 @@ fn prepare_500_lexicon(image: &mut Vec<u8>, offset: u64, now: i64, done: &mut Ve
         done.push(format!("{INIT} already starts ICON-LOOK's environment manager"));
     } else {
         // The site's own commands stay, after ours.
-        let text = [&ours[..], current.as_deref().unwrap_or_default()].concat();
+        let v1 = files::host_text_to_icon(USER_INIT_500_V1.as_bytes()).map_err(qerr)?;
+        let theirs = current.as_deref().unwrap_or_default();
+        let text = [&ours[..], theirs.strip_prefix(&v1[..]).unwrap_or(theirs)].concat();
         files::write_file(image, offset, INIT, &text, false, current.is_some(), now).map_err(qerr)?;
         files::set_owner_perms(image, offset, INIT, None, Some(["rwaem", "re", "re"]))?;
-        done.push(format!("{INIT} starts ICON-LOOK's environment manager"));
+        done.push(format!("{INIT} mounts the floating-point library and starts ICON-LOOK's environment manager"));
     }
 
     const CACHE: &str = "/sys/add_cache";
-    let stand_in = files::read_file(image, offset, "/sys/net_blink_on", false).map_err(|e| format!("/sys/net_blink_on: {e}"))?;
+    let blink = files::read_file(image, offset, "/sys/net_blink_on", false).map_err(|e| format!("/sys/net_blink_on: {e}"))?;
+    let stand_in = cache_stand_in(&blink)?;
     let cache = files::read_file(image, offset, CACHE, false).map_err(|e| format!("{CACHE}: {e}"))?;
     if cache == stand_in {
         done.push(format!("{CACHE} already left out"));
+    } else if cache == blink {
+        // Set up before December 7, 2026: net_blink_on as it is.
+        files::write_file(image, offset, CACHE, &stand_in, false, true, now).map_err(qerr)?;
+        done.push(format!("{CACHE}, left out before, no longer shows an error at start-up"));
     } else {
         let orig = format!("{CACHE}.orig");
         if files::read_file(image, offset, &orig, false).is_err() {
@@ -514,12 +556,24 @@ mod tests {
         let text = files::read_file(&mut img, off, INIT, true).unwrap();
         assert_eq!(text, format!("{USER_INIT_500}mine\n").as_bytes());
         let read = |img: &mut Vec<u8>, p: &str| files::read_file(img, off, p, false).unwrap();
-        assert_eq!(read(&mut img, "/sys/add_cache"), read(&mut img, "/sys/net_blink_on"));
+        let blink = read(&mut img, "/sys/net_blink_on");
+        assert_eq!(read(&mut img, "/sys/add_cache"), cache_stand_in(&blink).unwrap());
         assert_ne!(read(&mut img, "/sys/add_cache.orig"), read(&mut img, "/sys/add_cache"));
         let again = img.clone();
         let done = prepare_disk(&mut img, off, 0).unwrap();
         assert!(done.iter().all(|d| d.contains("already")), "{done:?}");
         assert!(img == again, "a second run changed the disk");
+        // An older set-up's start-up commands are replaced, the site's kept.
+        let old = format!("{USER_INIT_500_V1}mine\n");
+        files::write_file(&mut img, off, INIT, old.as_bytes(), true, true, 0).unwrap();
+        prepare_disk(&mut img, off, 0).unwrap();
+        assert_eq!(files::read_file(&mut img, off, INIT, true).unwrap(), format!("{USER_INIT_500}mine\n").as_bytes());
+        // A disk set up with net_blink_on itself gets the quiet one; the original stays.
+        let orig = read(&mut img, "/sys/add_cache.orig");
+        files::write_file(&mut img, off, "/sys/add_cache", &blink, false, true, 0).unwrap();
+        prepare_disk(&mut img, off, 0).unwrap();
+        assert_eq!(read(&mut img, "/sys/add_cache"), cache_stand_in(&blink).unwrap());
+        assert_eq!(read(&mut img, "/sys/add_cache.orig"), orig);
     }
 
     /// With a real standalone ICON2's 5.00 disk (`ICON2_500_DISK`): no
