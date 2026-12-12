@@ -11,6 +11,31 @@ pub fn ns(s: &str) -> Retained<NSString> {
 }
 
 /// A control's widget id (its identifier).
+/// A value-carrying control's value, to the controller under its widget id.
+fn send_value(sender: &AnyObject) {
+    let Some(id) = id_of(sender) else { return };
+    let v = if let Some(p) = sender.downcast_ref::<objc2_app_kit::NSPopUpButton>() {
+        icon_gui_core::controller::ControlValue::Index(p.indexOfSelectedItem().max(0) as usize)
+    } else if let Some(b) = sender.downcast_ref::<objc2_app_kit::NSButton>() {
+        icon_gui_core::controller::ControlValue::Bool(b.state() == objc2_app_kit::NSControlStateValueOn)
+    } else if let Some(t) = sender.downcast_ref::<objc2_app_kit::NSTextField>() {
+        icon_gui_core::controller::ControlValue::Text(t.stringValue().to_string())
+    } else {
+        return;
+    };
+    crate::app::value(&id, v);
+}
+
+/// The text field being edited in `sender`'s window, if any (the window's
+/// field editor has the keyboard on its behalf).
+fn editing_field(sender: &AnyObject) -> Option<Retained<NSTextField>> {
+    let view = sender.downcast_ref::<NSView>()?;
+    let responder = view.window()?.firstResponder()?;
+    let editor = responder.downcast::<objc2_app_kit::NSText>().ok()?;
+    let owner: Option<Retained<AnyObject>> = unsafe { msg_send![&*editor, delegate] };
+    owner?.downcast::<NSTextField>().ok()
+}
+
 pub fn id_of(sender: &AnyObject) -> Option<String> {
     let view: &NSObject = unsafe { &*(sender as *const AnyObject as *const NSObject) };
     if view.respondsToSelector(sel!(identifier)) {
@@ -38,6 +63,11 @@ define_class!(
     impl Target {
         #[unsafe(method(act:))]
         fn act(&self, sender: Option<&AnyObject>) {
+            // A click doesn't end a text field's editing: send what is being
+            // typed first, or Create would join with the password unsaid.
+            if let Some(field) = sender.and_then(editing_field) {
+                send_value(field.as_ref());
+            }
             if let Some(id) = sender.and_then(id_of) {
                 crate::app::command(&id);
             }
@@ -63,18 +93,9 @@ define_class!(
         /// state or a text field's text, by its widget id.
         #[unsafe(method(value:))]
         fn value(&self, sender: Option<&AnyObject>) {
-            let Some(sender) = sender else { return };
-            let Some(id) = id_of(sender) else { return };
-            let v = if let Some(p) = sender.downcast_ref::<objc2_app_kit::NSPopUpButton>() {
-                icon_gui_core::controller::ControlValue::Index(p.indexOfSelectedItem().max(0) as usize)
-            } else if let Some(b) = sender.downcast_ref::<objc2_app_kit::NSButton>() {
-                icon_gui_core::controller::ControlValue::Bool(b.state() == objc2_app_kit::NSControlStateValueOn)
-            } else if let Some(t) = sender.downcast_ref::<objc2_app_kit::NSTextField>() {
-                icon_gui_core::controller::ControlValue::Text(t.stringValue().to_string())
-            } else {
-                return;
-            };
-            crate::app::value(&id, v);
+            if let Some(sender) = sender {
+                send_value(sender);
+            }
         }
 
         /// The Type Text window's Type button.
