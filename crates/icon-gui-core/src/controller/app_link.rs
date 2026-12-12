@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 use icon_core::config::{Hub, Share, DEFAULT_PORT};
 use icon_core::iplink::{proof, Msg, Peer, Wire};
+use icon_core::iplink_secure::{fingerprint, hex, unhex, Identity, LinkInfo, SecureWire};
+use std::sync::{Arc, Mutex};
 
 use super::AppController;
 
@@ -126,6 +128,12 @@ pub(super) struct LinkState {
     pub(super) found: Vec<Found>,
     /// One line for the user.
     pub(super) status: String,
+    /// This computer's identity as a hub (`network-identity.key` in the data folder).
+    identity: Option<Identity>,
+    /// What the hub's link learnt (its identity, or that it changed).
+    up_info: Option<Arc<Mutex<LinkInfo>>>,
+    /// The hub proved another identity than the one remembered.
+    pub(super) changed: Option<[u8; 32]>,
 }
 
 /// This computer's name, as it introduces itself.
@@ -194,6 +202,36 @@ impl AppController {
         }
     }
 
+    /// This computer's identity as a hub: kept in the data folder, made the first time.
+    fn identity(&mut self) -> Option<Identity> {
+        if self.link.identity.is_none() {
+            let file = self.data_dir().join("network-identity.key");
+            let id = std::fs::read_to_string(&file).ok().and_then(|t| Identity::from_hex(&t)).or_else(|| {
+                let id = Identity::generate().ok()?;
+                let _ = std::fs::create_dir_all(self.data_dir());
+                std::fs::write(&file, id.to_hex()).map_err(|e| eprintln!("{}: {e}", file.display())).ok()?;
+                Some(id)
+            });
+            self.link.identity = id;
+        }
+        self.link.identity.clone()
+    }
+
+    /// This computer's identity as people compare it, if it has one yet.
+    pub fn identity_fingerprint(&mut self) -> Option<String> {
+        self.identity().map(|i| fingerprint(&i.public))
+    }
+
+    /// The hub of a joined network proved another identity: trust it from now on.
+    pub(super) fn trust_hub(&mut self) {
+        if let Some(h) = &mut self.config.network.hub {
+            h.key = None;
+        }
+        self.link.changed = None;
+        self.save_settings();
+        self.reconnect();
+    }
+
     /// Drop the hub's link and try again now.
     pub(super) fn reconnect(&mut self) {
         *self.net.uplink_mut() = None;
@@ -253,9 +291,10 @@ impl AppController {
             self.link.serving = want.clone();
         }
         let Some(share) = want else { return };
-        if let Some(l) = &self.link.listener {
+        let id = if self.link.listener.is_some() { self.identity() } else { None };
+        if let (Some(l), Some(id)) = (&self.link.listener, id) {
             while let Ok((s, addr)) = l.accept() {
-                let Ok(w) = TcpWire::new(s) else { continue };
+                let Ok(w) = TcpWire::new(s).map_err(|e| e.to_string()).and_then(|t| SecureWire::responder(t, &id).map(|(w, _)| w)) else { continue };
                 let name = addr.to_string();
                 let mut p = Peer::new(Box::new(w), &name);
                 let nonce = share.password.as_ref().filter(|p| !p.is_empty()).map(|_| nonce());
@@ -320,7 +359,8 @@ impl AppController {
             let host = computer_name();
             let lock = if password.is_empty() { "" } else { ", with a password" };
             let reach = if share.local_network { format!("on the local network as \"{name}\" ({host}, port {}{lock})", share.port) } else { format!("on this computer only, port {}{lock}", share.port) };
-            self.link.status = if who.is_empty() { format!("Shared {reach}. Nobody has joined yet.") } else { format!("Shared {reach}. Joined: {}.", who.join("; ")) };
+            let id = self.link.identity.as_ref().map(|i| format!(" Identity: {}.", fingerprint(&i.public))).unwrap_or_default();
+            self.link.status = if who.is_empty() { format!("Shared {reach}, encrypted. Nobody has joined yet.{id}") } else { format!("Shared {reach}, encrypted. Joined: {}.{id}", who.join("; ")) };
         }
     }
 
@@ -372,8 +412,20 @@ impl AppController {
             *self.net.uplink_mut() = None;
             self.link.welcomed = None;
             self.link.retry_at = Some(Instant::now() + RETRY);
-            if self.link.refused.is_none() {
-                self.link.status = format!("Lost the link to {}; trying again", hub.address);
+            let info = self.link.up_info.take().map(|i| i.lock().unwrap().clone()).unwrap_or_default();
+            if info.mismatch {
+                // Not the computer this network joined: don't try again on our own.
+                let was = hub.key.as_deref().and_then(unhex::<32>).map(|k| fingerprint(&k)).unwrap_or_default();
+                let now = info.remote.map(|k| fingerprint(&k)).unwrap_or_default();
+                self.link.changed = info.remote;
+                self.link.refused = Some("identity changed".into());
+                self.link.status = format!(
+                    "{} isn't the computer this network joined: its identity changed (was {was}, now {now}). If its owner made a new one, choose Trust the New Identity.",
+                    hub.address
+                );
+            } else if self.link.refused.is_none() {
+                let why = info.error.map(|e| format!(" ({e})")).unwrap_or_default();
+                self.link.status = format!("Lost the link to {}{why}; trying again", hub.address);
             }
         }
         if self.net.uplink_mut().is_none() && self.link.connecting.is_none() && self.link.refused.is_none() && self.link.retry_at.is_none_or(|t| Instant::now() >= t) {
@@ -394,8 +446,10 @@ impl AppController {
             match rx.try_recv() {
                 Ok(Ok(s)) => {
                     self.link.connecting = None;
-                    match TcpWire::new(s) {
-                        Ok(w) => {
+                    let expect = hub.key.as_deref().and_then(unhex::<32>);
+                    match TcpWire::new(s).map_err(|e| e.to_string()).and_then(|t| SecureWire::initiator(t, expect)) {
+                        Ok((w, info)) => {
+                            self.link.up_info = Some(info);
                             let mut p = Peer::new(Box::new(w), &hub.address);
                             let want = (1..self.slots()).count().max(1) as u8;
                             p.send(&Msg::Join { want, icon2: self.settings.icon2, name: computer_name() });
@@ -443,10 +497,20 @@ impl AppController {
                 }
             }
             let shown = if name.is_empty() { hub.address.clone() } else { name.clone() };
-            self.link.status = format!("Joined \"{shown}\" at {}", hub.address);
-            if !name.is_empty() && hub.network.as_deref() != Some(&name) {
+            // Remember the hub's identity the first time; later links must prove it.
+            let remote = self.link.up_info.as_ref().and_then(|i| i.lock().unwrap().remote);
+            let key = remote.map(|k| hex(&k));
+            let id = remote.map(|k| format!(" Its identity: {}.", fingerprint(&k))).unwrap_or_default();
+            self.link.status = format!("Joined \"{shown}\" at {}, encrypted.{id}", hub.address);
+            let first = hub.key.is_none() && key.is_some();
+            if (!name.is_empty() && hub.network.as_deref() != Some(&name)) || first {
                 if let Some(h) = &mut self.config.network.hub {
-                    h.network = Some(name.clone());
+                    if !name.is_empty() {
+                        h.network = Some(name.clone());
+                    }
+                    if first {
+                        h.key = key;
+                    }
                 }
                 self.save_settings();
             }
@@ -593,6 +657,65 @@ mod tests {
         assert!(bad.link_status().contains("Wrong password"), "{}", bad.link_status());
         assert!(!bad.connected());
         for d in [d1, d2, d3] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    /// A joined network of ICON2s gets its node numbers like ICONs.
+    #[test]
+    fn icon2_workstations_join_too() {
+        let port = 22_000 + (std::process::id() % 20_000) as u16;
+        let (mut hub, d1) = app("i2-hub");
+        hub.apply(AppAction::SetShare(Share { enabled: true, port, local_network: false, password: None, unknown: Default::default() }));
+        let (mut ws, d2) = app("i2-ws");
+        ws.apply(AppAction::OpenNewNetwork);
+        set(&mut ws, newnet::KIND, ControlValue::Index(4));
+        let typed = ws.found_networks().len();
+        set(&mut ws, newnet::FOUND, ControlValue::Index(typed));
+        set(&mut ws, newnet::ADDRESS, ControlValue::Text(format!("127.0.0.1:{port}")));
+        set(&mut ws, newnet::JOIN_KIND, ControlValue::Index(1));
+        set(&mut ws, newnet::WORKSTATIONS, ControlValue::Index(1));
+        ws.apply(AppAction::CreateNetwork);
+        assert!((1..3).all(|s| ws.net.kind(s) == icon_core::network::ICON2));
+        run(&mut [&mut hub, &mut ws], |a| a[1].connected());
+        assert!(ws.connected(), "{}", ws.link_status());
+        assert_eq!((ws.node(1), ws.node(2)), (17, 18));
+        for d in [d1, d2] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    /// With no password anyone may join; the joined network remembers the
+    /// hub's identity, refuses a hub that proves another, and connects again
+    /// once the user trusts the new one.
+    #[test]
+    fn a_joined_network_remembers_the_hubs_identity() {
+        let port = 21_000 + (std::process::id() % 20_000) as u16;
+        let share = Share { enabled: true, port, local_network: false, password: None, unknown: Default::default() };
+        let (mut hub, d1) = app("id-hub");
+        hub.apply(AppAction::SetShare(share.clone()));
+        let (mut ws, d2) = joiner("id-ws", port, "", 1);
+        run(&mut [&mut hub, &mut ws], |a| a[1].connected());
+        assert!(ws.connected(), "{}", ws.link_status());
+        let key = ws.joined().and_then(|h| h.key.clone()).expect("remembered");
+        assert!(ws.link_status().contains("encrypted"), "{}", ws.link_status());
+        assert!(hub.link_status().contains(&hub.identity_fingerprint().unwrap()), "{}", hub.link_status());
+
+        // The hub's computer gets a new identity (another computer at its address).
+        drop(hub);
+        std::fs::remove_file(d1.join("network-identity.key")).unwrap();
+        let (mut hub, _) = AppController::with_settings_file(d1.join("settings.json"));
+        hub.apply(AppAction::SetShare(share));
+        ws.apply(AppAction::Reconnect);
+        run(&mut [&mut hub, &mut ws], |a| a[1].link_status().contains("identity changed"));
+        assert!(!ws.connected());
+        assert!(ws.link_status().contains("identity changed"), "{}", ws.link_status());
+        assert!(ws.enabled(&AppAction::TrustHub).is_yes());
+        ws.apply(AppAction::TrustHub);
+        run(&mut [&mut hub, &mut ws], |a| a[1].connected());
+        assert!(ws.connected(), "{}", ws.link_status());
+        assert_ne!(ws.joined().and_then(|h| h.key.clone()), Some(key), "the new identity, remembered");
+        for d in [d1, d2] {
             let _ = std::fs::remove_dir_all(d);
         }
     }

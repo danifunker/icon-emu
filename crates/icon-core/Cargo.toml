@@ -12,3 +12,9 @@ serde = { version = "1", features = ["derive"] }
 toml = "1"
 # ARCNET over IP: the answer to a hub's password challenge (iplink.rs).
 sha2 = "0.10"
+snow = { version = "0.10", optional = true }
+
+[features]
+# ARCNET over IP, encrypted (iplink::secure): Noise NX, as MiSTerKVMS. Not
+# for the web page, which has no raw sockets.
+secure = ["dep:snow"]

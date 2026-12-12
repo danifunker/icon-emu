@@ -474,6 +474,7 @@ impl AppController {
                 service: found.as_ref().map(|f| f.fullname.clone()),
                 password: Some(w.password.clone()).filter(|p| !p.is_empty()),
                 network: found.map(|f| f.name),
+                key: None,
                 unknown: Default::default(),
             });
             c.fileserver.printer = false;

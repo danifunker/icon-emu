@@ -117,6 +117,10 @@ pub struct Hub {
     /// What the hub calls its network.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub network: Option<String>,
+    /// The hub's identity (its public key, hex), remembered from the first
+    /// link: a hub that can't prove it is refused.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
     #[serde(flatten)]
     pub unknown: Unknown,
 }

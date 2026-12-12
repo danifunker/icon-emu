@@ -33,6 +33,7 @@ pub fn main(argv: Vec<String>) {
     let (mut hd, mut floppy, mut workstations, mut ram_kb) = (None, None, 1usize, 512u32);
     let mut nvram: Vec<(usize, String)> = Vec::new();
     let (mut hub, mut join): (Option<String>, Option<String>) = (None, None);
+    let mut identity: Option<String> = None;
     // --rom is used by every machine unless --fs-rom / --ws-rom override it.
     let (mut fs_rom, mut ws_rom): (Option<String>, Option<String>) = (None, None);
     let mut it = argv.into_iter();
@@ -49,13 +50,14 @@ pub fn main(argv: Vec<String>) {
             "--ram-kb" => ram_kb = v().parse().expect("number"),
             "--hub" => hub = Some(v()),
             "--join" => join = Some(v()),
+            "--identity" => identity = Some(v()),
             "--nvram" => {
                 let s = v();
                 let (slot, path) = s.split_once('=').expect("--nvram SLOT=FILE");
                 nvram.push((slot.parse().expect("--nvram SLOT=FILE: slot number"), path.to_string()));
             }
             "-h" | "--help" => {
-                println!("icon-cli serve [--socket {}] [--rom F] [--fs-rom F] [--ws-rom F] [--hd IMG] [--floppy IMG] [--workstations N] [--ram-kb 512|1024] [--nvram SLOT=FILE ...] [--hub ADDR:PORT | --join HOST:PORT]", crate::host::default_socket());
+                println!("icon-cli serve [--socket {}] [--rom F] [--fs-rom F] [--ws-rom F] [--hd IMG] [--floppy IMG] [--workstations N] [--ram-kb 512|1024] [--nvram SLOT=FILE ...] [--hub ADDR:PORT [--identity FILE] | --join HOST:PORT]", crate::host::default_socket());
                 return;
             }
             _ => panic!("unknown serve argument {k}"),
@@ -84,7 +86,7 @@ pub fn main(argv: Vec<String>) {
         if hub.is_some() && join.is_some() {
             panic!("--hub and --join can't be used together");
         }
-        server.realtime(listener, hub, join);
+        server.realtime(listener, hub, join, identity);
         let _ = std::fs::remove_file(&socket);
         return;
     }
@@ -111,17 +113,28 @@ type Request = (String, Value, std::sync::mpsc::Sender<Value>);
 impl Server {
     /// ARCNET over IP: run with the clock, take commands from a thread, and
     /// accept remote stations (`hub`) or join a hub (`join`).
-    fn realtime(&mut self, listener: UnixListener, hub: Option<String>, join: Option<String>) {
+    fn realtime(&mut self, listener: UnixListener, hub: Option<String>, join: Option<String>, identity: Option<String>) {
         use icon_core::iplink::Peer;
+        use icon_core::iplink_secure::{fingerprint, Identity, SecureWire};
+        // The hub's identity: kept in --identity FILE (made if missing), else new each run.
+        let id = hub.as_ref().map(|_| match &identity {
+            Some(f) => std::fs::read_to_string(f).ok().and_then(|t| Identity::from_hex(&t)).unwrap_or_else(|| {
+                let id = Identity::generate().expect("identity");
+                std::fs::write(f, id.to_hex()).unwrap_or_else(|e| panic!("--identity {f}: {e}"));
+                id
+            }),
+            None => Identity::generate().expect("identity"),
+        });
         let tcp = hub.as_deref().map(|a| {
             let l = std::net::TcpListener::bind(a).unwrap_or_else(|e| panic!("--hub {a}: {e}"));
             l.set_nonblocking(true).expect("non-blocking listener");
-            eprintln!("icon-cli serve: ARCNET hub on {a}");
+            eprintln!("icon-cli serve: ARCNET hub on {a}, encrypted; identity {}", id.as_ref().map(|i| fingerprint(&i.public)).unwrap_or_default());
             l
         });
         if let Some(a) = join.as_deref() {
             let s = std::net::TcpStream::connect(a).unwrap_or_else(|e| panic!("--join {a}: {e}"));
-            let wire = crate::tcpwire::TcpWire::new(s).expect("socket options");
+            let tcp = crate::tcpwire::TcpWire::new(s).expect("socket options");
+            let (wire, _) = SecureWire::initiator(tcp, None).expect("encryption");
             let mut up = Peer::new(Box::new(wire), a);
             let want = (1..self.rig.slots()).count().max(1) as u8;
             up.send(&icon_core::iplink::Msg::Join { want, icon2: false, name: "icon-cli".into() });
@@ -175,7 +188,7 @@ impl Server {
         while !self.quit {
             if let Some(l) = &tcp {
                 while let Ok((s, addr)) = l.accept() {
-                    match crate::tcpwire::TcpWire::new(s) {
+                    match crate::tcpwire::TcpWire::new(s).map_err(|e| e.to_string()).and_then(|t| SecureWire::responder(t, id.as_ref().expect("hub identity")).map(|(w, _)| w)) {
                         Ok(w) => {
                             eprintln!("ARCNET link from {addr}");
                             self.rig.lan.peers.push(Peer::new(Box::new(w), &addr.to_string()));

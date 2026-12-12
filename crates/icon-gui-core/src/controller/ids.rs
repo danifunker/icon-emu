@@ -181,6 +181,7 @@ pub const SHARE_PASSWORD: &str = "share.password";
 pub const HUB_ADDRESS: &str = "hub.address";
 pub const HUB_PASSWORD: &str = "hub.password";
 pub const HUB_RECONNECT: &str = "hub.reconnect";
+pub const HUB_TRUST: &str = "hub.trust";
 /// An NVRAM field's control: `nvram.field.NAME` (loaders: `nvram.loader.KEY`).
 pub fn nvram_field(name: &str) -> String {
     format!("nvram.field.{name}")

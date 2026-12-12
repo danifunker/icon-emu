@@ -8,6 +8,8 @@ pub mod hd_diskettes;
 pub mod icon2;
 pub mod icon2nv;
 pub mod iplink;
+#[cfg(feature = "secure")]
+pub mod iplink_secure;
 pub mod lexicon;
 pub mod text;
 mod text_tables;

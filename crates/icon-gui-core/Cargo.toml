@@ -7,7 +7,7 @@ description = "The desktop apps' shared model and controllers (no UI toolkit), a
 publish = false
 
 [dependencies]
-icon-core = { path = "../icon-core" }
+icon-core = { path = "../icon-core", features = ["secure"] }
 icon-printer = { path = "../icon-printer" }
 # The ICON kept local time; the battery clock and file dates need the time zone.
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }

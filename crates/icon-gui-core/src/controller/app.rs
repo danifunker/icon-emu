@@ -236,6 +236,8 @@ pub enum AppAction {
     SetHub(icon_core::config::Hub),
     /// Drop the link to the hub and connect again.
     Reconnect,
+    /// The hub proved another identity than the one remembered: trust it.
+    TrustHub,
     /// The New Network wizard's join answers: the network found (or past
     /// the list: typed), the address, the password, ICON2 workstations.
     NewNetworkJoinSet { found: usize, address: String, password: String, icon2: bool },
@@ -848,6 +850,7 @@ impl AppController {
             | AppAction::SetHub(_)
             | AppAction::Reconnect
             | AppAction::ToggleNetwork(_) => Enabled::Yes,
+            AppAction::TrustHub => Enabled::when(self.link.changed.is_some(), || "The other computer's identity hasn't changed".into()),
             AppAction::PrintoutSavePdf | AppAction::PrintoutDelete | AppAction::PrintoutRestyle => {
                 Enabled::when(self.printer().and_then(|p| p.selected).is_some(), || "Select a printout".into())
             }
@@ -1000,6 +1003,7 @@ impl AppController {
             cmd::NEW_NETWORK => AppAction::OpenNewNetwork,
             cmd::PREPARE_SOLO => AppAction::PrepareSolo,
             super::ids::HUB_RECONNECT => AppAction::Reconnect,
+            super::ids::HUB_TRUST => AppAction::TrustHub,
             cmd::HD_DISKETTES => AppAction::HdDiskettes,
             cmd::NEW_FLOPPY_1440 => AppAction::NewFloppy1440,
             super::ids::newnet::PICK => AppAction::NewNetworkPickDisk,
@@ -1954,6 +1958,7 @@ impl AppController {
             AppAction::SetShare(s) => self.set_share(s),
             AppAction::SetHub(h) => self.set_hub(h),
             AppAction::Reconnect => self.reconnect(),
+            AppAction::TrustHub => self.trust_hub(),
             AppAction::OpenProperties(slot) => self.open_properties(slot, "general"),
             AppAction::OpenDisplay => self.open_properties(self.selected, "display"),
             AppAction::CloseProperties => self.props = None,

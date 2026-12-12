@@ -338,7 +338,15 @@ impl AppController {
                             .help("The computer that has this network's fileserver: its name or IP address, and :port if it isn't 7400."),
                         Field::new(ids::HUB_PASSWORD, "Password", FieldKind::Text { value: hub.password.clone().unwrap_or_default(), monospace: false })
                             .help("If that network has one. Saved in this network's file, unencrypted."),
-                        Field::new("hub.buttons", "", FieldKind::Buttons(vec![("Connect Again".into(), ids::HUB_RECONNECT.into())])),
+                        Field::new(
+                            "hub.buttons",
+                            "",
+                            FieldKind::Buttons(if self.link.changed.is_some() {
+                                vec![("Connect Again".into(), ids::HUB_RECONNECT.into()), ("Trust the New Identity".into(), ids::HUB_TRUST.into())]
+                            } else {
+                                vec![("Connect Again".into(), ids::HUB_RECONNECT.into())]
+                            }),
+                        ),
                     ],
                 });
             } else if !self.settings.solo {
