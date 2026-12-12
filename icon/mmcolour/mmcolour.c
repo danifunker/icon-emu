@@ -6,9 +6,10 @@
  * The game gives every picture the same four colours and ignores the ones
  * stored in the picture's file. This runs beside it, looks at the screen
  * some seven times a second and loads the four colour registers to suit
- * what is there. The game itself is not changed. On screens with both people
- * and words it also turns the lettering from colour 1 (which the knight's
- * plume needs red) to colour 3, white, in the screen's memory.
+ * what is there. The game itself is not changed. Where people and words share
+ * a screen the words are red: they have the colour number of the knight's
+ * plume. (Until December 10, 2026 it turned them white in the screen's memory,
+ * which took time from the game.)
  *
  * It ends by itself 15 seconds after the screen goes back to 80 columns, or
  * if no 40-column screen has come after 3 minutes.
@@ -95,46 +96,6 @@ map()
 	return 1;
 }
 
-/* A fight: the frame round the question, in colour 1 or (whitened) 3. */
-fight()
-{
-	unsigned char *p;
-	int y;
-
-	for (y = 21; y <= 207; y += 62) {
-		p = y * LINE;
-		if (!(@(p + 45) & 0x40) || !(@(p + 79) & 0x40))
-			return 0;
-	}
-	p = 19 * LINE + 60;
-	if ((@p & 0x55) != 0x55)
-		return 0;
-	p += 189 * LINE;
-	return (@p & 0x55) == 0x55;
-}
-
-/* In a fight, does this line hold only words from the left edge on? That is
- * so in the answer's box and a hint's, which end at byte 43 whatever their
- * height, in the result's, which ends at 34, and in the buttons below. */
-boxed(y)
-int y;
-{
-	unsigned char *p;
-	int a, b, c;
-
-	if (y > 208)
-		return 1;
-	p = y * LINE;
-	a = @p;
-	if ((a & 0xFD) != 1 && (a & 0x55) != 0x55)
-		return 0;
-	c = @(p + 34);
-	b = @(p + 43);
-	if ((a & 0xFD) == 1)
-		return (b & 0x7F) == 0x40 || (c & 0xFD) == 1 && !@(p + 38);
-	return (b & 0x55) == 0x55 || (c & 0xFD) == 1 && !@(p + 38);
-}
-
 /* Are there dots of colour 2, more than the pointer has? All pictures have
  * them and text does not. Every sixth line is enough. */
 picture()
@@ -157,51 +118,6 @@ picture()
 	return 0;
 }
 
-/* On one line, from byte "from" on, make every run of colour 1 that has colour 0 at both ends
- * colour 3: that is lettering, while a picture's colour 1 touches its other
- * colours. Only ever sets bits, a byte at a time, so it cannot undo what the
- * game draws meanwhile. */
-whiten(y, from)
-int y, from;
-{
-	unsigned char line[LINE + 1];
-	unsigned char *p, *s;
-	int x, a, d, last;
-
-	p = y * LINE + from;
-	a = 0;
-	for (x = from; x < LINE; ++x)
-		a |= line[x] = @p++;
-	if (!a)
-		return;
-	line[LINE] = 0;
-	p = y * LINE;
-	last = 0;
-	for (x = from * 4; x < LINE * 4;) {
-		s = line + (x >> 2);
-		if (!(x & 3) && !*s) {
-			last = 0;
-			x += 4;
-			continue;
-		}
-		d = (*s >> ((x & 3) << 1)) & 3;
-		if (d != 1) {
-			last = d;
-			++x;
-			continue;
-		}
-		a = x;
-		while (d == 1) {
-			++x;
-			d = (line[x >> 2] >> ((x & 3) << 1)) & 3;
-		}
-		if (!last && !d || y > 208)	/* only buttons down there */
-			for (; a < x; ++a)
-				@(p + (a >> 2)) |= 2 << ((a & 3) << 1);
-		last = 1;
-	}
-}
-
 load(c)
 unsigned char *c;
 {
@@ -213,11 +129,11 @@ unsigned char *c;
 
 main()
 {
-	int y, i, letters, maze;
+	int maze;
 	unsigned wide, seen;
 
 	set_priority(4);	/* the game runs at 4 and never waits */
-	y = wide = seen = maze = 0;
+	wide = seen = maze = 0;
 	for (;;) {
 		set_timer(TIMER_WAKEUP, RELATIVE, TICKS);
 		if (io_in(PORT_B) & 4) {
@@ -228,7 +144,6 @@ main()
 		wide = 0;
 		seen = 1;
 		find_screen();
-		letters = 0;
 		if (shows(castle)) {
 			load(c_castle);
 			maze = 0;
@@ -237,23 +152,13 @@ main()
 			maze = 1;
 		} else if (shows(title) || shows(choice)) {
 			load(c_people);
-			letters = 1;
 			maze = 0;
 		} else if (map()) {
 			load(c_map);
 			maze = 1;
-		} else if (picture()) {
+		} else if (picture())
 			load(c_people);
-			if (fight())
-				letters = 2;
-		} else
+		else
 			load(maze ? c_dark : c_text);
-		if (letters)		/* a quarter of the screen each time */
-			for (i = 0; i < 60; ++i) {
-				/* outside the boxes, only the question */
-				whiten(y, letters == 2 && !boxed(y) ? 45 : 0);
-				if (++y >= LINES)
-					y = 0;
-			}
 	}
 }
