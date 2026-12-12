@@ -48,11 +48,16 @@ pub struct Lan {
     pub uplink: Option<Peer>,
     /// Remote: per station, its transmit is with the hub.
     up_sent: Vec<bool>,
+    /// Run the links' handshake here: a hub admits every remote and leaves
+    /// its node numbers alone; a remote takes any Welcome (`icon-cli`). The
+    /// desktop apps run it themselves, to give out node numbers and check a
+    /// password.
+    pub auto_handshake: bool,
 }
 
 impl Lan {
     pub fn new(slots: usize) -> Self {
-        Self { nodes: (0..slots).map(|_| None).collect(), icon2: Vec::new(), clock: 0, tx_seen: vec![None; slots], asked: vec![None; slots], packets: 0, activity: vec![0; slots], peers: Vec::new(), uplink: None, up_sent: vec![false; slots] }
+        Self { nodes: (0..slots).map(|_| None).collect(), icon2: Vec::new(), clock: 0, tx_seen: vec![None; slots], asked: vec![None; slots], packets: 0, activity: vec![0; slots], peers: Vec::new(), uplink: None, up_sent: vec![false; slots], auto_handshake: false }
     }
 
     /// Keep internal per-slot state in step after `nodes` grows.
@@ -129,6 +134,12 @@ impl Lan {
             self.network();
             left -= n;
         }
+    }
+
+    /// Exchange packets without running any machine: links still want
+    /// answering while every machine here is off.
+    pub fn network_only(&mut self) {
+        self.network();
     }
 
     fn network(&mut self) {
@@ -241,6 +252,9 @@ impl Lan {
     /// Read every link: receiver reports and transmits from remotes, answers
     /// and packets from the hub.
     fn poll_links(&mut self) {
+        if self.auto_handshake {
+            self.handshake();
+        }
         for p in 0..self.peers.len() {
             for m in self.peers[p].poll() {
                 match m {
@@ -299,6 +313,35 @@ impl Lan {
             self.reconfigure_local();
         }
         self.take_from_hub();
+    }
+
+    /// `auto_handshake`: admit every remote that joins, take the hub's welcome.
+    fn handshake(&mut self) {
+        for p in self.peers.iter_mut() {
+            p.pump();
+            while let Some(m) = p.control.pop_front() {
+                if let Msg::Join { .. } = m {
+                    p.admitted = true;
+                    p.send(&Msg::Welcome { icon2: false, name: String::new(), nodes: Vec::new() });
+                }
+            }
+        }
+        let Some(up) = self.uplink.as_mut() else { return };
+        up.pump();
+        while let Some(m) = up.control.pop_front() {
+            match m {
+                Msg::Welcome { .. } => up.admitted = true,
+                Msg::Refuse(why) => {
+                    eprintln!("ARCNET hub {} refused: {why}", up.name);
+                    up.alive = false;
+                }
+                Msg::Challenge(_) => {
+                    eprintln!("ARCNET hub {} wants a password; icon-cli can't give one", up.name);
+                    up.alive = false;
+                }
+                _ => {}
+            }
+        }
     }
 
     fn reconfigure_local(&mut self) {
@@ -549,6 +592,9 @@ mod tests {
         let mut rem = Lan::new(2);
         hub.peers.push(Peer::new(Box::new(a), "remote"));
         rem.uplink = Some(Peer::new(Box::new(b), "hub"));
+        hub.auto_handshake = true;
+        rem.auto_handshake = true;
+        rem.uplink.as_mut().unwrap().send(&Msg::Join { want: 1, icon2: false, name: "test".into() });
         hub.power_on(0, looping());
         rem.power_on(1, looping());
         fn server(l: &mut Lan) -> &mut Com9026 {

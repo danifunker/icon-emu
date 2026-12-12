@@ -122,9 +122,13 @@ impl Server {
         if let Some(a) = join.as_deref() {
             let s = std::net::TcpStream::connect(a).unwrap_or_else(|e| panic!("--join {a}: {e}"));
             let wire = crate::tcpwire::TcpWire::new(s).expect("socket options");
-            self.rig.lan.uplink = Some(Peer::new(Box::new(wire), a));
+            let mut up = Peer::new(Box::new(wire), a);
+            let want = (1..self.rig.slots()).count().max(1) as u8;
+            up.send(&icon_core::iplink::Msg::Join { want, icon2: false, name: "icon-cli".into() });
+            self.rig.lan.uplink = Some(up);
             eprintln!("icon-cli serve: joined the ARCNET hub at {a}");
         }
+        self.rig.lan.auto_handshake = true;
         let (tx, rx) = std::sync::mpsc::channel::<Request>();
         std::thread::spawn(move || {
             for stream in listener.incoming() {

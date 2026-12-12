@@ -45,6 +45,10 @@ pub mod newnet {
     pub const PICK: &str = "newnet.pick";
     pub const RAM: &str = "newnet.ram";
     pub const CREATE: &str = "newnet.create";
+    pub const FOUND: &str = "newnet.found";
+    pub const ADDRESS: &str = "newnet.address";
+    pub const PASSWORD: &str = "newnet.password";
+    pub const JOIN_KIND: &str = "newnet.join-kind";
     pub const CANCEL: &str = "newnet.cancel";
 }
 
@@ -169,6 +173,14 @@ pub const PROPERTIES_WINDOW: &str = "props.window";
 pub const PROPERTIES_SECTIONS: &str = "props.sections";
 /// The Memory choice in Properties.
 pub const PROP_RAM: &str = "prop.ram";
+/// Properties > Sharing (ARCNET over IP).
+pub const SHARE_ON: &str = "share.on";
+pub const SHARE_WHERE: &str = "share.where";
+pub const SHARE_PORT: &str = "share.port";
+pub const SHARE_PASSWORD: &str = "share.password";
+pub const HUB_ADDRESS: &str = "hub.address";
+pub const HUB_PASSWORD: &str = "hub.password";
+pub const HUB_RECONNECT: &str = "hub.reconnect";
 /// An NVRAM field's control: `nvram.field.NAME` (loaders: `nvram.loader.KEY`).
 pub fn nvram_field(name: &str) -> String {
     format!("nvram.field.{name}")

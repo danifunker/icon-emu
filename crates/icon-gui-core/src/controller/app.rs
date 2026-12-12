@@ -28,6 +28,9 @@ mod app_chrome;
 mod app_props;
 #[path = "app_networks.rs"]
 mod app_networks;
+#[path = "app_link.rs"]
+mod app_link;
+pub use app_link::Found;
 pub use app_networks::{LibraryItem, NetworkRow, NewNetworkView};
 pub use app_props::on_machine;
 
@@ -227,6 +230,15 @@ pub enum AppAction {
     PrepareSolo,
     /// Turn 1.2/1.44 MB diskettes on or off on the fileserver's hard disk.
     HdDiskettes,
+    /// Publishing this network (ARCNET over IP): on or off, where, the port, the password.
+    SetShare(icon_core::config::Share),
+    /// A joined network's hub: its address, the password.
+    SetHub(icon_core::config::Hub),
+    /// Drop the link to the hub and connect again.
+    Reconnect,
+    /// The New Network wizard's join answers: the network found (or past
+    /// the list: typed), the address, the password, ICON2 workstations.
+    NewNetworkJoinSet { found: usize, address: String, password: String, icon2: bool },
 }
 
 /// Front-panel lights, as `Network::lights` packs them.
@@ -325,6 +337,8 @@ pub struct AppController {
     /// Each node sent or received a packet in the last frame (its network light).
     net_busy: Vec<bool>,
     net_seen: Vec<u64>,
+    /// ARCNET over IP: publishing this network, or the link to a hub.
+    link: app_link::LinkState,
     #[cfg(feature = "audio")]
     audio: Option<crate::model::audio::Output>,
 }
@@ -498,6 +512,7 @@ impl AppController {
             monitor: Default::default(),
             net_busy: Vec::new(),
             net_seen: Vec::new(),
+            link: Default::default(),
             #[cfg(feature = "audio")]
             audio: None,
         };
@@ -536,6 +551,11 @@ impl AppController {
 
     /// "LEXICON fileserver" or "ICON workstation N".
     pub fn machine_label(&self, slot: usize) -> String {
+        if slot == FILESERVER {
+            if let Some(h) = self.joined() {
+                return format!("Shared fileserver: {}", h.network.clone().unwrap_or_else(|| h.address.clone()));
+            }
+        }
         match self.net.kind(slot).as_str() {
             LEXICON if self.settings.solo => "Solo ICON".into(),
             LEXICON => "LEXICON fileserver".into(),
@@ -686,6 +706,13 @@ impl AppController {
     pub fn enabled(&self, action: &AppAction) -> Enabled {
         let fs_off = || Enabled::when(!self.is_on(FILESERVER), || "Power off the fileserver first".into());
         match action {
+            AppAction::Power(slot) if *slot < self.slots() && !self.is_on(*slot) && self.joined().is_some() => {
+                if *slot == FILESERVER {
+                    Enabled::No(format!("This network's fileserver is on another computer ({})", self.joined().map(|h| h.address.clone()).unwrap_or_default()))
+                } else {
+                    Enabled::when(self.connected(), || "Not connected to the shared network yet".into())
+                }
+            }
             AppAction::Power(slot) => Enabled::when(*slot < self.slots(), || "No such machine".into()),
             AppAction::Capture => Enabled::when(self.is_on(self.selected) && self.captured.is_none(), || "Power the machine on first".into()),
             AppAction::Release => Enabled::when(self.captured.is_some(), || "Nothing is captured".into()),
@@ -814,8 +841,12 @@ impl AppController {
             | AppAction::CloseNewNetwork
             | AppAction::CancelNewNetwork
             | AppAction::NewNetworkSet { .. }
+            | AppAction::NewNetworkJoinSet { .. }
             | AppAction::NewNetworkPickDisk
             | AppAction::RenameNetwork(_)
+            | AppAction::SetShare(_)
+            | AppAction::SetHub(_)
+            | AppAction::Reconnect
             | AppAction::ToggleNetwork(_) => Enabled::Yes,
             AppAction::PrintoutSavePdf | AppAction::PrintoutDelete | AppAction::PrintoutRestyle => {
                 Enabled::when(self.printer().and_then(|p| p.selected).is_some(), || "Select a printout".into())
@@ -968,6 +999,7 @@ impl AppController {
             cmd::PROPERTIES => AppAction::OpenProperties(self.selected),
             cmd::NEW_NETWORK => AppAction::OpenNewNetwork,
             cmd::PREPARE_SOLO => AppAction::PrepareSolo,
+            super::ids::HUB_RECONNECT => AppAction::Reconnect,
             cmd::HD_DISKETTES => AppAction::HdDiskettes,
             cmd::NEW_FLOPPY_1440 => AppAction::NewFloppy1440,
             super::ids::newnet::PICK => AppAction::NewNetworkPickDisk,
@@ -1045,6 +1077,9 @@ impl AppController {
         }
         if id.starts_with("newnet.") {
             return self.newnet_value(id, &value);
+        }
+        if id.starts_with("share.") || id.starts_with("hub.") {
+            return self.link_value(id, &value);
         }
         if let (Some(k), ControlValue::Bool(b)) = (id.strip_prefix("nvram.loader."), &value) {
             let on = self.nvram()?.rows.into_iter().find(|r| r.name == "loaders")?.has_loader(k);
@@ -1609,6 +1644,7 @@ impl Controller for AppController {
     }
 
     fn tick(&mut self) -> Vec<Effect> {
+        self.link_tick();
         self.tick_frame()
     }
 }
@@ -1907,6 +1943,7 @@ impl AppController {
             | AppAction::CloseNewNetwork
             | AppAction::CancelNewNetwork
             | AppAction::NewNetworkSet { .. }
+            | AppAction::NewNetworkJoinSet { .. }
             | AppAction::NewNetworkPickDisk
             | AppAction::CreateNetwork
             | AppAction::RenameNetwork(_)
@@ -1914,6 +1951,9 @@ impl AppController {
             | AppAction::ResetSettings
             | AppAction::PrepareSolo
             | AppAction::HdDiskettes => self.network_action(action, &mut fx),
+            AppAction::SetShare(s) => self.set_share(s),
+            AppAction::SetHub(h) => self.set_hub(h),
+            AppAction::Reconnect => self.reconnect(),
             AppAction::OpenProperties(slot) => self.open_properties(slot, "general"),
             AppAction::OpenDisplay => self.open_properties(self.selected, "display"),
             AppAction::CloseProperties => self.props = None,
@@ -2439,7 +2479,7 @@ mod tests {
         assert!(fx.is_empty(), "{fx:?}");
         let p = a.properties().expect("open");
         let ids: Vec<&str> = p.sections.iter().map(|s| s.id).collect();
-        assert_eq!(ids, ["general", "display", "rom", "storage", "printer"]);
+        assert_eq!(ids, ["general", "display", "rom", "storage", "printer", "sharing"]);
         a.apply(AppAction::PropertiesSection(2));
         assert_eq!(a.properties().unwrap().selected, 2);
         // NVRAM is its own window, beside Properties.

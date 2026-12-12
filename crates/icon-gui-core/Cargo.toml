@@ -19,6 +19,7 @@ cpal = { version = "0.18", optional = true }
 # Screenshots: the PNG, and the letters in the bar under it.
 png = "0.18"
 font8x8 = { version = "0.3", default-features = false }
+mdns-sd = "0.22.1"
 
 # Recording on a Mac: the system's H.264 and AAC encoders (elsewhere ffmpeg).
 [target.'cfg(target_os = "macos")'.dependencies]

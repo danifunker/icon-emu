@@ -10,3 +10,5 @@ qnx2fs = "0.4.1"
 # The network configuration file (config.rs).
 serde = { version = "1", features = ["derive"] }
 toml = "1"
+# ARCNET over IP: the answer to a hub's password challenge (iplink.rs).
+sha2 = "0.10"

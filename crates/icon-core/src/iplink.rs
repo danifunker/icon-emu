@@ -27,10 +27,21 @@
 //! | 4 | TxDone | acked:u8 (0: no such node, or a broadcast) |
 //! | 5 | Rx | 512-byte page to deliver |
 //! | 6 | Recon | (a station came out of reset: reconfigure) |
+//! | 7 | Join | want:u8 (stations), icon2:u8, name (the joining computer) |
+//! | 8 | Welcome | icon2:u8, name (the network), count:u8, nodes (to use; none: keep yours) |
+//! | 9 | Refuse | reason |
+//! | 10 | Challenge | 16-byte nonce (the hub has a password) |
+//! | 11 | Proof | SHA-256 of nonce + password |
+//!
+//! Text is `len:u8` + UTF-8. A link starts with Hello both ways; the remote
+//! sends Join, answers a Challenge with a Proof, and the hub answers Welcome
+//! or Refuse. Until Welcome, the hub takes no packets from it and sends it
+//! none ([`Peer::admitted`]). The front end runs this handshake: it knows
+//! which node numbers are free (`Peer::control`).
 
 use std::collections::{HashMap, VecDeque};
 
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 pub const PRESENT: u8 = 1;
 pub const LISTENING: u8 = 2;
 pub const BROADCASTS: u8 = 4;
@@ -53,6 +64,33 @@ pub enum Msg {
     TxDone(bool),
     Rx(Page),
     Recon,
+    Join { want: u8, icon2: bool, name: String },
+    Welcome { icon2: bool, name: String, nodes: Vec<u8> },
+    Refuse(String),
+    Challenge([u8; 16]),
+    Proof([u8; 32]),
+}
+
+impl Msg {
+    /// Handshake messages go to the front end; the rest to the network.
+    pub fn is_control(&self) -> bool {
+        matches!(self, Msg::Hello(_) | Msg::Join { .. } | Msg::Welcome { .. } | Msg::Refuse(_) | Msg::Challenge(_) | Msg::Proof(_))
+    }
+}
+
+/// The answer to a Challenge.
+pub fn proof(nonce: &[u8; 16], password: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(nonce);
+    h.update(password.as_bytes());
+    h.finalize().into()
+}
+
+fn text(b: &mut Vec<u8>, t: &str) {
+    let t = &t.as_bytes()[..t.len().min(255)];
+    b.push(t.len() as u8);
+    b.extend_from_slice(t);
 }
 
 impl Msg {
@@ -71,6 +109,28 @@ impl Msg {
                 b.extend_from_slice(&p[..]);
             }
             Msg::Recon => b.push(6),
+            Msg::Join { want, icon2, name } => {
+                b.extend([7, *want, *icon2 as u8]);
+                text(&mut b, name);
+            }
+            Msg::Welcome { icon2, name, nodes } => {
+                b.extend([8, *icon2 as u8]);
+                text(&mut b, name);
+                b.push(nodes.len().min(255) as u8);
+                b.extend(nodes.iter().take(255));
+            }
+            Msg::Refuse(why) => {
+                b.push(9);
+                text(&mut b, why);
+            }
+            Msg::Challenge(n) => {
+                b.push(10);
+                b.extend_from_slice(n);
+            }
+            Msg::Proof(p) => {
+                b.push(11);
+                b.extend_from_slice(p);
+            }
         }
         let n = (b.len() - 2) as u16;
         b[..2].copy_from_slice(&n.to_le_bytes());
@@ -84,7 +144,7 @@ impl Msg {
             return Ok(None);
         }
         let n = u16::from_le_bytes([buf[0], buf[1]]) as usize;
-        if n == 0 || n > 513 {
+        if n == 0 || n > 600 {
             return Err(format!("bad frame length {n}"));
         }
         if buf.len() < 2 + n {
@@ -96,6 +156,12 @@ impl Msg {
             Ok(Box::new(p))
         };
         let byte = |i: usize| f.get(i).copied().ok_or_else(|| "short frame".to_string());
+        let text = |i: usize| -> Result<(String, usize), String> {
+            let n = byte(i)? as usize;
+            let t = f.get(i + 1..i + 1 + n).ok_or("short text")?;
+            Ok((String::from_utf8_lossy(t).into_owned(), i + 1 + n))
+        };
+        let bytes = |n: usize| f.get(1..1 + n).ok_or_else(|| "short frame".to_string());
         Ok(Some(match f[0] {
             1 => Msg::Hello(byte(1)?),
             2 => Msg::Ready { node: byte(1)?, flags: byte(2)? },
@@ -103,6 +169,15 @@ impl Msg {
             4 => Msg::TxDone(byte(1)? != 0),
             5 => Msg::Rx(page(&f)?),
             6 => Msg::Recon,
+            7 => Msg::Join { want: byte(1)?, icon2: byte(2)? != 0, name: text(3)?.0 },
+            8 => {
+                let (name, at) = text(2)?;
+                let n = byte(at)? as usize;
+                Msg::Welcome { icon2: byte(1)? != 0, name, nodes: f.get(at + 1..at + 1 + n).ok_or("short node list")?.to_vec() }
+            }
+            9 => Msg::Refuse(text(1)?.0),
+            10 => Msg::Challenge(bytes(16)?.try_into().unwrap()),
+            11 => Msg::Proof(bytes(32)?.try_into().unwrap()),
             t => return Err(format!("unknown frame type {t}")),
         }))
     }
@@ -125,11 +200,30 @@ pub struct Peer {
     pub reported: HashMap<u8, u8>,
     /// Remote side: stations whose transmit is with the hub, in order.
     pub waiting: VecDeque<usize>,
+    /// Packets may flow (the handshake is done). `Lan` ignores a link until then.
+    pub admitted: bool,
+    /// Handshake messages for the front end, oldest first.
+    pub control: VecDeque<Msg>,
+    /// Network messages for `Lan`, oldest first.
+    inbox: VecDeque<Msg>,
 }
 
 impl Peer {
     pub fn new(wire: Box<dyn Wire>, name: &str) -> Peer {
-        let mut p = Peer { wire, inbuf: Vec::new(), alive: true, name: name.into(), mirror: HashMap::new(), txq: VecDeque::new(), rxq: VecDeque::new(), reported: HashMap::new(), waiting: VecDeque::new() };
+        let mut p = Peer {
+            wire,
+            inbuf: Vec::new(),
+            alive: true,
+            name: name.into(),
+            mirror: HashMap::new(),
+            txq: VecDeque::new(),
+            rxq: VecDeque::new(),
+            reported: HashMap::new(),
+            waiting: VecDeque::new(),
+            admitted: false,
+            control: VecDeque::new(),
+            inbox: VecDeque::new(),
+        };
         p.send(&Msg::Hello(VERSION));
         p
     }
@@ -140,18 +234,20 @@ impl Peer {
         }
     }
 
-    /// Everything that has arrived.
-    pub fn poll(&mut self) -> Vec<Msg> {
-        let mut out = Vec::new();
+    /// Read what has arrived: handshake messages to `control`, the rest
+    /// kept for [`Peer::poll`]. The front end may call it while the network
+    /// isn't running.
+    pub fn pump(&mut self) {
         if !self.alive {
-            return out;
+            return;
         }
         if !self.wire.read(&mut self.inbuf) {
             self.alive = false;
         }
         loop {
             match Msg::decode(&mut self.inbuf) {
-                Ok(Some(m)) => out.push(m),
+                Ok(Some(m)) if m.is_control() => self.control.push_back(m),
+                Ok(Some(m)) => self.inbox.push_back(m),
                 Ok(None) => break,
                 Err(e) => {
                     eprintln!("ARCNET link {}: {e}; closing it", self.name);
@@ -160,7 +256,15 @@ impl Peer {
                 }
             }
         }
-        out
+    }
+
+    /// The network messages that have arrived (none before admission).
+    pub fn poll(&mut self) -> Vec<Msg> {
+        self.pump();
+        if !self.admitted {
+            return Vec::new();
+        }
+        self.inbox.drain(..).collect()
     }
 
     /// Hub side: a node of this remote that would take a packet now.
@@ -223,9 +327,21 @@ pub mod tests {
         page[0] = 16;
         page[1] = 1;
         page[511] = 0x9D;
-        let msgs = vec![Msg::Hello(VERSION), Msg::Ready { node: 16, flags: 7 }, Msg::Tx(Box::new(page)), Msg::TxDone(true), Msg::Rx(Box::new(page)), Msg::Recon];
+        let msgs = vec![
+            Msg::Hello(VERSION),
+            Msg::Ready { node: 16, flags: 7 },
+            Msg::Tx(Box::new(page)),
+            Msg::TxDone(true),
+            Msg::Rx(Box::new(page)),
+            Msg::Recon,
+            Msg::Join { want: 2, icon2: true, name: "Lab PC".into() },
+            Msg::Welcome { icon2: false, name: "Lab 3".into(), nodes: vec![16, 17] },
+            Msg::Refuse("wrong password".into()),
+            Msg::Challenge([7; 16]),
+            Msg::Proof(proof(&[7; 16], "secret")),
+        ];
         let bytes: Vec<u8> = msgs.iter().flat_map(Msg::encode).collect();
-        for cut in [1, 2, 3, 517, 600] {
+        for cut in [1, 2, 3, 517, 600, 1100, 1130] {
             let mut buf = bytes[..cut].to_vec();
             let mut got = Vec::new();
             while let Some(m) = Msg::decode(&mut buf).unwrap() {

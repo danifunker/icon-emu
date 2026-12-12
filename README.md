@@ -46,7 +46,7 @@ Screenshots have a bar giving the machine's name and the time, which the Machine
 | [ICON system guides](docs/guide/README.md) | Using, teaching with and administering releases 4.10.05 and 5.00: accounts, classes, files, printing, backups |
 | [Administrator notes](docs/ADMIN.md) | Drives and paths, user accounts, moving files in and out, speech, MS-DOS, shutting down |
 | [Headless mode](docs/HEADLESS.md) | Running and scripting the emulator from the command line |
-| [ARCNET over IP](docs/NETWORK.md) | One ICON network across several processes or computers: a hub with the fileserver, remote workstations joining it over TCP |
+| [ARCNET over IP](docs/NETWORK.md) | One ICON network across several computers: share a network from the fileserver's Properties, join one from New Network (found by name on the local network, or by address) |
 | [Printer](docs/printer.md) | Printing to PDF: setting up the printer, the authentic and clean looks, the parallel port |
 
 The hardware notes ([COM9026 network chip](docs/com9026.md), [keyboard, trackball and display](docs/input_video.md), [NVRAM, clock and disk](docs/nvram_rtc_disk_install.md)) are reference material for developers.

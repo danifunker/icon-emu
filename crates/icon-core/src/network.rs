@@ -311,6 +311,22 @@ impl Network {
         self.lan.nodes.get(slot).is_some_and(|n| n.is_some()) || self.i2(slot).is_some()
     }
 
+    /// ARCNET over IP: the remote computers that joined this network.
+    pub fn peers_mut(&mut self) -> &mut Vec<crate::iplink::Peer> {
+        &mut self.lan.peers
+    }
+
+    /// ARCNET over IP: the link to the hub this network joined.
+    pub fn uplink_mut(&mut self) -> &mut Option<crate::iplink::Peer> {
+        &mut self.lan.uplink
+    }
+
+    /// Exchange packets on the links without running any machine (nothing
+    /// is powered, but a link still wants answering).
+    pub fn poll_links(&mut self) {
+        self.lan.network_only();
+    }
+
     /// Run every powered machine for one 60 Hz frame.
     pub fn run_frame(&mut self) {
         self.lan.run((CPU_HZ / 60) as u64);

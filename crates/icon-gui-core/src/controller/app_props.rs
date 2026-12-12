@@ -324,6 +324,46 @@ impl AppController {
             });
         }
 
+        // ARCNET over IP: publishing this network, or the hub it joined.
+        if fs {
+            if let Some(hub) = self.joined() {
+                sections.push(Section {
+                    id: "shared",
+                    title: "Shared Network",
+                    summary: if self.connected() { "connected".into() } else { "not connected".into() },
+                    icon: Icon::Network,
+                    fields: vec![
+                        Field::new("hub.status", "Status", FieldKind::Note { text: self.link_status(), warn: !self.connected() }),
+                        Field::new(ids::HUB_ADDRESS, "Address", FieldKind::Text { value: hub.address.clone(), monospace: true })
+                            .help("The computer that has this network's fileserver: its name or IP address, and :port if it isn't 7400."),
+                        Field::new(ids::HUB_PASSWORD, "Password", FieldKind::Text { value: hub.password.clone().unwrap_or_default(), monospace: false })
+                            .help("If that network has one. Saved in this network's file, unencrypted."),
+                        Field::new("hub.buttons", "", FieldKind::Buttons(vec![("Connect Again".into(), ids::HUB_RECONNECT.into())])),
+                    ],
+                });
+            } else if !self.settings.solo {
+                let share = self.config.network.share.clone().unwrap_or_default();
+                let on = share.enabled;
+                let off = |f: Field| if on { f } else { f.enabled(Enabled::No("Share the network first".into())) };
+                sections.push(Section {
+                    id: "sharing",
+                    title: "Sharing",
+                    summary: if on { "shared".into() } else { "not shared".into() },
+                    icon: Icon::Network,
+                    fields: vec![
+                        Field::new(ids::SHARE_ON, "Share this network", FieldKind::Toggle(on))
+                            .help("Other computers running the ICON emulator can join it: their workstations boot from this fileserver (ARCNET over IP)."),
+                        off(Field::new(ids::SHARE_WHERE, "Who can join", FieldKind::Choice { options: vec!["Only this computer".into(), "Computers on the local network".into()], selected: share.local_network as usize })
+                            .help("On the local network it is announced, so others find it in New Network. Don't open it to the internet: the disks hold the Unisys system software.")),
+                        off(Field::new(ids::SHARE_PORT, "Port", FieldKind::Text { value: share.port.to_string(), monospace: true }).help("TCP port, 7400 unless something else uses it.")),
+                        off(Field::new(ids::SHARE_PASSWORD, "Password", FieldKind::Text { value: share.password.clone().unwrap_or_default(), monospace: false })
+                            .help("Asked of every computer that joins; empty for none. Saved in this network's file, unencrypted.")),
+                        Field::new("share.status", "Status", FieldKind::Note { text: if on { self.link_status() } else { "Only this computer's machines use this network.".into() }, warn: false }),
+                    ],
+                });
+            }
+        }
+
         let selected = st.section.min(sections.len() - 1);
         Some(PropertiesView { slot, title: format!("{} — Properties", self.machine_label(slot)), sections, selected })
     }
