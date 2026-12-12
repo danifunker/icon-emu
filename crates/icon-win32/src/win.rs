@@ -1509,6 +1509,21 @@ pub fn focus(hwnd: HWND) {
 }
 
 /// The widget id of the control with the keyboard, if it is under `root`.
+/// Someone is busy with a control under `root`: a field holds text not yet
+/// committed, or a choice's list is open. Building the form again now would
+/// commit half a word or close the list under the pointer.
+pub fn editing(root: HWND) -> bool {
+    let f = unsafe { GetFocus() };
+    if f.0.is_null() || !unsafe { IsChild(root, f).as_bool() } {
+        return false;
+    }
+    match kind_of(f) {
+        Some(Kind::Field) => CTLS.with(|c| c.borrow().get(&(f.0 as isize)).is_some_and(|c| c.model != get_text(f))),
+        Some(Kind::Combo) => send(f, CB_GETDROPPEDSTATE, 0, 0) != 0,
+        _ => false,
+    }
+}
+
 pub fn focused_id(root: HWND) -> Option<String> {
     let f = unsafe { GetFocus() };
     if f.0.is_null() || !unsafe { IsChild(root, f).as_bool() } {

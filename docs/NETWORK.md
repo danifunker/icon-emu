@@ -17,6 +17,10 @@ A joined network has no fileserver of its own: in its place the sidebar shows **
 
 On a Mac, the first share or search asks to find devices on the local network (macOS's Local Network permission). Windows asks about its firewall the first time a network is shared.
 
+**Windows Firewall.** Sharing with **only this computer** listens on 127.0.0.1, which the firewall leaves alone. Sharing with **computers on the local network**, and looking for shared networks, listens on every interface (TCP 7400 and UDP 5353, mDNS), and the first time Windows Defender Firewall asks whether to allow the ICON Emulator. Allow it on private networks. If the dialog is closed or ignored, Windows adds a rule that **blocks** the app, and other computers can't join or find it until that rule is removed or changed (Windows Security > Firewall & network protection > Allow an app through firewall, or `Remove-NetFirewallRule -DisplayName "ICON Emulator"` in an administrator PowerShell, then share again to be asked again). The installer adds the rules itself when you **install for all users**: an option under "Sharing ICON networks" lets this program in on TCP 7400 and UDP 5353 on private and domain networks, never public ones, and uninstalling removes them. A per-user install (the default) can't add firewall rules, so Windows asks instead. If Windows calls your network **Public** (Settings > Network & internet > your connection > Network profile type), the installer's rules don't apply on it: make it Private if it is your home or school network. A port other than 7400 needs Windows' own question, or a rule of your own. Joining needs no inbound rule: the link is a connection out from the joining computer.
+
+**mDNS on Windows.** Windows 10 and 11 run their own mDNS responder (in the DNS Client service), and Bonjour, browsers and other programs often listen on UDP 5353 too. They share the port: the app finds and announces shared networks beside them. If Windows' responder already uses the computer's name on the local network, the app's announcement may show the host as *NAME-2*; it is only a label, as joining uses the address.
+
 ## From the command line
 
 Two processes on one computer, with the hard disk from [the rebuild guide](REBUILD.md):
@@ -54,6 +58,8 @@ Encrypted links (2026-12-12): over `icon-cli`, a remote ICON netbooted 4.10.01 i
 From the command line:
 
 On one Mac, with release 4.10.01 on a 64 MB LEXICON disk and the original 5053 ROM: the hub's fileserver reached `Login:` after 26 s, and a remote workstation netbooted to `Login:` after another 40 s. It logged in and listed the fileserver's root. Two remotes at once (nodes 16 and 17) both logged in, and a file one wrote, the other found. With release 4.10.05, ICON-LOOK and the Rel 2.11 ROM, a remote netbooted to ICON-LOOK's login.
+
+Windows (2026-12-12, Windows 11 Pro, x64 build; x86 and arm64 build too): the tests above pass, the mDNS one too, beside Windows' own mDNS responder, Bonjour and others on UDP 5353. In the Win32 app, with a blank ROM and no disk (so no machine booted): a network joined an `icon-cli` hub by typed address and showed the hub's identity as `icon-cli` printed it; with the hub restarted under a new identity, it refused it with both fingerprints and offered Trust the New Identity, which connected. A Win32 app shared on the local network (0.0.0.0) with a password; a second copy found it by name, joined with the password and got nodes 17 and 18 (the hub's own workstation is 16), and both showed the same identity; an `icon-cli` remote was refused for the password. `icon-cli serve --hub` and `--join` link and answer `icon-ci` on their control sockets (AF_UNIX on Windows). Not yet checked on Windows: a workstation netbooting to its login (no disk image on that computer), and links to Mac and Linux computers.
 
 ## How it works
 

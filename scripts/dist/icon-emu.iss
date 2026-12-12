@@ -3,7 +3,10 @@
 ; administrator needed); the user may choose to install for all users, which
 ; elevates and installs into Program Files. A Start menu entry, an optional
 ; desktop shortcut, and the Rel 2.11 boot ROM beside the program (where the
-; app looks for it).
+; app looks for it). Installing for all users can also let ARCNET over IP
+; through Windows Defender Firewall (docs/NETWORK.md): a per-user install
+; can't add firewall rules, so Windows asks the first time a network is
+; shared instead.
 ;
 ; package-windows.sh builds it:
 ;   iscc /DMyAppVersion=V /DTargetArch=x64|x86|arm64 /DSourceDir=STAGE icon-emu.iss
@@ -25,6 +28,7 @@
 #define MyAppURL "https://github.com/danifunker/icon-emu"
 #define MyAppExeName "icon-win32.exe"
 #define RomName "icon1_rom_rel2.11_combined.bin"
+#define FirewallRule "ICON Emulator (ARCNET over IP)"
 
 [Setup]
 ; A stable AppId: changing it orphans earlier installs instead of upgrading them.
@@ -63,6 +67,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional shortcuts:"; Flags: unchecked
+; Only an install for all users (administrator) may add firewall rules.
+Name: "firewall"; Description: "Let computers on private networks join the ICON networks you share (Windows Firewall: TCP 7400, and UDP 5353 to find them)"; GroupDescription: "Sharing ICON networks:"; Check: IsAdminInstallMode
 
 [Files]
 Source: "{#SourceDir}\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
@@ -76,4 +82,12 @@ Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Run]
+; ARCNET over IP: inbound, to this program only, on private and domain
+; networks (never public ones). Deleted first, so an upgrade doesn't add twice.
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""{#FirewallRule}"""; Flags: runhidden; Tasks: firewall
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""{#FirewallRule}"" dir=in action=allow program=""{app}\{#MyAppExeName}"" protocol=TCP localport=7400 profile=private,domain"; Flags: runhidden; Tasks: firewall
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""{#FirewallRule}"" dir=in action=allow program=""{app}\{#MyAppExeName}"" protocol=UDP localport=5353 profile=private,domain"; Flags: runhidden; Tasks: firewall
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""{#FirewallRule}"""; Flags: runhidden; RunOnceId: "DelFirewallRule"; Check: IsAdminInstallMode
