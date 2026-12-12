@@ -112,6 +112,32 @@ pub fn field_row(mtm: MainThreadMarker, t: &Target, app: &AppController, f: &Fie
     Retained::into_super(row)
 }
 
+/// Someone is busy with `window`'s form: a menu is open (a popup's list:
+/// the run loop is tracking it), or a text field holds text not yet sent
+/// (its value differs from the one in `fields`). Building the form again
+/// now would close the menu or lose what is being typed.
+pub fn busy(window: &objc2_app_kit::NSWindow, fields: &[Field]) -> bool {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+    use objc2_foundation::{NSRunLoop, NSString};
+    let tracking = NSRunLoop::currentRunLoop().currentMode().is_some_and(|m| &*m == unsafe { objc2_app_kit::NSEventTrackingRunLoopMode });
+    if tracking {
+        return true;
+    }
+    // A text field being edited: the window's field editor has the keyboard.
+    let Some(r) = window.firstResponder() else { return false };
+    let Ok(editor) = r.downcast::<objc2_app_kit::NSText>() else { return false };
+    let owner: Option<Retained<AnyObject>> = unsafe { msg_send![&*editor, delegate] };
+    let Some(owner) = owner else { return false };
+    let id: Option<Retained<NSString>> = unsafe { msg_send![&*owner, identifier] };
+    let typed = editor.string().to_string();
+    let id = id.map(|i| i.to_string()).unwrap_or_default();
+    match fields.iter().find(|f| f.id == id).map(|f| &f.kind) {
+        Some(FieldKind::Text { value, .. }) => *value != typed,
+        _ => true,
+    }
+}
+
 pub fn button_row(mtm: MainThreadMarker, t: &Target, app: &AppController, buttons: &[(String, String)]) -> Retained<NSStackView> {
     let s = stack(mtm, false, 6.0);
     for (title, id) in buttons {

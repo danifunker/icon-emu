@@ -106,6 +106,15 @@ impl PropsWindow {
         *self.shown.borrow_mut() = Some(view);
     }
 
+    /// A refresh nobody asked for (the link's status, which changes on
+    /// its own): not while a list is open or a field is being typed in.
+    pub fn refresh_idle(&mut self, ctl: &AppController) {
+        let fields = self.shown.borrow().as_ref().and_then(|v| v.sections.get(v.selected)).map(|s| s.fields.clone()).unwrap_or_default();
+        if !busy(&self.window, &fields) {
+            self.refresh(ctl);
+        }
+    }
+
     pub fn close(self) {
         form::close_panel(&self.window, ids::PROPERTIES_WINDOW);
     }
@@ -141,6 +150,24 @@ fn focused_name(w: &adw::Window) -> Option<String> {
     let named = if f.is::<gtk::Text>() { f.parent()? } else { f };
     let n = named.widget_name().to_string();
     (!n.is_empty() && !n.starts_with("Gtk")).then_some(n)
+}
+
+/// Someone is busy with `w`'s form: a pop-up's list is open (the keyboard
+/// is in its popover), or a text field holds text not yet sent (it differs
+/// from its value in `fields`). Building the form again now would close
+/// the list or lose what is being typed.
+fn busy(w: &adw::Window, fields: &[icon_gui_core::controller::properties::Field]) -> bool {
+    use icon_gui_core::controller::properties::FieldKind;
+    let Some(f) = gtk::prelude::GtkWindowExt::focus(w) else { return false };
+    if f.ancestor(gtk::Popover::static_type()).is_some() {
+        return true;
+    }
+    let Some(entry) = f.ancestor(gtk::Entry::static_type()).and_then(|e| e.downcast::<gtk::Entry>().ok()) else { return false };
+    let name = entry.widget_name();
+    match fields.iter().find(|x| x.id == name.as_str()).map(|x| &x.kind) {
+        Some(FieldKind::Text { value, .. }) => *value != entry.text().as_str(),
+        _ => true,
+    }
 }
 
 fn refocus(w: &adw::Window, name: Option<String>) {
@@ -214,6 +241,14 @@ impl NewNetworkWindow {
             refocus(&self.window, focus);
         }
         self.shown = Some(view);
+    }
+
+    /// A refresh nobody asked for (networks found on the local network).
+    pub fn refresh_idle(&mut self, ctl: &AppController) {
+        let fields = self.shown.as_ref().map(|v| v.fields.as_slice()).unwrap_or_default();
+        if !busy(&self.window, fields) {
+            self.refresh(ctl);
+        }
     }
 
     pub fn close(self) {

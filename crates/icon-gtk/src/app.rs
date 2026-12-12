@@ -635,6 +635,14 @@ fn draw() {
         }
         if every {
             crate::menu::refresh(&s.app);
+            // What changes on its own: a shared network's status (who
+            // joined, the link to the hub), the networks found nearby.
+            if let Some(p) = &mut s.props {
+                p.refresh_idle(&s.app);
+            }
+            if let Some(w) = &mut s.newnet {
+                w.refresh_idle(&s.app);
+            }
         }
     });
 }

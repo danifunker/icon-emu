@@ -270,6 +270,14 @@ impl NewNetworkWindow {
         self.window.setContentView(Some(&page));
         self.shown = Some(view);
     }
+
+    /// A refresh nobody asked for (networks found on the local network).
+    pub fn refresh_idle(&mut self, app: &AppController) {
+        let fields = self.shown.as_ref().map(|v| v.fields.as_slice()).unwrap_or_default();
+        if !crate::form::busy(&self.window, fields) {
+            self.refresh(app);
+        }
+    }
 }
 
 // ---- Type Text -----------------------------------------------------------------

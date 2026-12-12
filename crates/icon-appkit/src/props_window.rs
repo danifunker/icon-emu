@@ -204,6 +204,15 @@ impl PropertiesWindow {
         self.shown = Some(view);
     }
 
+    /// A refresh nobody asked for (the link's status, which changes on its
+    /// own): not while a menu is open or a field is being typed in.
+    pub fn refresh_idle(&mut self, app: &AppController) {
+        let fields = self.shown.as_ref().and_then(|v| v.sections.get(v.selected)).map(|s| s.fields.as_slice()).unwrap_or_default();
+        if !crate::form::busy(&self.window, fields) {
+            self.refresh(app);
+        }
+    }
+
     fn build_form(&self, app: &AppController, section: &Section) {
         let mtm = MainThreadMarker::from(&*self.window);
         for v in self.form.subviews().iter() {
