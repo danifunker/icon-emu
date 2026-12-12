@@ -21,7 +21,7 @@ make cli          # target/release/icon-cli and target/release/icon-ci
 ## Start the server
 
 ```
-icon-cli serve [--socket /tmp/icon.sock] [--rom FILE] [--fs-rom FILE] [--ws-rom FILE] [--hd IMG] [--floppy IMG] [--workstations N] [--ram-kb 512|1024] [--nvram SLOT=FILE ...]
+icon-cli serve [--socket /tmp/icon.sock] [--rom FILE] [--fs-rom FILE] [--ws-rom FILE] [--hd IMG] [--floppy IMG] [--workstations N] [--ram-kb 512|1024] [--nvram SLOT=FILE ...] [--hub ADDR:PORT | --join HOST:PORT]
 ```
 
 - The socket can also be set with `ICON_CI_SOCKET`. Keep the path short, because Unix socket paths are limited to about 100 bytes.
@@ -29,6 +29,7 @@ icon-cli serve [--socket /tmp/icon.sock] [--rom FILE] [--fs-rom FILE] [--ws-rom 
 - The server reads `--hd` into memory. Your file is never written unless you send `hd-save`.
 - With no floppy, the fileserver boots from the hard disk. With a boot floppy, it boots from the floppy, and the hard-disk partitions become drives 2 and 3.
 - `--ram-kb 1024` gives every machine the 1 MB upgrade card. It needs the Rel 2.11 ROM.
+- `--hub ADDR:PORT` or `--join HOST:PORT` makes this server's machines part of a larger network, with other processes or computers (ARCNET over IP, see [NETWORK.md](NETWORK.md)). Time then runs with the clock.
 
 ## Drive it
 

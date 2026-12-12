@@ -5,6 +5,11 @@
 //! gets one reply line `{"ok": true, "data": ...}` or `{"ok": false,
 //! "error": "..."}`. Emulated time only advances while a command runs, so a
 //! scripted session is deterministic.
+//!
+//! With `--hub ADDR` or `--join ADDR` the network is part of a larger one
+//! (ARCNET over IP, docs/NETWORK.md): time runs with the clock, commands
+//! come in on a separate thread, and other processes' stations share the
+//! segment.
 
 use icon_core::devices::wd1002::{Disk, HD_10MB, HD_64MB};
 use icon_core::files::{self, qnx2fs};
@@ -27,6 +32,7 @@ pub fn main(argv: Vec<String>) {
     let mut rom = crate::host::default_rom();
     let (mut hd, mut floppy, mut workstations, mut ram_kb) = (None, None, 1usize, 512u32);
     let mut nvram: Vec<(usize, String)> = Vec::new();
+    let (mut hub, mut join): (Option<String>, Option<String>) = (None, None);
     // --rom is used by every machine unless --fs-rom / --ws-rom override it.
     let (mut fs_rom, mut ws_rom): (Option<String>, Option<String>) = (None, None);
     let mut it = argv.into_iter();
@@ -41,13 +47,15 @@ pub fn main(argv: Vec<String>) {
             "--floppy" => floppy = Some(std::fs::read(v()).expect("read floppy image")),
             "--workstations" => workstations = v().parse().expect("number"),
             "--ram-kb" => ram_kb = v().parse().expect("number"),
+            "--hub" => hub = Some(v()),
+            "--join" => join = Some(v()),
             "--nvram" => {
                 let s = v();
                 let (slot, path) = s.split_once('=').expect("--nvram SLOT=FILE");
                 nvram.push((slot.parse().expect("--nvram SLOT=FILE: slot number"), path.to_string()));
             }
             "-h" | "--help" => {
-                println!("icon-cli serve [--socket {}] [--rom F] [--fs-rom F] [--ws-rom F] [--hd IMG] [--floppy IMG] [--workstations N] [--ram-kb 512|1024] [--nvram SLOT=FILE ...]", crate::host::default_socket());
+                println!("icon-cli serve [--socket {}] [--rom F] [--fs-rom F] [--ws-rom F] [--hd IMG] [--floppy IMG] [--workstations N] [--ram-kb 512|1024] [--nvram SLOT=FILE ...] [--hub ADDR:PORT | --join HOST:PORT]", crate::host::default_socket());
                 return;
             }
             _ => panic!("unknown serve argument {k}"),
@@ -72,6 +80,14 @@ pub fn main(argv: Vec<String>) {
     let _ = std::fs::remove_file(&socket);
     let listener = UnixListener::bind(&socket).unwrap_or_else(|e| panic!("bind {socket}: {e}"));
     eprintln!("icon-cli serve: listening on {socket} ({} slots: fileserver + {workstations} workstations)", server.rig.slots());
+    if hub.is_some() || join.is_some() {
+        if hub.is_some() && join.is_some() {
+            panic!("--hub and --join can't be used together");
+        }
+        server.realtime(listener, hub, join);
+        let _ = std::fs::remove_file(&socket);
+        return;
+    }
     for stream in listener.incoming() {
         match stream {
             Ok(s) => server.handle(s),
@@ -89,7 +105,92 @@ fn now_secs() -> i64 {
     crate::local_now()
 }
 
+/// A control-socket request, handed to the emulation thread.
+type Request = (String, Value, std::sync::mpsc::Sender<Value>);
+
 impl Server {
+    /// ARCNET over IP: run with the clock, take commands from a thread, and
+    /// accept remote stations (`hub`) or join a hub (`join`).
+    fn realtime(&mut self, listener: UnixListener, hub: Option<String>, join: Option<String>) {
+        use icon_core::iplink::Peer;
+        let tcp = hub.as_deref().map(|a| {
+            let l = std::net::TcpListener::bind(a).unwrap_or_else(|e| panic!("--hub {a}: {e}"));
+            l.set_nonblocking(true).expect("non-blocking listener");
+            eprintln!("icon-cli serve: ARCNET hub on {a}");
+            l
+        });
+        if let Some(a) = join.as_deref() {
+            let s = std::net::TcpStream::connect(a).unwrap_or_else(|e| panic!("--join {a}: {e}"));
+            let wire = crate::tcpwire::TcpWire::new(s).expect("socket options");
+            self.rig.lan.uplink = Some(Peer::new(Box::new(wire), a));
+            eprintln!("icon-cli serve: joined the ARCNET hub at {a}");
+        }
+        let (tx, rx) = std::sync::mpsc::channel::<Request>();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { continue };
+                let tx = tx.clone();
+                std::thread::spawn(move || {
+                    let mut out = stream.try_clone().expect("clone stream");
+                    for line in BufReader::new(stream).lines() {
+                        let Ok(line) = line else { break };
+                        if line.trim().is_empty() {
+                            continue;
+                        }
+                        let reply = match serde_json::from_str::<Value>(&line) {
+                            Ok(req) => {
+                                let (rtx, rrx) = std::sync::mpsc::channel();
+                                let cmd = req["cmd"].as_str().unwrap_or("").to_string();
+                                let args = req.get("args").cloned().unwrap_or(json!({}));
+                                if tx.send((cmd, args, rtx)).is_err() {
+                                    break;
+                                }
+                                rrx.recv().unwrap_or(json!({"ok": false, "error": "server stopped"}))
+                            }
+                            Err(e) => json!({"ok": false, "error": format!("bad JSON: {e}")}),
+                        };
+                        if writeln!(out, "{reply}").is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        // Every frame of every machine at the wall clock's pace, commands included.
+        let frame = std::time::Duration::from_secs_f64(1.0 / 60.0);
+        let mut next = std::time::Instant::now();
+        self.rig.on_frame = Some(Box::new(move || {
+            next += frame;
+            let now = std::time::Instant::now();
+            if next > now {
+                std::thread::sleep(next - now);
+            } else if now - next > frame * 30 {
+                next = now; // fell behind: don't race to catch up
+            }
+        }));
+        while !self.quit {
+            if let Some(l) = &tcp {
+                while let Ok((s, addr)) = l.accept() {
+                    match crate::tcpwire::TcpWire::new(s) {
+                        Ok(w) => {
+                            eprintln!("ARCNET link from {addr}");
+                            self.rig.lan.peers.push(Peer::new(Box::new(w), &addr.to_string()));
+                        }
+                        Err(e) => eprintln!("ARCNET link from {addr}: {e}"),
+                    }
+                }
+            }
+            while let Ok((cmd, args, reply)) = rx.try_recv() {
+                let r = match self.dispatch(&cmd, &args) {
+                    Ok(data) => json!({"ok": true, "data": data}),
+                    Err(e) => json!({"ok": false, "error": e}),
+                };
+                let _ = reply.send(r);
+            }
+            self.rig.step();
+        }
+    }
+
     /// The current image of `a["disk"]` ("fd" or "hd"): what the running
     /// fileserver holds, else what it will get at its next power-on.
     fn disk_image(&self, a: &Value) -> Result<Vec<u8>, String> {

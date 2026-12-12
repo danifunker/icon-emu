@@ -7,6 +7,7 @@ mod host;
 mod nvram;
 mod printout;
 mod serve;
+mod tcpwire;
 
 use icon_core::devices::nvram::presets;
 use icon_core::devices::wd1002::Disk;

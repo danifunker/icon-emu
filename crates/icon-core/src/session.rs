@@ -88,6 +88,10 @@ pub struct Rig {
     /// Which slots have a printer on their parallel port (from their next
     /// power-on; default: the fileserver's only, as at most schools).
     pub printers: Vec<bool>,
+    /// Called after every frame of [`Rig::step`]. ARCNET over IP sets it to
+    /// keep the machines at the wall clock's pace, so a long command (a boot,
+    /// a wait) doesn't run ahead of the other processes on the segment.
+    pub on_frame: Option<Box<dyn FnMut()>>,
 }
 
 /// One print job: the bytes a machine sent its printer, ended by the
@@ -127,6 +131,7 @@ impl Rig {
             nvram: vec![None; slots],
             printouts: Vec::new(),
             printers: (0..slots).map(|s| s == FILESERVER).collect(),
+            on_frame: None,
         })
     }
 
@@ -397,6 +402,9 @@ impl Rig {
             }
         }
         self.collect_printouts();
+        if let Some(f) = self.on_frame.as_mut() {
+            f();
+        }
     }
 
     /// Move finished print jobs from the machines into `printouts`.

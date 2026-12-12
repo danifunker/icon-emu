@@ -7,6 +7,7 @@ pub mod files;
 pub mod hd_diskettes;
 pub mod icon2;
 pub mod icon2nv;
+pub mod iplink;
 pub mod lexicon;
 pub mod text;
 mod text_tables;
