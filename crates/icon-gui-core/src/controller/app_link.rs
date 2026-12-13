@@ -119,6 +119,8 @@ pub(super) struct LinkState {
     connecting: Option<mpsc::Receiver<Result<TcpStream, String>>>,
     retry_at: Option<Instant>,
     refused: Option<String>,
+    /// Sharing: the last computer refused, and why, for the Sharing status.
+    last_refused: Option<String>,
     /// The hub's answer: its network's name.
     welcomed: Option<String>,
     // mDNS.
@@ -345,6 +347,7 @@ impl AppController {
         joiners.retain(|k, _| peers.iter().any(|p| &p.name == k));
         let mut taken: Vec<u8> = local.clone();
         taken.extend(joiners.values().flat_map(|j| j.nodes.iter().copied()));
+        let mut refused = None;
         for p in peers.iter_mut() {
             p.pump();
             let Some(j) = joiners.get_mut(&p.name) else { continue };
@@ -358,6 +361,7 @@ impl AppController {
                         _ => {
                             p.send(&Msg::Refuse("Wrong password".into()));
                             p.alive = false;
+                            refused = Some(format!("{} (wrong password)", p.name));
                         }
                     },
                     Msg::Join { want, icon2, name } => {
@@ -376,6 +380,7 @@ impl AppController {
                     if nodes.len() < want {
                         p.send(&Msg::Refuse("No node numbers left on this network".into()));
                         p.alive = false;
+                        refused = Some(format!("{} (no node numbers left)", p.name));
                         continue;
                     }
                     taken.extend(&nodes);
@@ -393,12 +398,17 @@ impl AppController {
                 format!("{} (node{} {})", j.join.as_ref().map(|x| x.2.as_str()).unwrap_or("?"), if nodes.len() == 1 { "" } else { "s" }, nodes.join(", "))
             })
             .collect();
+        if let Some(r) = refused {
+            eprintln!("ARCNET link from {r}: refused");
+            self.link.last_refused = Some(r);
+        }
         if self.link.listener.is_some() {
             let host = computer_name();
             let lock = if password.is_empty() { "" } else { ", with a password" };
             let reach = if share.local_network { format!("on the local network as \"{name}\" ({host}, port {}{lock})", share.port) } else { format!("on this computer only, port {}{lock}", share.port) };
             let id = self.link.identity.as_ref().map(|i| format!(" Identity: {}.", fingerprint(&i.public))).unwrap_or_default();
-            self.link.status = if who.is_empty() { format!("Shared {reach}, encrypted. Nobody has joined yet.{id}") } else { format!("Shared {reach}, encrypted. Joined: {}.{id}", who.join("; ")) };
+            let last = self.link.last_refused.as_ref().map(|r| format!(" Last refused: {r}.")).unwrap_or_default();
+            self.link.status = if who.is_empty() { format!("Shared {reach}, encrypted. Nobody has joined yet.{id}{last}") } else { format!("Shared {reach}, encrypted. Joined: {}.{id}{last}", who.join("; ")) };
         }
     }
 
@@ -746,6 +756,8 @@ mod tests {
         let (mut bad, d3) = joiner("bad", port, "nope", 1);
         run(&mut [&mut hub, &mut ws, &mut bad], |a| a[2].link_status().contains("refused"));
         assert!(bad.link_status().contains("Wrong password"), "{}", bad.link_status());
+        run(&mut [&mut hub], |a| a[0].link_status().contains("Last refused"));
+        assert!(hub.link_status().contains("(wrong password)"), "{}", hub.link_status());
         assert!(!bad.connected());
         for d in [d1, d2, d3] {
             let _ = std::fs::remove_dir_all(d);
