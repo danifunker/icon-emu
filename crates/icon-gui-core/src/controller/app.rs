@@ -1393,6 +1393,18 @@ impl AppController {
         self.settings.hard_disk = Some(disk.path.clone());
         let whose = if self.standalone_icon2() { "ICON2" } else { "fileserver" };
         fx.push(Effect::Toast(format!("Hard disk: {} (used at the {whose}'s next power-on)", disk.name())));
+        // Release 5.00's fileserver needs the 1 MB card. With 512 KB it still
+        // boots and logs workstations in, but they never get the ICONIX
+        // picture above Login (found sharing a 5.00 disk from Linux).
+        if !self.standalone_icon2() && self.settings.ram_kb < 1024 && has_release_500(&disk.data) {
+            if (0..self.slots()).all(|s| !self.is_on(s)) && self.roms_are_rel211() {
+                self.net.set_ram_kb(1024);
+                self.settings.ram_kb = 1024;
+                fx.push(Effect::Toast("Release 5.00 is on this disk: its fileserver needs the 1 MB memory card, so this network has it now".into()));
+            } else {
+                fx.push(Effect::Toast("Release 5.00 is on this disk: its fileserver needs the 1 MB memory card and the Rel 2.11 boot ROM (Properties)".into()));
+            }
+        }
         self.hard_disk = Some(disk);
         self.save_settings();
     }
@@ -2098,6 +2110,12 @@ impl AppController {
     }
 }
 
+/// Release 5.00 is on this disk image: its fileserver's diskette driver is.
+fn has_release_500(data: &[u8]) -> bool {
+    let mut img = icon_core::devices::wd1002::Disk::hard_auto(data.to_vec()).data;
+    icon_core::files::select(&img, 0).is_ok_and(|off| icon_core::files::read_file(&mut img, off, "/boot/auxi/icon1_fd.auxi", false).is_ok())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2215,6 +2233,38 @@ mod tests {
         a.apply(AppAction::Answer(Answer::Confirmed { purpose: CONFIRM_HD_LEXICON, yes: true }));
         a.apply(AppAction::Answer(Answer::Picked { purpose: PICK_HD_LEXICON, paths: vec![i2_copy.clone()] }));
         assert!(!icon_core::lexicon::boots_icon2(&std::fs::read(&i2_copy).unwrap()), "the copy boots the LEXICON");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A release 5.00 disk on a 512 KB fileserver gives the network the 1 MB card.
+    #[test]
+    fn a_release_500_disk_gets_the_1mb_card() {
+        let dir = std::env::temp_dir().join(format!("icon-gui-500-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mut a, _) = AppController::with_settings_file(dir.join("settings.json"));
+        a.apply(AppAction::SetRamKb(512));
+        let mut img = disks::factory_hard_disk_64mb();
+        let off = icon_core::files::select(&img, 0).unwrap();
+        {
+            let mut vol = icon_core::files::open(&mut img, off).unwrap();
+            let _ = vol.mkdir("/boot", &Default::default());
+            vol.mkdir("/boot/auxi", &Default::default()).unwrap();
+            vol.put("/boot/auxi/icon1_fd.auxi", b"auxi", &Default::default()).unwrap();
+        }
+        let (old, new) = (dir.join("410.img"), dir.join("500.img"));
+        std::fs::write(&old, disks::factory_hard_disk_64mb()).unwrap();
+        std::fs::write(&new, &img).unwrap();
+        a.apply(AppAction::Answer(Answer::Picked { purpose: PICK_HD_OPEN, paths: vec![old] }));
+        assert_eq!(a.ram_kb(), 512, "a disk without release 5.00 leaves it");
+        // Without the Rel 2.11 ROM the card can't be used: only said.
+        let fx = a.apply(AppAction::Answer(Answer::Picked { purpose: PICK_HD_OPEN, paths: vec![new.clone()] }));
+        assert_eq!(a.ram_kb(), 512);
+        assert!(fx.iter().any(|e| matches!(e, Effect::Toast(t) if t.contains("Rel 2.11"))), "{fx:?}");
+        let rel211 = Some((vec![0u8; 32768], "Rel 2.11 (built in)".to_string()));
+        a.roms = [rel211.clone(), rel211];
+        let fx = a.apply(AppAction::Answer(Answer::Picked { purpose: PICK_HD_OPEN, paths: vec![new] }));
+        assert_eq!(a.ram_kb(), 1024);
+        assert!(fx.iter().any(|e| matches!(e, Effect::Toast(t) if t.contains("1 MB"))), "{fx:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
