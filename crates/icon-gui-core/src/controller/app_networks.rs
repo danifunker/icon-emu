@@ -366,9 +366,10 @@ impl AppController {
         }
         fields.push(Field::new(newnet::PASSWORD, "Password", FieldKind::Text { value: w.password.clone(), monospace: false }).help("If that network has one. Saved in this network's file, unencrypted."));
         let what = if w.join_icon2 { "ICON2" } else { "ICON" };
-        if typed {
-            fields.push(Field::new(newnet::JOIN_KIND, "Workstations are", FieldKind::Choice { options: vec!["ICONs".into(), "ICON2s (release 5.00 on its fileserver)".into()], selected: w.join_icon2 as usize }));
-        }
+        fields.push(
+            Field::new(newnet::JOIN_KIND, "Workstations are", FieldKind::Choice { options: vec!["ICONs".into(), "ICON2s (release 5.00 on its fileserver)".into()], selected: w.join_icon2 as usize })
+                .help(if typed { "What that network's fileserver serves: ICONs with system 4.x, ICON2s with release 5.00." } else { "Set from what that network shares; change it if you know better." }),
+        );
         fields.push(
             Field::new(
                 newnet::WORKSTATIONS,
@@ -377,6 +378,15 @@ impl AppController {
             )
             .help("Run here, on that network. Its fileserver gives them their node numbers when they join."),
         );
+        if w.join_icon2 {
+            fields.push(Field::new("newnet.rom", "Boot ROM", FieldKind::Note { text: "icon-emu's own ICON2 ROM (built in); it boots the ICON2s from that network's fileserver.".into(), warn: false }));
+        } else {
+            fields.push(
+                Field::new(newnet::RAM, "Memory", FieldKind::Choice { options: vec!["512 KB".into(), "1 MB (CEMCORP upgrade card)".into()], selected: (w.ram_kb == 1024) as usize })
+                    .help("For the workstations here. 1 MB needs the Rel 2.11 boot ROM (the built-in one) and system 4.10.05 on that fileserver."),
+            );
+            fields.push(Field::new("newnet.rom", "Boot ROM", FieldKind::Note { text: format!("{} — change it later in Properties.", self.rom_label()), warn: false }));
+        }
         let create = if w.name.trim().is_empty() {
             Enabled::No("Give it a name".into())
         } else if typed && w.address.trim().is_empty() {
@@ -456,7 +466,7 @@ impl AppController {
         let mut c = NetworkConfig::default();
         c.network.name = Some(w.name.trim().to_string());
         // Release 5.00 needs the 1 MB card on the fileserver.
-        c.network.ram_kb = if w.kind == KIND_ICON2 { 1024 } else { w.ram_kb };
+        c.network.ram_kb = if w.kind == KIND_ICON2 || (w.joining() && w.join_icon2) { 1024 } else { w.ram_kb };
         c.network.solo = w.solo();
         c.network.icon2 = w.icon2();
         let ws = || {
