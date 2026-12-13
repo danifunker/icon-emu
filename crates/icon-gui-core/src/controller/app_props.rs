@@ -213,28 +213,46 @@ impl AppController {
             ],
         });
 
-        // Boot ROM.
-        let own = if fs { (cmd::CHOOSE_ROM_FS, "Choose for the Fileserver…") } else { (cmd::CHOOSE_ROM_WS, "Choose for the Workstations…") };
-        sections.push(Section {
-            id: "rom",
-            title: "Boot ROM",
-            summary: self.rom_label(),
-            icon: Icon::Rom,
-            fields: vec![Field::new(
-                "prop.rom",
-                "Boot ROM",
-                FieldKind::Path {
-                    value: self.rom_label(),
-                    buttons: vec![
-                        ("Choose for Every Machine…".into(), cmd::CHOOSE_ROM.into()),
-                        (own.1.into(), own.0.into()),
-                        ("Same for Every Machine".into(), cmd::SAME_ROM.into()),
-                        ("Built-in".into(), cmd::BUNDLED_ROM.into()),
-                    ],
-                },
-            )
-            .help("The 32 KB image, the two 16 KB EPROMs interleaved. Machines pick a new ROM up at their next power-on.")],
-        });
+        // Boot ROM: an ICON2 always has icon-emu's own; the ICON ROMs are for
+        // the ICONs and the LEXICON.
+        if self.net.kind(slot) == icon_core::network::ICON2 {
+            sections.push(Section {
+                id: "rom",
+                title: "Boot ROM",
+                summary: "ICON2 ROM (built in)".into(),
+                icon: Icon::Rom,
+                fields: vec![Field::new(
+                    "prop.rom",
+                    "Boot ROM",
+                    FieldKind::Note {
+                        text: "icon-emu's own ICON2 ROM, built in: written for icon-emu, under the MIT licence. It boots from the fileserver, or from the Disk card's hard disk, as the NVRAM says. The ICON boot ROMs chosen here are for the ICONs and the LEXICON; an ICON2 doesn't use them.".into(),
+                        warn: false,
+                    },
+                )],
+            });
+        } else {
+            let own = if fs { (cmd::CHOOSE_ROM_FS, "Choose for the Fileserver…") } else { (cmd::CHOOSE_ROM_WS, "Choose for the Workstations…") };
+            sections.push(Section {
+                id: "rom",
+                title: "Boot ROM",
+                summary: self.rom_label(),
+                icon: Icon::Rom,
+                fields: vec![Field::new(
+                    "prop.rom",
+                    "Boot ROM",
+                    FieldKind::Path {
+                        value: self.rom_label(),
+                        buttons: vec![
+                            ("Choose for Every Machine…".into(), cmd::CHOOSE_ROM.into()),
+                            (own.1.into(), own.0.into()),
+                            ("Same for Every Machine".into(), cmd::SAME_ROM.into()),
+                            ("Built-in".into(), cmd::BUNDLED_ROM.into()),
+                        ],
+                    },
+                )
+                .help("The 32 KB image, the two 16 KB EPROMs interleaved. Machines pick a new ROM up at their next power-on.")],
+            });
+        }
 
         if fs {
             let at = |id: &str, path: Option<String>, show: &str| path.map(|value| Field::new(id, "Location", FieldKind::Path { value, buttons: vec![(REVEAL_LABEL.into(), show.into())] }));

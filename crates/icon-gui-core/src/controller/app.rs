@@ -1424,6 +1424,22 @@ impl AppController {
             self.hd_to_convert = Some(disk);
             return;
         }
+        if icon_core::lexicon::boots_icon2(&laid_out) {
+            // A standalone ICON2's disk (`icon-cli disk … icon2`): the LEXICON's
+            // ROM can't start it, and its ICON2s would get a broken system.
+            fx.push(Effect::Confirm(ConfirmSpec {
+                purpose: CONFIRM_HD_LEXICON,
+                title: "Make a LEXICON copy of this disk?".into(),
+                message: format!(
+                    "{} was set up for a standalone ICON2: it boots an ICON2 from its own Disk                      card, and the LEXICON can't boot from it.\n\nSave a copy that boots on                      the LEXICON and use that? The copy gets the LEXICON's boot loader and                      kernel; its files are not touched, and the original file is not changed.                      The fileserver needs the 1 MB memory card for release 5.00.\n\nCancel uses                      the disk as it is: the fileserver cannot boot from it.",
+                    disk.name()
+                ),
+                yes: "Save LEXICON Copy…".into(),
+                destructive: false,
+            }));
+            self.hd_to_convert = Some(disk);
+            return;
+        }
         if !icon_core::lexicon::needs_conversion(&laid_out) {
             return self.set_hard_disk(disk, fx);
         }
@@ -2181,6 +2197,24 @@ mod tests {
         std::fs::write(&lex, disks::factory_hard_disk_64mb()).unwrap();
         let fx = a.apply(AppAction::Answer(Answer::Picked { purpose: PICK_HD_OPEN, paths: vec![lex.clone()] }));
         assert!(!fx.iter().any(|e| matches!(e, Effect::Confirm(_))), "{fx:?}");
+
+        // A standalone ICON2's disk on the LEXICON: offered a LEXICON copy too.
+        let mut i2 = icon_core::devices::wd1002::Disk::hard_auto(out.clone()).data;
+        let opts = icon_core::lexicon::Options { target: icon_core::lexicon::Target::Icon2Disk, boot_type: 20, ..Default::default() };
+        let vol = icon_core::files::select(&i2, 0).unwrap();
+        let cfg = icon_core::files::read_file(&mut i2, vol, "/config/boot_config", false).unwrap();
+        let mut cfg2 = cfg.clone();
+        cfg2.extend_from_slice(&String::from_utf8_lossy(&cfg).replacen("0 ", "20 ", 1).into_bytes());
+        icon_core::files::write_file(&mut i2, vol, "/config/boot_config", &cfg2, false, true, 0).unwrap();
+        icon_core::lexicon::make_bootable(&mut i2, opts).unwrap();
+        assert!(icon_core::lexicon::boots_icon2(&i2));
+        let (i2_path, i2_copy) = (dir.join("icon2.img"), dir.join("icon2-lexicon.img"));
+        std::fs::write(&i2_path, &i2).unwrap();
+        let fx = a.apply(AppAction::Answer(Answer::Picked { purpose: PICK_HD_OPEN, paths: vec![i2_path] }));
+        assert!(matches!(fx.as_slice(), [Effect::Confirm(c)] if c.message.contains("standalone ICON2")), "{fx:?}");
+        a.apply(AppAction::Answer(Answer::Confirmed { purpose: CONFIRM_HD_LEXICON, yes: true }));
+        a.apply(AppAction::Answer(Answer::Picked { purpose: PICK_HD_LEXICON, paths: vec![i2_copy.clone()] }));
+        assert!(!icon_core::lexicon::boots_icon2(&std::fs::read(&i2_copy).unwrap()), "the copy boots the LEXICON");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
