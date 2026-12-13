@@ -21,7 +21,9 @@ fn stack(mtm: MainThreadMarker, vertical: bool, spacing: f64) -> Retained<NSStac
 }
 
 /// One property: the label on the left, the control, help underneath.
-pub fn field_row(mtm: MainThreadMarker, t: &Target, app: &AppController, f: &Field) -> Retained<NSView> {
+/// `wrap`: how wide the text right of the names may be (the form's width
+/// less the names); longer notes and help wrap to it.
+pub fn field_row(mtm: MainThreadMarker, t: &Target, app: &AppController, f: &Field, wrap: f64) -> Retained<NSView> {
     let enabled = f.enabled.is_yes();
     let control: Retained<NSView> = match &f.kind {
         FieldKind::Choice { options, selected } => {
@@ -73,9 +75,9 @@ pub fn field_row(mtm: MainThreadMarker, t: &Target, app: &AppController, f: &Fie
             Retained::into_super(rows)
         }
         FieldKind::Note { text, warn } => {
-            let l = label(mtm, text, 12.0);
+            let l = wrapping(mtm, text, 12.0, wrap);
             l.setTextColor(Some(&*(if *warn { NSColor::systemOrangeColor() } else { NSColor::secondaryLabelColor() })));
-            l.setPreferredMaxLayoutWidth(560.0);
+            l.setSelectable(true);
             Retained::into_super(Retained::into_super(l))
         }
         FieldKind::Report(text) => {
@@ -89,14 +91,12 @@ pub fn field_row(mtm: MainThreadMarker, t: &Target, app: &AppController, f: &Fie
     let right = stack(mtm, true, 3.0);
     right.addArrangedSubview(&control);
     if let Some(h) = f.help.as_ref().filter(|h| !h.is_empty()) {
-        let l = NSTextField::wrappingLabelWithString(&ns(h), mtm);
-        l.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+        let l = wrapping(mtm, h, 11.0, wrap);
         l.setTextColor(Some(&NSColor::secondaryLabelColor()));
-        l.setPreferredMaxLayoutWidth(520.0);
         right.addArrangedSubview(&l);
     }
     if let Some(why) = f.enabled.reason() {
-        let l = label(mtm, why, 11.0);
+        let l = wrapping(mtm, why, 11.0, wrap);
         l.setTextColor(Some(&NSColor::systemOrangeColor()));
         right.addArrangedSubview(&l);
     }
@@ -110,6 +110,17 @@ pub fn field_row(mtm: MainThreadMarker, t: &Target, app: &AppController, f: &Fie
     row.addArrangedSubview(&name);
     row.addArrangedSubview(&right);
     Retained::into_super(row)
+}
+
+/// A label that wraps at `width` (a status line with a fingerprint is longer
+/// than the form is wide).
+fn wrapping(mtm: MainThreadMarker, text: &str, size: f64, width: f64) -> Retained<NSTextField> {
+    let l = NSTextField::wrappingLabelWithString(&ns(text), mtm);
+    l.setFont(Some(&NSFont::systemFontOfSize(size)));
+    l.setSelectable(false);
+    l.setPreferredMaxLayoutWidth(width);
+    l.widthAnchor().constraintLessThanOrEqualToConstant(width).setActive(true);
+    l
 }
 
 /// Someone is busy with `window`'s form: a menu is open (a popup's list:

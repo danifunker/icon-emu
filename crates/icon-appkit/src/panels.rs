@@ -247,7 +247,7 @@ impl NewNetworkWindow {
         h.setPreferredMaxLayoutWidth(680.0);
         col.addArrangedSubview(&h);
         for f in &view.fields {
-            col.addArrangedSubview(&crate::form::field_row(mtm, t, app, f));
+            col.addArrangedSubview(&crate::form::field_row(mtm, t, app, f, 760.0 - 48.0 - 120.0 - 14.0 - 8.0));
         }
         let buttons = stack(mtm, false, 10.0);
         buttons.addArrangedSubview(&button(mtm, view.cancel, ids::newnet::CANCEL, t, sel!(act:)));

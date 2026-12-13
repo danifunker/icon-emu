@@ -21,6 +21,13 @@ use icon_gui_core::controller::properties::{PropertiesView, Section};
 
 use crate::ui::{label, manual, ns, Target};
 
+/// The sections list's width, and the window's narrowest.
+const LIST: f64 = 230.0;
+const MIN_WIDTH: f64 = 860.0;
+/// What is left for a field's text: less the form's margins (24 each side),
+/// the names (120), the gap after them (14) and a scroller (16).
+const FORM_TEXT: f64 = MIN_WIDTH - LIST - 48.0 - 120.0 - 14.0 - 16.0;
+
 fn stack(mtm: MainThreadMarker, vertical: bool, spacing: f64) -> Retained<NSStackView> {
     let s = NSStackView::stackViewWithViews(&NSArray::new(), mtm);
     s.setOrientation(if vertical { NSUserInterfaceLayoutOrientation::Vertical } else { NSUserInterfaceLayoutOrientation::Horizontal });
@@ -146,7 +153,7 @@ impl PropertiesWindow {
         list_scroll.setDocumentView(Some(&list));
         list_scroll.setDrawsBackground(false);
         manual(&list_scroll);
-        list_scroll.widthAnchor().constraintEqualToConstant(230.0).setActive(true);
+        list_scroll.widthAnchor().constraintEqualToConstant(LIST).setActive(true);
 
         // Flipped, so the form starts at the top of its scroll view.
         let form: Retained<NSView> = Retained::into_super(crate::ui::FlippedView::new(mtm));
@@ -167,7 +174,7 @@ impl PropertiesWindow {
         form_scroll.heightAnchor().constraintEqualToAnchor(&content.heightAnchor()).setActive(true);
         window.setContentView(Some(&content));
         // The scroll views have no size of their own: give the window one.
-        content.widthAnchor().constraintGreaterThanOrEqualToConstant(860.0).setActive(true);
+        content.widthAnchor().constraintGreaterThanOrEqualToConstant(MIN_WIDTH).setActive(true);
         content.heightAnchor().constraintGreaterThanOrEqualToConstant(560.0).setActive(true);
         window.center();
         window.makeKeyAndOrderFront(None);
@@ -224,7 +231,7 @@ impl PropertiesWindow {
         heading.setFont(Some(&NSFont::boldSystemFontOfSize(20.0)));
         col.addArrangedSubview(&heading);
         for f in &section.fields {
-            col.addArrangedSubview(&crate::form::field_row(mtm, &self.target, app, f));
+            col.addArrangedSubview(&crate::form::field_row(mtm, &self.target, app, f, FORM_TEXT));
         }
         self.form.addSubview(&col);
         manual(&col);
