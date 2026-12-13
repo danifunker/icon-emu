@@ -574,12 +574,29 @@ pub fn button_with(image: Option<gtk::Image>, label: &str, id: &str) -> gtk::But
     };
     b.set_widget_name(id);
     b.update_property(&[gtk::accessible::Property::Label(label)]);
+    // A click leaves the keyboard where it is. Taking it would end a text
+    // field's editing on the press, and the form that sends it is built
+    // again, button and all, before the release: the click was lost
+    // (typing a password in New Network, then clicking Create, did nothing).
+    b.set_focus_on_click(false);
     let id = id.to_string();
-    b.connect_clicked(move |_| {
+    b.connect_clicked(move |b| {
+        send_editing(b.upcast_ref());
         let id = id.clone();
         app::later(move || app::command(&id));
     });
     b
+}
+
+/// The text field being typed in, in `w`'s window, sends its text: a
+/// button acts on what was typed, as it does on the Mac and Windows.
+fn send_editing(w: &gtk::Widget) {
+    let Some(f) = w.root().and_then(|r| r.focus()) else { return };
+    let Some(e) = f.ancestor(gtk::Entry::static_type()).and_then(|e| e.downcast::<gtk::Entry>().ok()) else { return };
+    let id = e.widget_name();
+    if !id.is_empty() && !id.starts_with("Gtk") {
+        app::value(&id, icon_gui_core::controller::ControlValue::Text(e.text().to_string()));
+    }
 }
 
 /// Enabled or not, with the reason as the tooltip (else `tip`).
