@@ -73,6 +73,9 @@ pub(super) struct NewNetwork {
     address: String,
     password: String,
     join_icon2: bool,
+    /// The name was typed. Until it is, a network being joined is called
+    /// what its owner calls it (or, at a typed address, that address).
+    named: bool,
 }
 
 impl NewNetwork {
@@ -267,7 +270,11 @@ impl AppController {
             _ => "An ICON2 on its own, starting from its own hard disk, with no fileserver. You need a hard disk image with release 5.00 on it; if it was made for a fileserver, the app offers to make a copy for the ICON2.",
         };
         let mut fields = vec![
-            Field::new(newnet::NAME, "Name", FieldKind::Text { value: w.name.clone(), monospace: false }).help("What you call this network: \"Lab 3\", \"4.10.05 with House\"."),
+            Field::new(newnet::NAME, "Name", FieldKind::Text { value: self.newnet_name(w), monospace: false }).help(if w.joining() {
+                "What you call this network. Unless you type another, it is called what its owner calls it."
+            } else {
+                "What you call this network: \"Lab 3\", \"4.10.05 with House\"."
+            }),
             Field::new(newnet::KIND, "Kind", FieldKind::Choice { options: KINDS.iter().map(|s| s.to_string()).collect(), selected: w.kind }).help(kind_help),
         ];
         if w.joining() {
@@ -388,7 +395,7 @@ impl AppController {
             );
             fields.push(Field::new("newnet.rom", "Boot ROM", FieldKind::Note { text: format!("{} — change it later in Properties.", self.rom_label()), warn: false }));
         }
-        let create = if w.name.trim().is_empty() {
+        let create = if self.newnet_name(w).trim().is_empty() {
             Enabled::No("Give it a name".into())
         } else if typed && w.address.trim().is_empty() {
             Enabled::No("Type the address".into())
@@ -408,7 +415,13 @@ impl AppController {
         let w = self.new_network.as_ref()?;
         let mut w = w.clone();
         match (id, v) {
-            (newnet::NAME, ControlValue::Text(t)) => w.name = t.clone(),
+            (newnet::NAME, ControlValue::Text(t)) => {
+                if *t == self.newnet_name(&w) {
+                    return None; // not changed: still the network's own name, while joining
+                }
+                w.name = t.clone();
+                w.named = true;
+            }
             (newnet::KIND, ControlValue::Index(i)) => {
                 let kind = (*i).min(KINDS.len() - 1);
                 if (kind >= KIND_ICON2) != w.icon2() {
@@ -437,13 +450,26 @@ impl AppController {
             }
             _ => return None,
         }
-        Some(AppAction::NewNetworkSet { name: w.name, kind: w.kind, workstations: w.workstations, disk: w.disk, ram_kb: w.ram_kb })
+        Some(AppAction::NewNetworkSet { name: w.name, named: w.named, kind: w.kind, workstations: w.workstations, disk: w.disk, ram_kb: w.ram_kb })
+    }
+
+    /// The wizard's name for the network: as typed, or while joining and
+    /// none was, the shared network's (the one picked, else the address typed).
+    fn newnet_name(&self, w: &NewNetwork) -> String {
+        if !w.joining() || w.named {
+            return w.name.clone();
+        }
+        match self.found_networks().get(w.found) {
+            Some(f) => f.name.clone(),
+            None if !w.address.trim().is_empty() => w.address.trim().to_string(),
+            None => w.name.clone(),
+        }
     }
 
     /// On the first launch (and after a reset, or when the last network was
     /// deleted): the wizard asks what the app's network should be.
     pub(super) fn ask_first_network(&mut self) {
-        self.new_network = Some(NewNetwork { first: true, name: self.network_name(), kind: KIND_ICON, workstations: 1, disk: 0, existing: None, ram_kb: self.ram_kb(), found: 0, address: String::new(), password: String::new(), join_icon2: false });
+        self.new_network = Some(NewNetwork { first: true, name: self.network_name(), kind: KIND_ICON, workstations: 1, disk: 0, existing: None, ram_kb: self.ram_kb(), found: 0, address: String::new(), password: String::new(), join_icon2: false, named: false });
     }
 
     /// Switch to network `id`: save this one, then open that one.
@@ -463,9 +489,10 @@ impl AppController {
             // In place of the stand-in, and free to have its name.
             let _ = lib.delete(&self.network_id);
         }
-        let id = lib.new_id(&w.name);
+        let name = self.newnet_name(&w).trim().to_string();
+        let id = lib.new_id(&name);
         let mut c = NetworkConfig::default();
-        c.network.name = Some(w.name.trim().to_string());
+        c.network.name = Some(name);
         // Release 5.00 needs the 1 MB card on the fileserver.
         c.network.ram_kb = if w.kind == KIND_ICON2 || (w.joining() && w.join_icon2) { 1024 } else { w.ram_kb };
         c.network.solo = w.solo();
@@ -545,7 +572,7 @@ impl AppController {
             AppAction::OpenNewNetwork if !self.settings.set_up => self.ask_first_network(),
             AppAction::OpenNewNetwork => {
                 let n = self.networks().len() + 1;
-                self.new_network = Some(NewNetwork { first: false, name: format!("Network {n}"), kind: KIND_ICON, workstations: 1, disk: 0, existing: None, ram_kb: self.ram_kb(), found: 0, address: String::new(), password: String::new(), join_icon2: false });
+                self.new_network = Some(NewNetwork { first: false, name: format!("Network {n}"), kind: KIND_ICON, workstations: 1, disk: 0, existing: None, ram_kb: self.ram_kb(), found: 0, address: String::new(), password: String::new(), join_icon2: false, named: false });
             }
             AppAction::CloseNewNetwork => self.new_network = None,
             AppAction::CancelNewNetwork => {
@@ -554,9 +581,10 @@ impl AppController {
                     self.save_settings();
                 }
             }
-            AppAction::NewNetworkSet { name, kind, workstations, disk, ram_kb } => {
+            AppAction::NewNetworkSet { name, named, kind, workstations, disk, ram_kb } => {
                 if let Some(w) = &mut self.new_network {
                     w.name = name;
+                    w.named = named;
                     w.kind = kind;
                     w.workstations = workstations;
                     w.disk = disk;

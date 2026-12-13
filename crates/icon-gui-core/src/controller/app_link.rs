@@ -177,6 +177,21 @@ impl AppController {
         self.link.welcomed.is_some()
     }
 
+    /// A joined network's link in a few words, for the main window (the
+    /// sidebar, the status bar); `None` for a network that joined none.
+    pub fn link_short(&self) -> Option<&'static str> {
+        self.joined()?;
+        Some(if self.connected() {
+            "connected"
+        } else if self.link.refused.is_some() {
+            "refused: see its Properties"
+        } else if self.link.connecting.is_some() {
+            "connecting…"
+        } else {
+            "not connected"
+        })
+    }
+
     /// One line on the links: who joined, or how the hub is.
     pub fn link_status(&self) -> String {
         self.link.status.clone()
@@ -529,6 +544,14 @@ impl AppController {
             let key = remote.map(|k| hex(&k));
             let id = remote.map(|k| format!(" Its identity: {}.", fingerprint(&k))).unwrap_or_default();
             self.link.status = format!("Joined \"{shown}\" at {}, encrypted.{id}", hub.address);
+            // Still called after its hub (the address typed, or the name it
+            // had before): called what its owner calls it now.
+            let mine = self.network_name();
+            let after_hub = mine == hub.address || with_port(&mine) == with_port(&hub.address) || hub.network.as_deref() == Some(mine.as_str());
+            if !name.is_empty() && mine != name && after_hub {
+                self.config.network.name = Some(name.clone());
+                self.save_settings();
+            }
             let first = hub.key.is_none() && key.is_some();
             if (!name.is_empty() && hub.network.as_deref() != Some(&name)) || first {
                 if let Some(h) = &mut self.config.network.hub {
@@ -617,6 +640,7 @@ mod tests {
     use crate::controller::ids::newnet;
     use crate::controller::app::AppAction;
     use crate::controller::{Controller, ControlValue};
+    use crate::controller::properties::FieldKind;
 
     fn app(tag: &str) -> (AppController, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("icon-gui-link-{tag}-{}", std::process::id()));
@@ -658,6 +682,33 @@ mod tests {
         }
     }
 
+    /// A name typed while joining is kept: the hub's doesn't replace it.
+    #[test]
+    fn a_joined_network_keeps_a_name_typed() {
+        let port = 20_000 + (std::process::id() % 20_000) as u16 + 3;
+        let (mut hub, d1) = app("hub-named");
+        hub.apply(AppAction::SetShare(Share { enabled: true, port, local_network: false, password: None, unknown: Default::default() }));
+        let (mut ws, d2) = app("ws-named");
+        ws.apply(AppAction::OpenNewNetwork);
+        set(&mut ws, newnet::KIND, ControlValue::Index(4));
+        let typed = ws.found_networks().len();
+        set(&mut ws, newnet::FOUND, ControlValue::Index(typed));
+        set(&mut ws, newnet::ADDRESS, ControlValue::Text(format!("127.0.0.1:{port}")));
+        let name = ws.new_network().unwrap().fields.iter().find(|f| f.id == newnet::NAME).map(|f| f.kind.clone());
+        assert!(matches!(name, Some(FieldKind::Text { ref value, .. }) if *value == format!("127.0.0.1:{port}")), "{name:?}");
+        // The same name sent back (a field losing the keyboard) is no name typed.
+        assert!(ws.value_action(newnet::NAME, ControlValue::Text(format!("127.0.0.1:{port}"))).is_none());
+        set(&mut ws, newnet::NAME, ControlValue::Text("Lab upstairs".into()));
+        ws.apply(AppAction::CreateNetwork);
+        assert_eq!(ws.network_name(), "Lab upstairs");
+        run(&mut [&mut hub, &mut ws], |a| a[1].connected());
+        assert!(ws.connected(), "{}", ws.link_status());
+        assert_eq!(ws.network_name(), "Lab upstairs");
+        for d in [d1, d2] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
     /// One app shares its network with a password; another joins it with
     /// the password and gets node numbers nobody uses; a third with the wrong
     /// password is refused.
@@ -669,10 +720,17 @@ mod tests {
         let (mut ws, d2) = joiner("ws", port, "pw", 2);
         assert!(ws.joined().is_some());
         assert_eq!(ws.machine_label(0), format!("Shared fileserver: 127.0.0.1:{port}"));
+        assert_eq!(ws.network_name(), format!("127.0.0.1:{port}"), "named after the address typed, until the hub says");
         assert!(!ws.enabled(&AppAction::Power(0)).is_yes(), "its fileserver is elsewhere");
         assert!(!ws.enabled(&AppAction::Power(1)).is_yes(), "not connected yet");
+        assert!(ws.machines()[0].trouble && ws.machines()[0].subtitle.ends_with("not connected"), "{:?}", ws.machines()[0]);
+        assert!(ws.status_bar().state.ends_with("shared network not connected"), "{}", ws.status_bar().state);
         run(&mut [&mut hub, &mut ws], |a| a[1].connected());
+        assert_eq!(ws.machines()[0].subtitle, "node 1 · connected");
+        assert!(!ws.machines()[0].trouble);
+        assert!(ws.status_bar().state.ends_with("packets"), "{}", ws.status_bar().state);
         assert!(ws.connected(), "{}", ws.link_status());
+        assert_eq!(ws.network_name(), hub.network_name(), "then called what the hub calls it");
         // The hub's own workstation is node 16: the joiner gets 17 and 18.
         assert_eq!((ws.node(1), ws.node(2)), (17, 18));
         assert!(ws.enabled(&AppAction::Power(1)).is_yes());

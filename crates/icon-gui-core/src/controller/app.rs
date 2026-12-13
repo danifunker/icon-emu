@@ -216,7 +216,7 @@ pub enum AppAction {
     /// Its Cancel, or Skip: an answer.
     CancelNewNetwork,
     /// The wizard's answers.
-    NewNetworkSet { name: String, kind: usize, workstations: usize, disk: usize, ram_kb: u32 },
+    NewNetworkSet { name: String, named: bool, kind: usize, workstations: usize, disk: usize, ram_kb: u32 },
     NewNetworkPickDisk,
     CreateNetwork,
     RenameNetwork(String),
