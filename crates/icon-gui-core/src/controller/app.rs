@@ -1677,6 +1677,7 @@ impl AppController {
                 self.settings.kinds.resize(slot - 1, ICON.to_string());
                 self.settings.kinds.push(kind.to_string());
                 self.save_settings();
+                self.rejoin();
             }
             AppAction::RemoveWorkstation => {
                 if self.net.remove_last_node() {
@@ -1688,6 +1689,7 @@ impl AppController {
                         self.selected = FILESERVER;
                     }
                     self.save_settings();
+                    self.rejoin();
                 }
             }
             AppAction::OpenHardDisk => fx.push(Effect::PickFile(image_filters(PickSpec::open(PICK_HD_OPEN, "Open Hard Disk Image")))),

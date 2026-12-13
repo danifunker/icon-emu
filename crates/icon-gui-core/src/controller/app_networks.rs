@@ -240,11 +240,12 @@ impl AppController {
             };
             let icon = MenuEntry {
                 id: cmd::ADD_WORKSTATION.into(),
-                label: if self.settings.icon2 { "Add an ICON Workstation" } else { "Add a Workstation" }.into(),
+                label: if self.settings.icon2 || self.joined().is_some() { "Add an ICON Workstation" } else { "Add a Workstation" }.into(),
                 enabled: self.enabled(&AppAction::AddWorkstation),
                 checked: false,
             };
-            if self.settings.icon2 {
+            // A joined network: the fileserver elsewhere may serve either.
+            if self.settings.icon2 || self.joined().is_some() {
                 add.extend([icon2, icon]);
             } else {
                 add.push(icon);

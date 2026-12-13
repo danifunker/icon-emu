@@ -233,6 +233,19 @@ impl AppController {
     }
 
     /// Drop the hub's link and try again now.
+    fn join_msg(&self) -> Msg {
+        Msg::Join { want: (self.slots() - 1).max(1) as u8, icon2: self.settings.icon2, name: computer_name() }
+    }
+
+    /// The workstations changed: ask the network's fileserver for their node
+    /// numbers again (a workstation added here has none of its own).
+    pub(super) fn rejoin(&mut self) {
+        let m = self.join_msg();
+        if let Some(up) = self.net.uplink_mut().as_mut().filter(|u| u.admitted) {
+            up.send(&m);
+        }
+    }
+
     pub(super) fn reconnect(&mut self) {
         *self.net.uplink_mut() = None;
         self.link.connecting = None;
@@ -319,6 +332,9 @@ impl AppController {
         for p in peers.iter_mut() {
             p.pump();
             let Some(j) = joiners.get_mut(&p.name) else { continue };
+            // A computer that joined may ask again, when its workstations
+            // change: it keeps its node numbers and gets more, or fewer.
+            let mut again = false;
             while let Some(m) = p.control.pop_front() {
                 match m {
                     Msg::Proof(got) => match j.nonce {
@@ -328,21 +344,27 @@ impl AppController {
                             p.alive = false;
                         }
                     },
-                    Msg::Join { want, icon2, name } => j.join = Some((want.max(1), icon2, name)),
+                    Msg::Join { want, icon2, name } => {
+                        again = p.admitted;
+                        j.join = Some((want.max(1), icon2, name));
+                    }
                     _ => {}
                 }
             }
-            if p.alive && !p.admitted && j.proved {
+            if p.alive && (!p.admitted || again) && j.proved {
                 if let Some((want, _, _)) = &j.join {
-                    let free: Vec<u8> = (FIRST_NODE..=LAST_NODE).filter(|n| !taken.contains(n)).take(*want as usize).collect();
-                    if free.len() < *want as usize {
+                    let want = *want as usize;
+                    taken.retain(|n| !j.nodes.contains(n));
+                    let mut nodes: Vec<u8> = j.nodes.iter().copied().take(want).collect();
+                    nodes.extend((FIRST_NODE..=LAST_NODE).filter(|n| !taken.contains(n) && !nodes.contains(n)).take(want - nodes.len()).collect::<Vec<_>>());
+                    if nodes.len() < want {
                         p.send(&Msg::Refuse("No node numbers left on this network".into()));
                         p.alive = false;
                         continue;
                     }
-                    taken.extend(&free);
-                    j.nodes = free.clone();
-                    p.send(&Msg::Welcome { icon2, name: name.clone(), nodes: free });
+                    taken.extend(&nodes);
+                    j.nodes = nodes.clone();
+                    p.send(&Msg::Welcome { icon2, name: name.clone(), nodes });
                     p.admitted = true;
                 }
             }
@@ -451,8 +473,7 @@ impl AppController {
                         Ok((w, info)) => {
                             self.link.up_info = Some(info);
                             let mut p = Peer::new(Box::new(w), &hub.address);
-                            let want = (1..self.slots()).count().max(1) as u8;
-                            p.send(&Msg::Join { want, icon2: self.settings.icon2, name: computer_name() });
+                            p.send(&self.join_msg());
                             *self.net.uplink_mut() = Some(p);
                             self.link.status = format!("Connected to {}; waiting for its answer", hub.address);
                         }
@@ -475,9 +496,9 @@ impl AppController {
             while let Some(m) = up.control.pop_front() {
                 match m {
                     Msg::Challenge(n) => up.send(&Msg::Proof(proof(&n, hub.password.as_deref().unwrap_or("")))),
-                    Msg::Welcome { name, nodes, .. } => {
+                    Msg::Welcome { name, nodes, icon2 } => {
                         up.admitted = true;
-                        welcome = Some((name, nodes));
+                        welcome = Some((name, nodes, icon2));
                     }
                     Msg::Refuse(why) => {
                         up.alive = false;
@@ -488,7 +509,12 @@ impl AppController {
                 }
             }
         }
-        if let Some((name, nodes)) = welcome {
+        if let Some((name, nodes, icon2)) = welcome {
+            // Its fileserver has release 5.00: ICON2s can join it too.
+            if icon2 && !self.settings.icon2 {
+                self.settings.icon2 = true;
+                self.save_settings();
+            }
             // The hub's node numbers, so no two computers' stations share one.
             for (i, node) in nodes.iter().enumerate() {
                 let slot = i + 1;
@@ -651,6 +677,12 @@ mod tests {
         assert!(ws.enabled(&AppAction::Power(1)).is_yes());
         assert!(hub.link_status().contains("node 17, 18") || hub.link_status().contains("nodes 17, 18"), "{}", hub.link_status());
         assert!(ws.machine_label(0).ends_with(&hub.network_name()), "{}", ws.machine_label(0));
+        // A workstation added once joined gets its own number; the others keep theirs.
+        ws.apply(AppAction::AddWorkstation);
+        run(&mut [&mut hub, &mut ws], |a| a[1].node(3) == 19);
+        assert_eq!((ws.node(1), ws.node(2), ws.node(3)), (17, 18, 19));
+        let m = ws.network_menu(&ws.network_id.clone());
+        assert!(m.sections[1].iter().any(|e| e.id == crate::controller::ids::cmd::ADD_ICON2_WORKSTATION), "a joined network offers ICON2s too");
 
         let (mut bad, d3) = joiner("bad", port, "nope", 1);
         run(&mut [&mut hub, &mut ws, &mut bad], |a| a[2].link_status().contains("refused"));

@@ -138,8 +138,13 @@ pub fn busy(window: &objc2_app_kit::NSWindow, fields: &[Field]) -> bool {
     }
 }
 
+/// The buttons side by side, in more than one line when they would be wider
+/// than the form (the Boot ROM's four).
 pub fn button_row(mtm: MainThreadMarker, t: &Target, app: &AppController, buttons: &[(String, String)]) -> Retained<NSStackView> {
-    let s = stack(mtm, false, 6.0);
+    const WIDE: f64 = 520.0;
+    let lines = stack(mtm, true, 6.0);
+    let mut s = stack(mtm, false, 6.0);
+    let mut used = 0.0;
     for (title, id) in buttons {
         let b = button(mtm, title, id, t, sel!(act:));
         if let Some(a) = app.action_for(id) {
@@ -147,8 +152,16 @@ pub fn button_row(mtm: MainThreadMarker, t: &Target, app: &AppController, button
             b.setEnabled(e.is_yes());
             b.setToolTip(e.reason().map(ns).as_deref());
         }
+        let w = b.fittingSize().width;
+        if used > 0.0 && used + 6.0 + w > WIDE {
+            lines.addArrangedSubview(&s);
+            s = stack(mtm, false, 6.0);
+            used = 0.0;
+        }
+        used += if used > 0.0 { 6.0 + w } else { w };
         s.addArrangedSubview(&b);
     }
-    s
+    lines.addArrangedSubview(&s);
+    lines
 }
 
