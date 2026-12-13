@@ -93,9 +93,15 @@ define_class!(
         /// state or a text field's text, by its widget id.
         #[unsafe(method(value:))]
         fn value(&self, sender: Option<&AnyObject>) {
-            if let Some(sender) = sender {
-                send_value(sender);
+            let Some(sender) = sender else { return };
+            // Nor does choosing from a pop-up: the form is built again with
+            // the new choice, and a password still being typed was lost.
+            if let Some(field) = editing_field(sender) {
+                if !std::ptr::eq(Retained::as_ptr(&field).cast::<AnyObject>(), sender) {
+                    send_value(field.as_ref());
+                }
             }
+            send_value(sender);
         }
 
         /// The Type Text window's Type button.
