@@ -53,11 +53,23 @@ pub struct Lan {
     /// desktop apps run it themselves, to give out node numbers and check a
     /// password.
     pub auto_handshake: bool,
+    /// While a link is open, spread each `run` over the wall-clock time it
+    /// stands for (`PACE` of it), answering the links in between. Run in one
+    /// burst a frame, a packet would wait for the other computer's next
+    /// burst, up to a frame each way: a few dozen packets a second. The
+    /// desktop apps and `icon-cli serve --hub/--join` turn it on.
+    pub keep_pace: bool,
 }
+
+/// The share of real time a paced `run` takes: the rest is the frontend's,
+/// to draw and take input.
+const PACE: f64 = 0.75;
+/// How long a paced `run` sleeps between looks at the links.
+const LOOK_EVERY: std::time::Duration = std::time::Duration::from_micros(200);
 
 impl Lan {
     pub fn new(slots: usize) -> Self {
-        Self { nodes: (0..slots).map(|_| None).collect(), icon2: Vec::new(), clock: 0, tx_seen: vec![None; slots], asked: vec![None; slots], packets: 0, activity: vec![0; slots], peers: Vec::new(), uplink: None, up_sent: vec![false; slots], auto_handshake: false }
+        Self { nodes: (0..slots).map(|_| None).collect(), icon2: Vec::new(), clock: 0, tx_seen: vec![None; slots], asked: vec![None; slots], packets: 0, activity: vec![0; slots], peers: Vec::new(), uplink: None, up_sent: vec![false; slots], auto_handshake: false, keep_pace: false }
     }
 
     /// Keep internal per-slot state in step after `nodes` grows.
@@ -121,6 +133,8 @@ impl Lan {
 
     /// Run every powered machine for `cycles` CPU clocks.
     pub fn run(&mut self, cycles: u64) {
+        // Never on the web page (no links there, and no clock to read).
+        let start = (self.keep_pace && (!self.peers.is_empty() || self.uplink.is_some())).then(std::time::Instant::now);
         let mut left = cycles;
         while left > 0 {
             let n = left.min(SLICE);
@@ -133,6 +147,17 @@ impl Lan {
             }
             self.network();
             left -= n;
+            if let Some(start) = start {
+                let due = std::time::Duration::from_secs_f64((cycles - left) as f64 / crate::machine::CPU_HZ as f64 * PACE);
+                loop {
+                    let now = start.elapsed();
+                    if now >= due {
+                        break;
+                    }
+                    std::thread::sleep(LOOK_EVERY.min(due - now));
+                    self.network();
+                }
+            }
         }
     }
 

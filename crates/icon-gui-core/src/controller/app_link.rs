@@ -278,6 +278,7 @@ impl AppController {
         self.publish_tick();
         self.join_tick();
         self.browse_tick();
+        self.net.keep_pace(true);
         // Nothing here is on, so the machines' frames don't run the network:
         // answer the links anyway.
         if (0..self.slots()).all(|s| !self.is_on(s)) && (!self.net.peers_mut().is_empty() || self.net.uplink_mut().is_some()) {
@@ -545,7 +546,7 @@ impl AppController {
     }
 
     /// Give a workstation another node number (its NVRAM), kept with the network.
-    fn set_node(&mut self, slot: usize, node: u8) {
+    pub(super) fn set_node(&mut self, slot: usize, node: u8) {
         let image = self.net.nvram(slot);
         let v = node.to_string();
         let r = if image.len() == icon_core::icon2nv::FILE_LEN {

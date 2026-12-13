@@ -323,6 +323,11 @@ impl Network {
 
     /// Exchange packets on the links without running any machine (nothing
     /// is powered, but a link still wants answering).
+    /// While a link is open, run in real time (`Lan::keep_pace`).
+    pub fn keep_pace(&mut self, on: bool) {
+        self.lan.keep_pace = on;
+    }
+
     pub fn poll_links(&mut self) {
         self.lan.network_only();
     }

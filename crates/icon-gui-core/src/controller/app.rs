@@ -711,8 +711,13 @@ impl AppController {
             AppAction::Power(slot) if *slot < self.slots() && !self.is_on(*slot) && self.joined().is_some() => {
                 if *slot == FILESERVER {
                     Enabled::No(format!("This network's fileserver is on another computer ({})", self.joined().map(|h| h.address.clone()).unwrap_or_default()))
+                } else if !self.connected() {
+                    Enabled::No("Not connected to the shared network yet".into())
+                } else if let Some(other) = (1..self.slots()).find(|&o| o != *slot && self.node(o) == self.node(*slot)) {
+                    // Two stations on one node: each gets the other's packets.
+                    Enabled::No(format!("{} has node {} too: connect again so the shared network gives it its own", self.machine_label(other), self.node(*slot)))
                 } else {
-                    Enabled::when(self.connected(), || "Not connected to the shared network yet".into())
+                    Enabled::Yes
                 }
             }
             AppAction::Power(slot) => Enabled::when(*slot < self.slots(), || "No such machine".into()),
@@ -1676,6 +1681,16 @@ impl AppController {
                 self.settings.workstations = slot;
                 self.settings.kinds.resize(slot - 1, ICON.to_string());
                 self.settings.kinds.push(kind.to_string());
+                // On a joined network the others' nodes came from its
+                // fileserver: take one none of them has until it gives one.
+                if self.joined().is_some() {
+                    let used: Vec<usize> = (1..slot).map(|o| self.node(o)).collect();
+                    if let Some(n) = (16..=250).find(|n| !used.contains(n)) {
+                        if n != self.node(slot) {
+                            self.set_node(slot, n as u8);
+                        }
+                    }
+                }
                 self.save_settings();
                 self.rejoin();
             }

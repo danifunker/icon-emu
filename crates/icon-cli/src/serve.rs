@@ -142,6 +142,7 @@ impl Server {
             eprintln!("icon-cli serve: joined the ARCNET hub at {a}");
         }
         self.rig.lan.auto_handshake = true;
+        self.rig.lan.keep_pace = true;
         let (tx, rx) = std::sync::mpsc::channel::<Request>();
         std::thread::spawn(move || {
             for stream in listener.incoming() {

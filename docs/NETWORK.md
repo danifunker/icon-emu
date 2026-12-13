@@ -67,6 +67,8 @@ Windows (2026-12-12, Windows 11 Pro, x64 build; x86 and arm64 build too): the te
 
 - **The hub decides every delivery**, as it does for its own machines. Each remote reports its stations' receivers whenever they change (present, listening, listening for broadcasts). The hub keeps a copy, delivers to a remote receiver only while the copy says it is listening, and marks it full after one packet, as the chip does.
 - **A remote station's transmit goes to the hub**, and its chip stays busy until the hub answers: delivered (TMA), or no such node. A busy receiver is retried at the hub, as on a real segment the sender waits for a free buffer.
+- **Time runs with the clock while a link is open.** Each frame's emulation is spread over three quarters of the frame's real time, and the links are read every 200 µs in between, so a packet waits about a millisecond for the other computer rather than for its next frame. Run in one burst a frame, a remote's netboot of 4.10.01 took 41 s, against 32 s on one computer; spread out, it takes 33 s.
+- **Two workstations on one node** would each get the other's packets. A joined network asks its hub for node numbers again whenever a workstation is added or removed (a hub from before 2026-12-12 doesn't answer that: **Connect Again** gets every workstation a new one), gives an added workstation a node none of the others here has meanwhile, and won't power on one whose node another has.
 - **Broadcasts** (DID 0) go to every station listening for them, local or remote.
 - **Reconfiguration:** a station coming out of reset makes every station on the segment reconfigure, wherever it is.
 
