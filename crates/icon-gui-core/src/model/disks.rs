@@ -9,12 +9,18 @@ use std::path::{Path, PathBuf};
 pub struct DiskFile {
     pub path: PathBuf,
     pub data: Vec<u8>,
+    pub write_protected: bool,
 }
 
 impl DiskFile {
     pub fn read(path: &Path) -> Result<Self, String> {
         let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        Ok(Self { path: path.to_path_buf(), data })
+        Ok(Self { path: path.to_path_buf(), data, write_protected: false })
+    }
+
+    pub fn diskette(path: &Path) -> Result<(Self, Option<String>), String> {
+        let (disk, warning) = icon_core::floppy_image::load(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok((Self { path: path.to_path_buf(), data: disk.data, write_protected: disk.write_protected }, warning))
     }
 
     /// The file's name, for menus and the status line.
@@ -25,6 +31,9 @@ impl DiskFile {
     /// Replace the contents and write them to the file (through a temporary
     /// file, so a crash never leaves half an image).
     pub fn write(&mut self, data: Vec<u8>) -> Result<(), String> {
+        if self.write_protected {
+            return Err("This image is write-protected".into());
+        }
         write_atomic(&self.path, &data)?;
         self.data = data;
         Ok(())
@@ -32,6 +41,9 @@ impl DiskFile {
 }
 
 pub fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
+    if icon_core::floppy_image::archive_path(path) {
+        return Err("A2R and IMD are read-only. Choose a raw .img file.".into());
+    }
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".icon-tmp");
     let tmp = PathBuf::from(tmp);

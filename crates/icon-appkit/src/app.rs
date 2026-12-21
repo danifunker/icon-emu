@@ -526,7 +526,15 @@ pub fn tick() {
     }
     for _ in 0..frames {
         script_step();
-        let fx = with(|s| s.app.tick());
+        let fx = with(|s| {
+            let loading = s.app.loading_floppy();
+            let fx = s.app.tick();
+            if loading && !s.app.loading_floppy() {
+                s.win.refresh(&s.app);
+                sync_windows(s);
+            }
+            fx
+        });
         run_effects(fx.unwrap_or_default());
     }
     // Twice a second: what changes on its own (a shared network's status,

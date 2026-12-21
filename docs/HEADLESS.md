@@ -27,6 +27,7 @@ icon-cli serve [--socket /tmp/icon.sock] [--rom FILE] [--fs-rom FILE] [--ws-rom 
 - The socket can also be set with `ICON_CI_SOCKET`. Keep the path short, because Unix socket paths are limited to about 100 bytes.
 - `--rom` is the boot ROM for every machine. `--fs-rom` and `--ws-rom` give the fileserver or the workstations a different one.
 - The server reads `--hd` into memory. Your file is never written unless you send `hd-save`.
+- `--floppy` and `icon-ci floppy` accept raw images, Applesauce A2R and ImageDisk IMD. A2R and IMD are write-protected. Check the server log for sector warnings.
 - With no floppy, the fileserver boots from the hard disk. With a boot floppy, it boots from the floppy, and the hard-disk partitions become drives 2 and 3.
 - `--ram-kb 1024` gives every machine the 1 MB upgrade card. It needs the Rel 2.11 ROM.
 - `--hub ADDR:PORT` or `--join HOST:PORT` makes this server's machines part of a larger network, with other processes or computers (ARCNET over IP, encrypted; see [NETWORK.md](NETWORK.md)). Time then runs with the clock. `--identity FILE` keeps a hub's identity between runs (made if missing).
@@ -136,7 +137,7 @@ These copy files between your computer and the ICON's disks directly, without ty
 
 - `DISK` is `fd` (the diskette), `hd` (the hard disk's first partition), or `hd2` / `hd3` (its other partitions on a 64 MB disk).
 - **Reading** works while the machine runs. It sees the disk as QNX has written it so far; something QNX still holds in memory may not be there yet.
-- **Writing the diskette** works at any time. The server takes the diskette out, changes it and puts it back, like swapping it by hand. Don't do it while QNX is writing to it.
+- **Writing a raw diskette** works at any time. The server takes the diskette out, changes it and puts it back, like swapping it by hand. Don't do it while QNX is writing to it.
 - **Writing the hard disk** only works while **every machine is off** (`power N off`, or before the first `power`). The fileserver caches the disk and would overwrite the change, so the server refuses while anything is on, and says which slots are.
 - `--text` converts text both ways: UTF-8 with LF line ends on your side; RS (0x1E) line ends, Telidon accents (é is `0x19 0x42 e`), code page 437 and the underline codes `0x99` / `0x9A` on the ICON's. Characters the ICON can't store are refused. Binary files are left alone.
 - File names must fit QNX: 1 to 16 of `A-Z a-z 0-9 _ . $`.

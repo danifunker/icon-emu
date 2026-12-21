@@ -23,7 +23,7 @@ struct Server {
     rig: Rig,
     /// Disks to attach the next time the fileserver powers on.
     hd: Option<Vec<u8>>,
-    floppy: Option<Vec<u8>>,
+    floppy: Option<Disk>,
     quit: bool,
 }
 
@@ -45,7 +45,7 @@ pub fn main(argv: Vec<String>) {
             "--fs-rom" => fs_rom = Some(v()),
             "--ws-rom" => ws_rom = Some(v()),
             "--hd" => hd = Some(std::fs::read(v()).expect("read hard disk image")),
-            "--floppy" => floppy = Some(std::fs::read(v()).expect("read floppy image")),
+            "--floppy" => floppy = Some(crate::floppy_or_exit(&v())),
             "--workstations" => workstations = v().parse().expect("number"),
             "--ram-kb" => ram_kb = v().parse().expect("number"),
             "--hub" => hub = Some(v()),
@@ -213,7 +213,7 @@ impl Server {
     /// fileserver holds, else what it will get at its next power-on.
     fn disk_image(&self, a: &Value) -> Result<Vec<u8>, String> {
         match a["disk"].as_str().unwrap_or("hd") {
-            "fd" => self.rig.floppy().or_else(|| self.floppy.clone()).ok_or_else(|| "no diskette".into()),
+            "fd" => self.diskette().map(|d| d.data.clone()).ok_or_else(|| "no diskette".into()),
             "hd" => self
                 .rig
                 .hard_disk()
@@ -233,6 +233,9 @@ impl Server {
     /// Change a disk with `f(image, volume offset)`, keeping the result.
     fn edit<T>(&mut self, a: &Value, f: impl FnOnce(&mut Vec<u8>, u64) -> qnx2fs::Result<T>) -> Result<T, String> {
         let fd = a["disk"].as_str() == Some("fd");
+        if fd && self.diskette().is_some_and(|d| d.write_protected) {
+            return Err("The diskette is write-protected".into());
+        }
         let running = self.rig.machine(FILESERVER).is_ok();
         let on: Vec<usize> = (0..self.rig.slots()).filter(|&i| self.rig.machine(i).is_ok()).collect();
         if !fd && !on.is_empty() {
@@ -250,7 +253,7 @@ impl Server {
             // As swapping diskettes by hand: out, then back in with the change.
             self.rig.insert_floppy(Some(img)).map_err(|x| x.to_string())?;
         } else {
-            self.floppy = Some(img);
+            self.floppy = Some(Disk::floppy_from_image(img).ok_or("Unknown diskette size")?);
         }
         Ok(out)
     }
@@ -276,6 +279,21 @@ impl Server {
             if writeln!(out, "{reply}").is_err() || self.quit {
                 break;
             }
+        }
+    }
+
+    fn diskette(&self) -> Option<&Disk> {
+        match self.rig.machine(FILESERVER) {
+            Ok(m) => m.board.wd.drives[3].as_ref(),
+            Err(_) => self.floppy.as_ref(),
+        }
+    }
+
+    fn swap_diskette(&mut self, disk: Option<Disk>) {
+        if let Ok(m) = self.rig.machine_mut(FILESERVER) {
+            m.board.insert_floppy(disk);
+        } else {
+            self.floppy = disk;
         }
     }
 
@@ -316,22 +334,14 @@ impl Server {
                 Ok(json!(format!("blank {c}x{h}x{sec} disk will be attached at the next fileserver power-on")))
             }
             "floppy" => {
-                let img = if a["path"].is_null() { None } else { Some(read("path")?) };
-                if self.rig.machine(FILESERVER).is_ok() {
-                    self.rig.insert_floppy(img).map_err(e)?;
-                } else {
-                    self.floppy = img;
-                }
+                let img = if a["path"].is_null() { None } else { Some(crate::read_floppy(&s("path")?)?) };
+                self.swap_diskette(img);
                 Ok(json!("ok"))
             }
             "floppy-new" => {
                 let kb = a["kb"].as_u64().unwrap_or(640) as u32;
-                let img = Some(icon_core::hd_diskettes::blank_diskette(kb)?);
-                if self.rig.machine(FILESERVER).is_ok() {
-                    self.rig.insert_floppy(img).map_err(e)?;
-                } else {
-                    self.floppy = img;
-                }
+                let img = Some(Disk::floppy_from_image(icon_core::hd_diskettes::blank_diskette(kb)?).ok_or("Unknown diskette size")?);
+                self.swap_diskette(img);
                 Ok(json!(format!("blank pre-formatted {kb}K diskette inserted")))
             }
             "power" => {
@@ -342,14 +352,14 @@ impl Server {
                         // Keep the disks for the next power-on.
                         if let Ok(m) = self.rig.machine(FILESERVER) {
                             self.hd = m.board.wd.drives[0].as_ref().map(|d| d.data.clone());
-                            self.floppy = m.board.wd.drives[3].as_ref().map(|d| d.data.clone());
+                            self.floppy = m.board.wd.drives[3].clone();
                         }
                     }
                     self.rig.power_off(n);
                     return Ok(json!("off"));
                 }
                 if n == FILESERVER {
-                    self.rig.power_on_fileserver(self.hd.clone(), self.floppy.clone()).map_err(e)?;
+                    self.rig.power_on_with_disk(self.hd.clone(), self.floppy.clone()).map_err(e)?;
                 } else {
                     self.rig.power_on_workstation(n).map_err(e)?;
                 }
@@ -723,8 +733,8 @@ impl Server {
             }
             "floppy-save" => {
                 let path = s("path")?;
-                let d = self.rig.floppy().or_else(|| self.floppy.clone()).ok_or("no diskette")?;
-                std::fs::write(&path, d).map_err(|x| x.to_string())?;
+                let d = self.diskette().ok_or("no diskette")?;
+                crate::save_floppy(&path, &d.data)?;
                 Ok(json!({"path": path}))
             }
             // Files on the fileserver's disks. `disk` is "fd" or "hd"; `part`

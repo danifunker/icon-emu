@@ -75,6 +75,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "anyhow"
+version = "1.0.105"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
+
+[[package]]
 name = "arrayref"
 version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -170,6 +176,12 @@ name = "bytemuck"
 version = "1.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797"
+
+[[package]]
+name = "byteorder"
+version = "1.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "34fb07aac3b9f547c7af8dc897dfe73c10847b6c71130c364bdd7891d979c816"
 
 [[package]]
 name = "bytes"
@@ -510,6 +522,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "disk-core"
+version = "0.3.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0e6587a0c61e0930bc16c0f127b9591e8b304a71635cbbb1bc83d7e3430ca23f"
+
+[[package]]
 name = "dispatch2"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -534,6 +552,27 @@ name = "downcast-rs"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
+
+[[package]]
+name = "dsk-floppy"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b4771a86f115e97d9a4d973ce1b75d8e6dfba1a2f74120d3ef4f06ce9e7a96a"
+dependencies = [
+ "anyhow",
+ "byteorder",
+ "disk-core",
+ "log",
+]
+
+[[package]]
+name = "dsk-flux"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dd571afdb4b34f98262ab23b4162fdbdb52dba50f8be804fcd50428c2ddeffca"
+dependencies = [
+ "disk-core",
+]
 
 [[package]]
 name = "ecdsa"
@@ -1149,6 +1188,8 @@ dependencies = [
 name = "icon-core"
 version = "0.1.0"
 dependencies = [
+ "dsk-floppy",
+ "dsk-flux",
  "qnx2fs",
  "serde",
  "sha2 0.10.9",

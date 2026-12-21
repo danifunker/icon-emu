@@ -500,9 +500,14 @@ impl Network {
 
     /// Insert a floppy image into the fileserver's drive.
     pub fn insert_floppy(&mut self, data: &[u8]) -> Result<(), String> {
-        let disk = Disk::floppy_from_image(data.to_vec())
+        self.insert_floppy_with_protection(data, false)
+    }
+
+    pub fn insert_floppy_with_protection(&mut self, data: &[u8], protected: bool) -> Result<(), String> {
+        let mut disk = Disk::floppy_from_image(data.to_vec())
             .ok_or_else(|| "unrecognised floppy image size".to_string())?;
         if let Some(m) = self.m_mut(FILESERVER) {
+            disk.write_protected = protected;
             m.board.insert_floppy(Some(disk));
         }
         Ok(())

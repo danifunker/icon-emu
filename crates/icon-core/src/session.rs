@@ -112,6 +112,10 @@ pub fn utc_now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
+fn raw_floppy(image: Option<Vec<u8>>) -> Result<Option<Disk>, SessionError> {
+    image.map(|fd| Disk::floppy_from_image(fd).ok_or_else(|| SessionError::BadImage("unknown floppy image size".into()))).transpose()
+}
+
 impl Rig {
     /// An empty segment with room for a fileserver and `workstations` ICONs.
     pub fn new(rom: &[u8], workstations: usize) -> Result<Self, SessionError> {
@@ -153,6 +157,12 @@ impl Rig {
     /// boots from the hard disk (the floppy is then QNX drive 2); with one it
     /// boots from the floppy (drive 1; hard-disk partitions are drives 2, 3).
     pub fn power_on_fileserver(&mut self, hard_disk: Option<Vec<u8>>, floppy: Option<Vec<u8>>) -> Result<(), SessionError> {
+        let disk = raw_floppy(floppy)?;
+        self.power_on_with_disk(hard_disk, disk)
+    }
+
+    /// Preserve the write-protect flag of an imported diskette from the first instruction.
+    pub fn power_on_with_disk(&mut self, hard_disk: Option<Vec<u8>>, floppy: Option<Disk>) -> Result<(), SessionError> {
         let nvram = self.boot_nvram(FILESERVER);
         let mut m = Machine::new(Config {
             rom: self.rom.clone(),
@@ -167,7 +177,7 @@ impl Rig {
             m.board.attach_hard_disk(Some(Disk::hard_auto(hd)));
         }
         if let Some(fd) = floppy {
-            m.board.insert_floppy(Some(Disk::floppy_from_image(fd).ok_or_else(|| SessionError::BadImage("unknown floppy image size".into()))?));
+            m.board.insert_floppy(Some(fd));
         }
         m.board.parallel.online = self.printers[FILESERVER];
         self.lan.power_on(FILESERVER, m);
@@ -314,11 +324,11 @@ impl Rig {
 
     /// Insert (or with `None` eject) the fileserver's diskette.
     pub fn insert_floppy(&mut self, image: Option<Vec<u8>>) -> Result<(), SessionError> {
-        let d = match image {
-            Some(i) => Some(Disk::floppy_from_image(i).ok_or_else(|| SessionError::BadImage("unknown floppy image size".into()))?),
-            None => None,
-        };
-        self.machine_mut(FILESERVER)?.board.insert_floppy(d);
+        self.insert_diskette(raw_floppy(image)?)
+    }
+
+    pub fn insert_diskette(&mut self, disk: Option<Disk>) -> Result<(), SessionError> {
+        self.machine_mut(FILESERVER)?.board.insert_floppy(disk);
         Ok(())
     }
 
@@ -453,9 +463,14 @@ impl Session {
     }
     /// The same, with the host clock to start the ICON's clock from (see `Rig::clock`).
     pub fn fileserver_with_clock(rom: &[u8], hard_disk: Option<Vec<u8>>, floppy: Option<Vec<u8>>, clock: fn() -> i64) -> Result<Self, SessionError> {
+        let disk = raw_floppy(floppy)?;
+        Self::fileserver_with_disk(rom, hard_disk, disk, clock)
+    }
+
+    pub fn fileserver_with_disk(rom: &[u8], hard_disk: Option<Vec<u8>>, floppy: Option<Disk>, clock: fn() -> i64) -> Result<Self, SessionError> {
         let mut rig = Rig::new(rom, 0)?;
         rig.clock = clock;
-        rig.power_on_fileserver(hard_disk, floppy)?;
+        rig.power_on_with_disk(hard_disk, floppy)?;
         rig.wait_login(FILESERVER)?;
         Ok(Session { rig })
     }

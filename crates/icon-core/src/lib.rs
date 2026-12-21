@@ -21,3 +21,6 @@ pub mod network;
 mod recolour;
 pub mod session;
 pub mod solo;
+
+#[cfg(feature = "floppy-images")]
+pub mod floppy_image;

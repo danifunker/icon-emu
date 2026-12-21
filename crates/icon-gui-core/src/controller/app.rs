@@ -308,6 +308,7 @@ pub struct AppController {
     /// waiting on whether to save a LEXICON copy (`CONFIRM_HD_LEXICON`).
     hd_to_convert: Option<DiskFile>,
     floppy: Option<DiskFile>,
+    loading_floppy: Option<std::thread::JoinHandle<Result<(DiskFile, Option<String>), String>>>,
     /// The boot ROM in use and what to call it: [fileserver, workstations].
     roms: [Option<(Vec<u8>, String)>; 2],
     /// Host keys down, with the slot and mapping they went to.
@@ -491,6 +492,7 @@ impl AppController {
             hard_disk: None,
             hd_to_convert: None,
             floppy: None,
+            loading_floppy: None,
             roms: [None, None],
             host_held: HashMap::new(),
             held: HashMap::new(),
@@ -533,9 +535,15 @@ impl AppController {
             }
         }
         if let Some(p) = app.settings.floppy.clone() {
-            match DiskFile::read(&p) {
-                Ok(d) => app.floppy = Some(d),
-                Err(_) => app.settings.floppy = None,
+            match DiskFile::diskette(&p) {
+                Ok((d, warning)) => {
+                    app.floppy = Some(d);
+                    if let Some(w) = warning { fx.push(alert("Diskette read errors", w)); }
+                }
+                Err(e) => {
+                    app.settings.floppy = None;
+                    fx.push(alert("The diskette could not be reopened", e));
+                }
             }
         }
         (app, fx)
@@ -622,8 +630,12 @@ impl AppController {
         self.hard_disk.as_ref().map(|d| format!("{} ({:.1} MB)", d.name(), d.data.len() as f64 / 1048576.0))
     }
 
+    pub fn loading_floppy(&self) -> bool {
+        self.loading_floppy.is_some()
+    }
+
     pub fn floppy(&self) -> Option<String> {
-        self.floppy.as_ref().map(DiskFile::name)
+        self.floppy.as_ref().map(|d| if d.write_protected { format!("{} (read-only)", d.name()) } else { d.name() })
     }
 
     /// Where the hard disk's image file is, in full.
@@ -1361,7 +1373,7 @@ impl AppController {
         }
         if slot == FILESERVER && !self.standalone_icon2() {
             if let Some(f) = &self.floppy {
-                if let Err(e) = self.net.insert_floppy(&f.data) {
+                if let Err(e) = self.net.insert_floppy_with_protection(&f.data, f.write_protected) {
                     fx.push(alert("The diskette could not be inserted", e));
                 }
             }
@@ -1492,11 +1504,23 @@ impl AppController {
         self.net.kind(FILESERVER) == icon_core::network::ICON2
     }
 
+    fn finish_floppy(&mut self, result: Result<(DiskFile, Option<String>), String>, fx: &mut Vec<Effect>) {
+        match result {
+            Ok((disk, warning)) => {
+                let protected = disk.write_protected;
+                self.set_floppy(Some(disk), fx);
+                if protected { fx.push(Effect::Toast("Diskette inserted read-only".into())); }
+                if let Some(w) = warning { fx.push(alert("Diskette read errors", w)); }
+            }
+            Err(e) => fx.push(alert("The diskette image could not be opened", e)),
+        }
+    }
+
     fn set_floppy(&mut self, disk: Option<DiskFile>, fx: &mut Vec<Effect>) {
         if self.net.is_on(FILESERVER) {
             match &disk {
                 Some(d) => {
-                    if let Err(e) = self.net.insert_floppy(&d.data) {
+                    if let Err(e) = self.net.insert_floppy_with_protection(&d.data, d.write_protected) {
                         fx.push(alert("The diskette could not be inserted", e));
                         return;
                     }
@@ -1505,6 +1529,7 @@ impl AppController {
                 None => self.net.eject_floppy(),
             }
         }
+        self.loading_floppy = None;
         self.settings.floppy = disk.as_ref().map(|d| d.path.clone());
         self.floppy = disk;
         self.save_settings();
@@ -1512,7 +1537,7 @@ impl AppController {
 
     fn create_image(path: &Path, data: Vec<u8>) -> Result<DiskFile, String> {
         disks::write_atomic(path, &data)?;
-        Ok(DiskFile { path: path.to_path_buf(), data })
+        Ok(DiskFile { path: path.to_path_buf(), data, write_protected: false })
     }
 
     fn answer(&mut self, answer: Answer, fx: &mut Vec<Effect>) {
@@ -1564,10 +1589,15 @@ impl AppController {
                         }
                     }
                     PICK_FD_INSERT => {
-                        self.sync_disks(fx);
-                        match DiskFile::read(&path) {
-                            Ok(d) => self.set_floppy(Some(d), fx),
-                            Err(e) => fx.push(alert("The diskette image could not be opened", e)),
+                        // Keep the old disk mounted until decoding succeeds. A newer
+                        // selection or eject discards the previous worker's result.
+                        self.loading_floppy = None;
+                        if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("a2r")) {
+                            fx.push(Effect::Toast("Reading A2R diskette…".into()));
+                            self.loading_floppy = Some(std::thread::spawn(move || DiskFile::diskette(&path)));
+                        } else {
+                            self.sync_disks(fx);
+                            self.finish_floppy(DiskFile::diskette(&path), fx);
                         }
                     }
                     PICK_FD_NEW | PICK_FD_NEW_1440 => {
@@ -1581,6 +1611,10 @@ impl AppController {
                     PICK_FD_COPY => {
                         self.sync_disks(fx);
                         if let Some(d) = &self.floppy {
+                            if d.write_protected && d.path == path {
+                                fx.push(alert("The copy could not be saved", "Choose a new .img file for the diskette."));
+                                return;
+                            }
                             match disks::write_atomic(&path, &d.data) {
                                 Ok(()) => fx.push(Effect::Toast(format!("Saved a copy as {}", path.display()))),
                                 Err(e) => fx.push(alert("The copy could not be saved", e)),
@@ -1745,7 +1779,11 @@ impl AppController {
                 fx.push(Effect::PickFile(PickSpec::save(purpose, title, name)));
             }
             AppAction::SaveHardDiskCopy => {
-                let name = self.hard_disk.as_ref().map(|d| format!("copy of {}", d.name())).unwrap_or_default();
+                let name = self.hard_disk.as_ref().map(|d| {
+                    let mut name = PathBuf::from(format!("copy of {}", d.name()));
+                    if d.write_protected { name.set_extension("img"); }
+                    name.to_string_lossy().into_owned()
+                }).unwrap_or_default();
                 fx.push(Effect::PickFile(PickSpec::save(PICK_HD_COPY, "Save a Copy of the Hard Disk", name)));
             }
             AppAction::DetachHardDisk => {
@@ -1755,11 +1793,15 @@ impl AppController {
             }
             AppAction::ShowHardDisk => fx.extend(self.hard_disk.as_ref().map(|d| Effect::Reveal(d.path.clone()))),
             AppAction::ShowFloppy => fx.extend(self.floppy.as_ref().map(|d| Effect::Reveal(d.path.clone()))),
-            AppAction::InsertFloppy => fx.push(Effect::PickFile(image_filters(PickSpec::open(PICK_FD_INSERT, "Insert Diskette Image")))),
+            AppAction::InsertFloppy => fx.push(Effect::PickFile(PickSpec::open(PICK_FD_INSERT, "Insert Diskette Image").filter("Diskette images", &["img", "ima", "dsk", "bin", "raw", "imd", "a2r"]))),
             AppAction::NewFloppy => fx.push(Effect::PickFile(PickSpec::save(PICK_FD_NEW, "New Blank Diskette (640K, QNX-formatted)", "blank-640k.img"))),
             AppAction::NewFloppy1440 => fx.push(Effect::PickFile(PickSpec::save(PICK_FD_NEW_1440, "New Blank 1.44 MB Diskette (QNX-formatted)", "blank-1440k.img"))),
             AppAction::SaveFloppyCopy => {
-                let name = self.floppy.as_ref().map(|d| format!("copy of {}", d.name())).unwrap_or_default();
+                let name = self.floppy.as_ref().map(|d| {
+                    let mut name = PathBuf::from(format!("copy of {}", d.name()));
+                    if d.write_protected { name.set_extension("img"); }
+                    name.to_string_lossy().into_owned()
+                }).unwrap_or_default();
                 fx.push(Effect::PickFile(PickSpec::save(PICK_FD_COPY, "Save a Copy of the Diskette", name)));
             }
             AppAction::EjectFloppy => {
@@ -2064,6 +2106,12 @@ impl AppController {
 
     fn tick_frame(&mut self) -> Vec<Effect> {
         let mut fx = Vec::new();
+        if self.loading_floppy.as_ref().is_some_and(|job| job.is_finished()) {
+            let result = self.loading_floppy.take().unwrap().join().unwrap_or_else(|_| Err("A2R decoding failed".into()));
+            self.sync_disks(&mut fx);
+            self.finish_floppy(result, &mut fx);
+            if self.files.is_some() { self.refresh_files(); }
+        }
         self.finish_recordings(false, &mut fx);
         if (0..self.slots()).all(|s| !self.is_on(s)) {
             return fx;
@@ -2125,6 +2173,38 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("icon-gui-core-test-{}-{:?}", std::process::id(), std::thread::current().id()));
         let (a, _) = AppController::with_settings_file(dir.join("settings.json"));
         a
+    }
+
+    #[test]
+    fn archived_diskettes_stay_protected_across_reopen_and_failed_swaps() {
+        let dir = temp_dir("archive");
+        let path = dir.join("disk.IMD");
+        let settings = dir.join("settings.json");
+        let mut imd = b"IMD 1.18 test\x1a".to_vec();
+        for c in 0..80 {
+            for h in 0..2 {
+                imd.extend([5, c, h, 8, 2, 1, 2, 3, 4, 5, 6, 7, 8]);
+                for _ in 0..8 { imd.extend([2, 0xe5]); }
+            }
+        }
+        std::fs::write(&path, &imd).unwrap();
+        let (mut a, _) = AppController::with_settings_file(settings.clone());
+        let insert = |p| AppAction::Answer(Answer::Picked { purpose: PICK_FD_INSERT, paths: vec![p] });
+        a.apply(insert(path.clone()));
+        assert_eq!(a.floppy.as_ref().unwrap().data.len(), 655360);
+        a.shutdown();
+        let (mut a, _) = AppController::with_settings_file(settings);
+        assert!(a.floppy.as_mut().unwrap().write(Vec::new()).is_err());
+        a.apply(AppAction::Answer(Answer::Picked { purpose: PICK_FD_COPY, paths: vec![path.clone()] }));
+        let broken = dir.join("broken.A2R");
+        std::fs::write(&broken, b"A2R3").unwrap();
+        a.apply(insert(broken));
+        while !a.loading_floppy.as_ref().unwrap().is_finished() { std::thread::yield_now(); }
+        assert!(a.tick_frame().iter().any(|e| matches!(e, Effect::Alert { .. })));
+        assert_eq!(a.floppy.as_ref().unwrap().path, path);
+        assert_eq!(std::fs::read(path).unwrap(), imd);
+        a.apply(AppAction::EjectFloppy);
+        assert!(a.floppy.is_none());
     }
 
     #[test]
