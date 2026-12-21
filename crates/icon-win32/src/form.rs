@@ -18,17 +18,23 @@ const LABEL_W: i32 = 130;
 /// A row of buttons at (x, y), each enabled as the controller says; returns
 /// the row's height.
 pub fn button_row(flow: &Flow, app: &AppController, x: i32, y: i32, buttons: &[(String, String)]) -> i32 {
-    let mut bx = x;
+    // A row wider than the page wraps.
+    let right = flow.x + flow.width;
+    let (mut bx, mut by) = (x, y);
     for (title, id) in buttons {
         let b = win::control(flow.page, Kind::Button, title, id);
         let bw = win::button_width(flow.dpi, title).max(flow.s(80));
-        win::place(b, bx, y, bw, flow.s(28));
+        if bx > x && bx + bw > right {
+            bx = x;
+            by += flow.s(34);
+        }
+        win::place(b, bx, by, bw, flow.s(28));
         if let Some(a) = app.action_for(id) {
             win::set_enabled(b, &app.enabled(&a), None);
         }
         bx += bw + flow.s(6);
     }
-    flow.s(28)
+    by - y + flow.s(28)
 }
 
 /// Lay out `fields` down the page.
@@ -56,7 +62,9 @@ fn field_row(flow: &mut Flow, app: &AppController, f: &Field) {
     match &f.kind {
         FieldKind::Choice { options, selected } => {
             let c = win::control(flow.page, Kind::Combo, "", &f.id);
-            win::place(c, cx, y, cw.min(s(420)), s(320));
+            // Wide enough for the longest choice (and the arrow), up to the page.
+            let longest = options.iter().map(|o| win::measure(fdpi, F::Body, o, None).0).max().unwrap_or(0) + s(36);
+            win::place(c, cx, y, longest.max(s(420)).min(cw), s(320));
             win::set_combo(c, options, Some(*selected));
             disable(c, &f.enabled);
             y += ch;

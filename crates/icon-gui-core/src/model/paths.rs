@@ -70,6 +70,9 @@ fn rom_places(exe: Option<&Path>, appdir: Option<&Path>) -> Vec<PathBuf> {
         out.push(dir.join(BUNDLED_ROM));
         out.push(dir.join("../Resources").join(BUNDLED_ROM));
         out.push(dir.join("../share/icon-emu").join(BUNDLED_ROM));
+        // A cargo build (target/release, target/debug): where the dist
+        // scripts download it, target/rom.
+        out.push(dir.join("../rom").join(BUNDLED_ROM));
     }
     // quick-sharun runs the program from the AppImage's own `shared/bin`,
     // and its files sit under `$APPDIR/share`.

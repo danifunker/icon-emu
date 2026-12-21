@@ -165,7 +165,7 @@ Double-click **Maintain Master List of Tools and Applications**.
 
 **To see or switch off an application,** select it and click the magnifying glass. Click the triangle to change it; unticking **Active** takes it away without deleting it. ⚠
 
-**To install one** ⚠: put its diskette in the drive, click the plus, choose the destination drive, the source drive and the application, then the tick. This is for Ontario (OESS) and school board courseware.
+For OESS courseware, follow [Install courseware and add it to a class](courseware-5.00.md). The **plus** opens the installer. The class editor controls which students see the program.
 
 | Other software | Use, from the shell |
 |---|---|

@@ -140,6 +140,9 @@ impl AppController {
     /// Why a disk cannot be changed now.
     fn read_only(&self, kind: DiskKind) -> Option<String> {
         match kind {
+            DiskKind::Floppy if self.floppy.as_ref().is_some_and(|d| d.write_protected) => {
+                Some("This diskette is write-protected.".into())
+            }
             DiskKind::Hard if (0..self.slots()).any(|s| self.is_on(s)) => {
                 Some("The hard disk can only be changed while every machine is off (QNX keeps its own copy of it in memory).".into())
             }
@@ -153,6 +156,7 @@ impl AppController {
         match kind {
             DiskKind::Hard => self.hard_disk.as_mut().ok_or("no hard disk")?.write(data),
             DiskKind::Floppy => {
+                if let Some(reason) = self.read_only(kind) { return Err(reason); }
                 if self.net.is_on(FILESERVER) {
                     self.net.insert_floppy(&data)?;
                     self.net.take_floppy_dirty();

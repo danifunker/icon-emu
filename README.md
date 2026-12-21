@@ -12,6 +12,8 @@ The first time it starts, the app asks what to set up: an **ICON network** (a LE
 
 The desktop app keeps its networks and preferences in `~/Library/Application Support/ICON Emulator` (macOS), `%APPDATA%\ICON Emulator` (Windows) or `~/.local/share/icon-emu` (Linux). **File > Delete This Network…** removes the open network and its machines; any network can also be deleted from its right-click menu in the sidebar. **File > Reset All Settings…** deletes every network and preference and starts again as the first time. Neither one deletes your disk images, boot ROM files or printouts.
 
+**Insert Diskette…** on the desktop accepts raw images, Applesauce A2R captures and ImageDisk IMD files. A2R and IMD mount read-only. Wait for the insertion message before using the drive. If any sectors are missing or unreliable, the app lists their locations and keeps the readable data available. For courseware, boot the fileserver first and then insert the diskette.
+
 **Real Monitor Look** (the **Display** button in the toolbar, or **Display** in Properties; a tick box on the web page) draws the screen as the ICON's own monitor did. Programs mix their few colours with fine patterns of dots, which ran together on the tube into creams, oranges and mauves; normally you see every dot. It is matched to a photograph of an ICON2. Screenshots follow it; the desktop apps' recordings keep the sharp dots.
 
 **Corrected Colours** (same places, on by default) draws Math Maze's pictures in the colours stored in their files, with white text, and iPaint II's title in green and black. The game reads those colours but never uses them, so without this its green dragon is grey and its knight purple. iPaint II's title does ask for its purple; green is how it is remembered from a school's ICON2s. Nothing on the disk changes. On a real ICON, the [`mmcolour`](icon/mmcolour/README.md) program does the same for Math Maze (tried in the emulator only so far).
@@ -46,6 +48,7 @@ Screenshots have a bar giving the machine's name and the time, which the Machine
 | [ICON system guides](docs/guide/README.md) | Using, teaching with and administering releases 4.10.05 and 5.00: accounts, classes, files, printing, backups |
 | [Administrator notes](docs/ADMIN.md) | Drives and paths, user accounts, moving files in and out, speech, MS-DOS, shutting down |
 | [Headless mode](docs/HEADLESS.md) | Running and scripting the emulator from the command line |
+| [ARCNET over IP](docs/NETWORK.md) | One ICON network across several computers: share a network from the fileserver's Properties, join one from New Network (found by name on the local network, or by address) |
 | [Printer](docs/printer.md) | Printing to PDF: setting up the printer, the authentic and clean looks, the parallel port |
 
 The hardware notes ([COM9026 network chip](docs/com9026.md), [keyboard, trackball and display](docs/input_video.md), [NVRAM, clock and disk](docs/nvram_rtc_disk_install.md)) are reference material for developers.

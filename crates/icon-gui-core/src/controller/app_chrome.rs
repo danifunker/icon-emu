@@ -124,9 +124,13 @@ impl AppController {
                 id: ids::machine(slot),
                 icon: if slot == FILESERVER && !self.settings.solo { Icon::Fileserver } else { Icon::Workstation },
                 name: self.machine_label(slot),
-                subtitle: format!("node {}", self.node(slot)),
+                // A joined network's fileserver is its link to the hub.
+                subtitle: match self.link_short().filter(|_| slot == FILESERVER) {
+                    Some(link) => format!("node {} · {link}", self.node(slot)),
+                    None => format!("node {}", self.node(slot)),
+                },
                 running: self.is_on(slot),
-                trouble: self.lights(slot).trouble,
+                trouble: self.lights(slot).trouble || (slot == FILESERVER && self.joined().is_some() && !self.connected()),
             })
             .collect()
     }
@@ -239,6 +243,14 @@ impl AppController {
             _ => "Off".to_string(),
         };
         state += &format!(" · {} packets", self.net.packets());
+        // A joined network without its hub: no fileserver, whatever is selected.
+        let lost = match self.link_short() {
+            Some(link) if !self.connected() => Some(link),
+            _ => None,
+        };
+        if let Some(link) = lost {
+            state += &format!(" · shared network {link}");
+        }
         let mut lights = Vec::new();
         if let Some(t) = self.recording_text() {
             state = format!("● Recording {t} · {state}");
@@ -284,12 +296,17 @@ impl AppController {
             icon: Icon::Network,
             enabled: on,
             active: self.net_busy.get(s).copied().unwrap_or(false),
-            fault: false,
+            fault: lost.is_some(),
             tooltip: format!(
-                "ICONET: node {}, {}; {} packets on the segment",
+                "ICONET: node {}, {}; {} packets on the segment{}",
                 self.node(s),
                 if l.network_ready { "receiver armed" } else { "not listening" },
-                self.net.packets()
+                self.net.packets(),
+                match (lost, self.link_short()) {
+                    (Some(link), _) => format!(". The shared network: {link} (its fileserver's Properties > Shared Network)"),
+                    (None, Some(link)) => format!(". The shared network: {link}"),
+                    _ => String::new(),
+                }
             ),
         });
         lights.push(Light {

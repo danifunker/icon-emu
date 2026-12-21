@@ -594,7 +594,9 @@ mod tests {
     /// 1 MB beside the speech service, which a real ICON's chip keeps loaded.
     #[test]
     fn the_solo_start_up_takes_no_disk_cache_on_an_icon() {
-        let icon = SYS_INIT_SOLO.split_once("\n:icon_fs\n").unwrap().1;
+        // A Windows checkout may have CRLF (installing converts it).
+        let all = SYS_INIT_SOLO.replace("\r\n", "\n");
+        let icon = all.split_once("\n:icon_fs\n").unwrap().1;
         assert!(!icon.contains("/sys/add_cache"), "{icon}");
         assert!(icon.contains("/sys/speech &"));
     }

@@ -5,6 +5,11 @@
 //! gets one reply line `{"ok": true, "data": ...}` or `{"ok": false,
 //! "error": "..."}`. Emulated time only advances while a command runs, so a
 //! scripted session is deterministic.
+//!
+//! With `--hub ADDR` or `--join ADDR` the network is part of a larger one
+//! (ARCNET over IP, docs/NETWORK.md): time runs with the clock, commands
+//! come in on a separate thread, and other processes' stations share the
+//! segment.
 
 use icon_core::devices::wd1002::{Disk, HD_10MB, HD_64MB};
 use icon_core::files::{self, qnx2fs};
@@ -18,7 +23,7 @@ struct Server {
     rig: Rig,
     /// Disks to attach the next time the fileserver powers on.
     hd: Option<Vec<u8>>,
-    floppy: Option<Vec<u8>>,
+    floppy: Option<Disk>,
     quit: bool,
 }
 
@@ -27,6 +32,8 @@ pub fn main(argv: Vec<String>) {
     let mut rom = crate::host::default_rom();
     let (mut hd, mut floppy, mut workstations, mut ram_kb) = (None, None, 1usize, 512u32);
     let mut nvram: Vec<(usize, String)> = Vec::new();
+    let (mut hub, mut join): (Option<String>, Option<String>) = (None, None);
+    let mut identity: Option<String> = None;
     // --rom is used by every machine unless --fs-rom / --ws-rom override it.
     let (mut fs_rom, mut ws_rom): (Option<String>, Option<String>) = (None, None);
     let mut it = argv.into_iter();
@@ -38,16 +45,19 @@ pub fn main(argv: Vec<String>) {
             "--fs-rom" => fs_rom = Some(v()),
             "--ws-rom" => ws_rom = Some(v()),
             "--hd" => hd = Some(std::fs::read(v()).expect("read hard disk image")),
-            "--floppy" => floppy = Some(std::fs::read(v()).expect("read floppy image")),
+            "--floppy" => floppy = Some(crate::floppy_or_exit(&v())),
             "--workstations" => workstations = v().parse().expect("number"),
             "--ram-kb" => ram_kb = v().parse().expect("number"),
+            "--hub" => hub = Some(v()),
+            "--join" => join = Some(v()),
+            "--identity" => identity = Some(v()),
             "--nvram" => {
                 let s = v();
                 let (slot, path) = s.split_once('=').expect("--nvram SLOT=FILE");
                 nvram.push((slot.parse().expect("--nvram SLOT=FILE: slot number"), path.to_string()));
             }
             "-h" | "--help" => {
-                println!("icon-cli serve [--socket {}] [--rom F] [--fs-rom F] [--ws-rom F] [--hd IMG] [--floppy IMG] [--workstations N] [--ram-kb 512|1024] [--nvram SLOT=FILE ...]", crate::host::default_socket());
+                println!("icon-cli serve [--socket {}] [--rom F] [--fs-rom F] [--ws-rom F] [--hd IMG] [--floppy IMG] [--workstations N] [--ram-kb 512|1024] [--nvram SLOT=FILE ...] [--hub ADDR:PORT [--identity FILE] | --join HOST:PORT]", crate::host::default_socket());
                 return;
             }
             _ => panic!("unknown serve argument {k}"),
@@ -72,6 +82,14 @@ pub fn main(argv: Vec<String>) {
     let _ = std::fs::remove_file(&socket);
     let listener = UnixListener::bind(&socket).unwrap_or_else(|e| panic!("bind {socket}: {e}"));
     eprintln!("icon-cli serve: listening on {socket} ({} slots: fileserver + {workstations} workstations)", server.rig.slots());
+    if hub.is_some() || join.is_some() {
+        if hub.is_some() && join.is_some() {
+            panic!("--hub and --join can't be used together");
+        }
+        server.realtime(listener, hub, join, identity);
+        let _ = std::fs::remove_file(&socket);
+        return;
+    }
     for stream in listener.incoming() {
         match stream {
             Ok(s) => server.handle(s),
@@ -89,12 +107,113 @@ fn now_secs() -> i64 {
     crate::local_now()
 }
 
+/// A control-socket request, handed to the emulation thread.
+type Request = (String, Value, std::sync::mpsc::Sender<Value>);
+
 impl Server {
+    /// ARCNET over IP: run with the clock, take commands from a thread, and
+    /// accept remote stations (`hub`) or join a hub (`join`).
+    fn realtime(&mut self, listener: UnixListener, hub: Option<String>, join: Option<String>, identity: Option<String>) {
+        use icon_core::iplink::Peer;
+        use icon_core::iplink_secure::{fingerprint, Identity, SecureWire};
+        // The hub's identity: kept in --identity FILE (made if missing), else new each run.
+        let id = hub.as_ref().map(|_| match &identity {
+            Some(f) => std::fs::read_to_string(f).ok().and_then(|t| Identity::from_hex(&t)).unwrap_or_else(|| {
+                let id = Identity::generate().expect("identity");
+                std::fs::write(f, id.to_hex()).unwrap_or_else(|e| panic!("--identity {f}: {e}"));
+                id
+            }),
+            None => Identity::generate().expect("identity"),
+        });
+        let tcp = hub.as_deref().map(|a| {
+            let l = std::net::TcpListener::bind(a).unwrap_or_else(|e| panic!("--hub {a}: {e}"));
+            l.set_nonblocking(true).expect("non-blocking listener");
+            eprintln!("icon-cli serve: ARCNET hub on {a}, encrypted; identity {}", id.as_ref().map(|i| fingerprint(&i.public)).unwrap_or_default());
+            l
+        });
+        if let Some(a) = join.as_deref() {
+            let s = std::net::TcpStream::connect(a).unwrap_or_else(|e| panic!("--join {a}: {e}"));
+            let tcp = crate::tcpwire::TcpWire::new(s).expect("socket options");
+            let (wire, _) = SecureWire::initiator(tcp, None).expect("encryption");
+            let mut up = Peer::new(Box::new(wire), a);
+            let want = (1..self.rig.slots()).count().max(1) as u8;
+            up.send(&icon_core::iplink::Msg::Join { want, icon2: false, name: "icon-cli".into() });
+            self.rig.lan.uplink = Some(up);
+            eprintln!("icon-cli serve: joined the ARCNET hub at {a}");
+        }
+        self.rig.lan.auto_handshake = true;
+        self.rig.lan.keep_pace = true;
+        let (tx, rx) = std::sync::mpsc::channel::<Request>();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { continue };
+                let tx = tx.clone();
+                std::thread::spawn(move || {
+                    let mut out = stream.try_clone().expect("clone stream");
+                    for line in BufReader::new(stream).lines() {
+                        let Ok(line) = line else { break };
+                        if line.trim().is_empty() {
+                            continue;
+                        }
+                        let reply = match serde_json::from_str::<Value>(&line) {
+                            Ok(req) => {
+                                let (rtx, rrx) = std::sync::mpsc::channel();
+                                let cmd = req["cmd"].as_str().unwrap_or("").to_string();
+                                let args = req.get("args").cloned().unwrap_or(json!({}));
+                                if tx.send((cmd, args, rtx)).is_err() {
+                                    break;
+                                }
+                                rrx.recv().unwrap_or(json!({"ok": false, "error": "server stopped"}))
+                            }
+                            Err(e) => json!({"ok": false, "error": format!("bad JSON: {e}")}),
+                        };
+                        if writeln!(out, "{reply}").is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        // Every frame of every machine at the wall clock's pace, commands included.
+        let frame = std::time::Duration::from_secs_f64(1.0 / 60.0);
+        let mut next = std::time::Instant::now();
+        self.rig.on_frame = Some(Box::new(move || {
+            next += frame;
+            let now = std::time::Instant::now();
+            if next > now {
+                std::thread::sleep(next - now);
+            } else if now - next > frame * 30 {
+                next = now; // fell behind: don't race to catch up
+            }
+        }));
+        while !self.quit {
+            if let Some(l) = &tcp {
+                while let Ok((s, addr)) = l.accept() {
+                    match crate::tcpwire::TcpWire::new(s).map_err(|e| e.to_string()).and_then(|t| SecureWire::responder(t, id.as_ref().expect("hub identity")).map(|(w, _)| w)) {
+                        Ok(w) => {
+                            eprintln!("ARCNET link from {addr}");
+                            self.rig.lan.peers.push(Peer::new(Box::new(w), &addr.to_string()));
+                        }
+                        Err(e) => eprintln!("ARCNET link from {addr}: {e}"),
+                    }
+                }
+            }
+            while let Ok((cmd, args, reply)) = rx.try_recv() {
+                let r = match self.dispatch(&cmd, &args) {
+                    Ok(data) => json!({"ok": true, "data": data}),
+                    Err(e) => json!({"ok": false, "error": e}),
+                };
+                let _ = reply.send(r);
+            }
+            self.rig.step();
+        }
+    }
+
     /// The current image of `a["disk"]` ("fd" or "hd"): what the running
     /// fileserver holds, else what it will get at its next power-on.
     fn disk_image(&self, a: &Value) -> Result<Vec<u8>, String> {
         match a["disk"].as_str().unwrap_or("hd") {
-            "fd" => self.rig.floppy().or_else(|| self.floppy.clone()).ok_or_else(|| "no diskette".into()),
+            "fd" => self.diskette().map(|d| d.data.clone()).ok_or_else(|| "no diskette".into()),
             "hd" => self
                 .rig
                 .hard_disk()
@@ -114,6 +233,9 @@ impl Server {
     /// Change a disk with `f(image, volume offset)`, keeping the result.
     fn edit<T>(&mut self, a: &Value, f: impl FnOnce(&mut Vec<u8>, u64) -> qnx2fs::Result<T>) -> Result<T, String> {
         let fd = a["disk"].as_str() == Some("fd");
+        if fd && self.diskette().is_some_and(|d| d.write_protected) {
+            return Err("The diskette is write-protected".into());
+        }
         let running = self.rig.machine(FILESERVER).is_ok();
         let on: Vec<usize> = (0..self.rig.slots()).filter(|&i| self.rig.machine(i).is_ok()).collect();
         if !fd && !on.is_empty() {
@@ -131,7 +253,7 @@ impl Server {
             // As swapping diskettes by hand: out, then back in with the change.
             self.rig.insert_floppy(Some(img)).map_err(|x| x.to_string())?;
         } else {
-            self.floppy = Some(img);
+            self.floppy = Some(Disk::floppy_from_image(img).ok_or("Unknown diskette size")?);
         }
         Ok(out)
     }
@@ -157,6 +279,21 @@ impl Server {
             if writeln!(out, "{reply}").is_err() || self.quit {
                 break;
             }
+        }
+    }
+
+    fn diskette(&self) -> Option<&Disk> {
+        match self.rig.machine(FILESERVER) {
+            Ok(m) => m.board.wd.drives[3].as_ref(),
+            Err(_) => self.floppy.as_ref(),
+        }
+    }
+
+    fn swap_diskette(&mut self, disk: Option<Disk>) {
+        if let Ok(m) = self.rig.machine_mut(FILESERVER) {
+            m.board.insert_floppy(disk);
+        } else {
+            self.floppy = disk;
         }
     }
 
@@ -197,22 +334,14 @@ impl Server {
                 Ok(json!(format!("blank {c}x{h}x{sec} disk will be attached at the next fileserver power-on")))
             }
             "floppy" => {
-                let img = if a["path"].is_null() { None } else { Some(read("path")?) };
-                if self.rig.machine(FILESERVER).is_ok() {
-                    self.rig.insert_floppy(img).map_err(e)?;
-                } else {
-                    self.floppy = img;
-                }
+                let img = if a["path"].is_null() { None } else { Some(crate::read_floppy(&s("path")?)?) };
+                self.swap_diskette(img);
                 Ok(json!("ok"))
             }
             "floppy-new" => {
                 let kb = a["kb"].as_u64().unwrap_or(640) as u32;
-                let img = Some(icon_core::hd_diskettes::blank_diskette(kb)?);
-                if self.rig.machine(FILESERVER).is_ok() {
-                    self.rig.insert_floppy(img).map_err(e)?;
-                } else {
-                    self.floppy = img;
-                }
+                let img = Some(Disk::floppy_from_image(icon_core::hd_diskettes::blank_diskette(kb)?).ok_or("Unknown diskette size")?);
+                self.swap_diskette(img);
                 Ok(json!(format!("blank pre-formatted {kb}K diskette inserted")))
             }
             "power" => {
@@ -223,14 +352,14 @@ impl Server {
                         // Keep the disks for the next power-on.
                         if let Ok(m) = self.rig.machine(FILESERVER) {
                             self.hd = m.board.wd.drives[0].as_ref().map(|d| d.data.clone());
-                            self.floppy = m.board.wd.drives[3].as_ref().map(|d| d.data.clone());
+                            self.floppy = m.board.wd.drives[3].clone();
                         }
                     }
                     self.rig.power_off(n);
                     return Ok(json!("off"));
                 }
                 if n == FILESERVER {
-                    self.rig.power_on_fileserver(self.hd.clone(), self.floppy.clone()).map_err(e)?;
+                    self.rig.power_on_with_disk(self.hd.clone(), self.floppy.clone()).map_err(e)?;
                 } else {
                     self.rig.power_on_workstation(n).map_err(e)?;
                 }
@@ -604,8 +733,8 @@ impl Server {
             }
             "floppy-save" => {
                 let path = s("path")?;
-                let d = self.rig.floppy().or_else(|| self.floppy.clone()).ok_or("no diskette")?;
-                std::fs::write(&path, d).map_err(|x| x.to_string())?;
+                let d = self.diskette().ok_or("no diskette")?;
+                crate::save_floppy(&path, &d.data)?;
                 Ok(json!({"path": path}))
             }
             // Files on the fileserver's disks. `disk` is "fd" or "hd"; `part`

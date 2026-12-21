@@ -68,6 +68,59 @@ pub struct Network {
     pub fileserver_rom: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workstation_rom: Option<String>,
+    /// Other computers may join this network (ARCNET over IP, docs/NETWORK.md).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub share: Option<Share>,
+    /// This network's fileserver is another computer's: it joined that one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hub: Option<Hub>,
+    #[serde(flatten)]
+    pub unknown: Unknown,
+}
+
+/// Publishing a network: its fileserver is the hub others join.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Share {
+    pub enabled: bool,
+    /// TCP port (default 7400).
+    pub port: u16,
+    /// Anyone on the local network, or only this computer.
+    pub local_network: bool,
+    /// Asked of every computer that joins; none: anyone may.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+    #[serde(flatten)]
+    pub unknown: Unknown,
+}
+
+impl Default for Share {
+    fn default() -> Self {
+        Self { enabled: false, port: DEFAULT_PORT, local_network: true, password: None, unknown: Unknown::new() }
+    }
+}
+
+/// The port a shared network uses unless told otherwise.
+pub const DEFAULT_PORT: u16 = 7400;
+
+/// A joined network's hub.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Hub {
+    /// `host` or `host:port`, as typed, or the last address found by name.
+    pub address: String,
+    /// Its mDNS instance name, if it was found that way: looked for first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+    /// What the hub calls its network.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub network: Option<String>,
+    /// The hub's identity (its public key, hex), remembered from the first
+    /// link: a hub that can't prove it is refused.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
     #[serde(flatten)]
     pub unknown: Unknown,
 }
@@ -104,7 +157,7 @@ impl Default for NetworkConfig {
 
 impl Default for Network {
     fn default() -> Self {
-        Self { name: None, solo: false, icon2: false, ram_kb: 512, rom: None, fileserver_rom: None, workstation_rom: None, unknown: Unknown::new() }
+        Self { name: None, solo: false, icon2: false, ram_kb: 512, rom: None, fileserver_rom: None, workstation_rom: None, share: None, hub: None, unknown: Unknown::new() }
     }
 }
 

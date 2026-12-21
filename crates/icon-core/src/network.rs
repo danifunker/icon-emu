@@ -311,6 +311,27 @@ impl Network {
         self.lan.nodes.get(slot).is_some_and(|n| n.is_some()) || self.i2(slot).is_some()
     }
 
+    /// ARCNET over IP: the remote computers that joined this network.
+    pub fn peers_mut(&mut self) -> &mut Vec<crate::iplink::Peer> {
+        &mut self.lan.peers
+    }
+
+    /// ARCNET over IP: the link to the hub this network joined.
+    pub fn uplink_mut(&mut self) -> &mut Option<crate::iplink::Peer> {
+        &mut self.lan.uplink
+    }
+
+    /// Exchange packets on the links without running any machine (nothing
+    /// is powered, but a link still wants answering).
+    /// While a link is open, run in real time (`Lan::keep_pace`).
+    pub fn keep_pace(&mut self, on: bool) {
+        self.lan.keep_pace = on;
+    }
+
+    pub fn poll_links(&mut self) {
+        self.lan.network_only();
+    }
+
     /// Run every powered machine for one 60 Hz frame.
     pub fn run_frame(&mut self) {
         self.lan.run((CPU_HZ / 60) as u64);
@@ -479,9 +500,14 @@ impl Network {
 
     /// Insert a floppy image into the fileserver's drive.
     pub fn insert_floppy(&mut self, data: &[u8]) -> Result<(), String> {
-        let disk = Disk::floppy_from_image(data.to_vec())
+        self.insert_floppy_with_protection(data, false)
+    }
+
+    pub fn insert_floppy_with_protection(&mut self, data: &[u8], protected: bool) -> Result<(), String> {
+        let mut disk = Disk::floppy_from_image(data.to_vec())
             .ok_or_else(|| "unrecognised floppy image size".to_string())?;
         if let Some(m) = self.m_mut(FILESERVER) {
+            disk.write_protected = protected;
             m.board.insert_floppy(Some(disk));
         }
         Ok(())

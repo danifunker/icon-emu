@@ -220,6 +220,10 @@ impl NvramWindow {
 pub struct NewNetworkWindow {
     pub window: Retained<NSWindow>,
     target: Retained<Target>,
+    /// The form scrolls if the screen is too short for it.
+    scroll: Retained<objc2_app_kit::NSScrollView>,
+    /// The form's height the window was last fitted to.
+    fitted: f64,
     _close: Retained<crate::files_window::CloseDelegate>,
     shown: Option<icon_gui_core::controller::app::NewNetworkView>,
 }
@@ -227,8 +231,12 @@ pub struct NewNetworkWindow {
 impl NewNetworkWindow {
     pub fn new(mtm: MainThreadMarker, target: &Target) -> Self {
         let (window, close) = window(mtm, NSSize::new(760.0, 490.0), "New Network", ids::newnet::WINDOW, 6);
+        let scroll = objc2_app_kit::NSScrollView::initWithFrame(mtm.alloc(), NSRect::ZERO);
+        scroll.setHasVerticalScroller(true);
+        scroll.setDrawsBackground(false);
+        window.setContentView(Some(&scroll));
         window.makeKeyAndOrderFront(None);
-        Self { window, target: target.retain(), _close: close, shown: None }
+        Self { window, target: target.retain(), scroll, fitted: 0.0, _close: close, shown: None }
     }
 
     pub fn refresh(&mut self, app: &AppController) {
@@ -247,7 +255,7 @@ impl NewNetworkWindow {
         h.setPreferredMaxLayoutWidth(680.0);
         col.addArrangedSubview(&h);
         for f in &view.fields {
-            col.addArrangedSubview(&crate::form::field_row(mtm, t, app, f));
+            col.addArrangedSubview(&crate::form::field_row(mtm, t, app, f, 760.0 - 48.0 - 120.0 - 14.0 - 8.0));
         }
         let buttons = stack(mtm, false, 10.0);
         buttons.addArrangedSubview(&button(mtm, view.cancel, ids::newnet::CANCEL, t, sel!(act:)));
@@ -262,13 +270,42 @@ impl NewNetworkWindow {
             buttons.addArrangedSubview(&l);
         }
         col.addArrangedSubview(&buttons);
+        // Flipped, so the form starts at the top of its scroll view.
         let page: Retained<NSView> = Retained::into_super(crate::ui::FlippedView::new(mtm));
         page.addSubview(&col);
         manual(&col);
+        manual(&page);
         col.topAnchor().constraintEqualToAnchor(&page.topAnchor()).setActive(true);
         col.leadingAnchor().constraintEqualToAnchor(&page.leadingAnchor()).setActive(true);
-        self.window.setContentView(Some(&page));
+        col.bottomAnchor().constraintEqualToAnchor(&page.bottomAnchor()).setActive(true);
+        self.scroll.setDocumentView(Some(&page));
+        let clip = self.scroll.contentView();
+        page.widthAnchor().constraintEqualToAnchor(&clip.widthAnchor()).setActive(true);
+        page.topAnchor().constraintEqualToAnchor(&clip.topAnchor()).setActive(true);
+        // The window as tall as the form (a join's ICON form is longer than
+        // an ICON2's, and was cut off below Create), within the screen; its
+        // top stays where it is.
+        col.layoutSubtreeIfNeeded();
+        let want = col.fittingSize().height.ceil();
+        if want != self.fitted {
+            self.fitted = want;
+            let max = self.window.screen().map(|s| s.visibleFrame().size.height - 60.0).unwrap_or(f64::MAX);
+            let frame = self.window.frame();
+            let top = frame.origin.y + frame.size.height;
+            let width = self.window.contentRectForFrameRect(frame).size.width;
+            self.window.setContentSize(NSSize::new(width, want.min(max).max(200.0)));
+            let x = self.window.frame().origin.x;
+            self.window.setFrameTopLeftPoint(NSPoint::new(x, top));
+        }
         self.shown = Some(view);
+    }
+
+    /// A refresh nobody asked for (networks found on the local network).
+    pub fn refresh_idle(&mut self, app: &AppController) {
+        let fields = self.shown.as_ref().map(|v| v.fields.as_slice()).unwrap_or_default();
+        if !crate::form::busy(&self.window, fields) {
+            self.refresh(app);
+        }
     }
 }
 

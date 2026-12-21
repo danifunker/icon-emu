@@ -26,11 +26,13 @@ pub const KINDS: &[&str] = &[
     "Solo ICON: one ICON on its own",
     "ICON2 network: a LEXICON fileserver and ICON2 workstations (release 5.00)",
     "Standalone ICON2: one ICON2 with the Disk card and its own hard disk",
+    "Join a shared network: workstations here, the fileserver on another computer",
 ];
 const KIND_ICON: usize = 0;
 const KIND_SOLO: usize = 1;
 const KIND_ICON2: usize = 2;
 const KIND_STANDALONE_ICON2: usize = 3;
+const KIND_JOIN: usize = 4;
 
 /// The hard disk a new network starts with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +67,15 @@ pub(super) struct NewNetwork {
     disk: usize,
     existing: Option<PathBuf>,
     ram_kb: u32,
+    /// Joining: the network found (past the list: an address typed), the
+    /// address, the password, ICON2 workstations.
+    found: usize,
+    address: String,
+    password: String,
+    join_icon2: bool,
+    /// The name was typed. Until it is, a network being joined is called
+    /// what its owner calls it (or, at a typed address, that address).
+    named: bool,
 }
 
 impl NewNetwork {
@@ -72,7 +83,10 @@ impl NewNetwork {
         matches!(self.kind, KIND_SOLO | KIND_STANDALONE_ICON2)
     }
     fn icon2(&self) -> bool {
-        self.kind >= KIND_ICON2
+        if self.joining() { self.join_icon2 } else { self.kind >= KIND_ICON2 && self.kind <= KIND_STANDALONE_ICON2 }
+    }
+    pub(super) fn joining(&self) -> bool {
+        self.kind == KIND_JOIN
     }
     fn disk(&self) -> DiskChoice {
         let c = disk_choices(self.kind);
@@ -229,11 +243,12 @@ impl AppController {
             };
             let icon = MenuEntry {
                 id: cmd::ADD_WORKSTATION.into(),
-                label: if self.settings.icon2 { "Add an ICON Workstation" } else { "Add a Workstation" }.into(),
+                label: if self.settings.icon2 || self.joined().is_some() { "Add an ICON Workstation" } else { "Add a Workstation" }.into(),
                 enabled: self.enabled(&AppAction::AddWorkstation),
                 checked: false,
             };
-            if self.settings.icon2 {
+            // A joined network: the fileserver elsewhere may serve either.
+            if self.settings.icon2 || self.joined().is_some() {
                 add.extend([icon2, icon]);
             } else {
                 add.push(icon);
@@ -251,12 +266,20 @@ impl AppController {
             KIND_ICON => "Its machines talk to each other over their own ICONET segment, and to nothing else. Install system 4.x on the fileserver's disk from the installation diskettes.",
             KIND_SOLO => "One machine on its own, as schools without a LEXICON had. Today it is the LEXICON's board started like a standalone ICON (sys.init.solo on its disk); the workstation with its own floppy drive comes later.",
             KIND_ICON2 => "The LEXICON fileserver serves ICON2 workstations (and ICONs). You need a hard disk image with release 5.00 already on it.",
+            KIND_JOIN => "Another computer's network: its fileserver serves these workstations over your local network or the internet (ARCNET over IP). That computer shares it from the fileserver's Properties > Sharing.",
             _ => "An ICON2 on its own, starting from its own hard disk, with no fileserver. You need a hard disk image with release 5.00 on it; if it was made for a fileserver, the app offers to make a copy for the ICON2.",
         };
         let mut fields = vec![
-            Field::new(newnet::NAME, "Name", FieldKind::Text { value: w.name.clone(), monospace: false }).help("What you call this network: \"Lab 3\", \"4.10.05 with House\"."),
+            Field::new(newnet::NAME, "Name", FieldKind::Text { value: self.newnet_name(w), monospace: false }).help(if w.joining() {
+                "What you call this network. Unless you type another, it is called what its owner calls it."
+            } else {
+                "What you call this network: \"Lab 3\", \"4.10.05 with House\"."
+            }),
             Field::new(newnet::KIND, "Kind", FieldKind::Choice { options: KINDS.iter().map(|s| s.to_string()).collect(), selected: w.kind }).help(kind_help),
         ];
+        if w.joining() {
+            return Some(self.join_view(w, fields));
+        }
         if !w.solo() {
             let what = if w.icon2() { "ICON2" } else { "ICON" };
             fields.push(
@@ -333,12 +356,72 @@ impl AppController {
         Some(NewNetworkView { title, intro, cancel, fields, create })
     }
 
+    /// The wizard joining another computer's network.
+    fn join_view(&self, w: &NewNetwork, mut fields: Vec<Field>) -> NewNetworkView {
+        let found = self.found_networks();
+        let mut options: Vec<String> = found.iter().map(|f| f.label()).collect();
+        options.push("Type an address…".into());
+        let typed = w.found >= found.len();
+        fields.push(
+            Field::new(newnet::FOUND, "Network", FieldKind::Choice { options, selected: w.found.min(found.len()) }).help(if found.is_empty() {
+                "Looking on the local network… A shared network shows up here; one elsewhere needs its address."
+            } else {
+                "Shared networks on the local network. Another, elsewhere: type its address."
+            }),
+        );
+        if typed {
+            fields.push(Field::new(newnet::ADDRESS, "Address", FieldKind::Text { value: w.address.clone(), monospace: true }).help("The computer's name or IP address, and :port if it isn't 7400: lab-pc.local, 192.168.1.20:7500."));
+        }
+        fields.push(Field::new(newnet::PASSWORD, "Password", FieldKind::Text { value: w.password.clone(), monospace: false }).help("If that network has one. Saved in this network's file, unencrypted."));
+        let what = if w.join_icon2 { "ICON2" } else { "ICON" };
+        fields.push(
+            Field::new(newnet::JOIN_KIND, "Workstations are", FieldKind::Choice { options: vec!["ICONs".into(), "ICON2s (release 5.00 on its fileserver)".into()], selected: w.join_icon2 as usize })
+                .help(if typed { "What that network's fileserver serves: ICONs with system 4.x, ICON2s with release 5.00." } else { "Set from what that network shares; change it if you know better." }),
+        );
+        fields.push(
+            Field::new(
+                newnet::WORKSTATIONS,
+                "Workstations",
+                FieldKind::Choice { options: (1..=MAX_WORKSTATIONS).map(|n| if n == 1 { format!("1 {what}") } else { format!("{n} {what}s") }).collect(), selected: w.workstations - 1 },
+            )
+            .help("Run here, on that network. Its fileserver gives them their node numbers when they join."),
+        );
+        if w.join_icon2 {
+            fields.push(Field::new("newnet.rom", "Boot ROM", FieldKind::Note { text: "icon-emu's own ICON2 ROM (built in); it boots the ICON2s from that network's fileserver.".into(), warn: false }));
+        } else {
+            fields.push(
+                Field::new(newnet::RAM, "Memory", FieldKind::Choice { options: vec!["512 KB".into(), "1 MB (CEMCORP upgrade card)".into()], selected: (w.ram_kb == 1024) as usize })
+                    .help("For the workstations here. 1 MB needs the Rel 2.11 boot ROM (the built-in one) and system 4.10.05 on that fileserver."),
+            );
+            fields.push(Field::new("newnet.rom", "Boot ROM", FieldKind::Note { text: format!("{} — change it later in Properties.", self.rom_label()), warn: false }));
+        }
+        let create = if self.newnet_name(w).trim().is_empty() {
+            Enabled::No("Give it a name".into())
+        } else if typed && w.address.trim().is_empty() {
+            Enabled::No("Type the address".into())
+        } else {
+            self.all_off()
+        };
+        let (title, intro, cancel) = if w.first {
+            ("Set Up Your Network", "Welcome to the ICON Emulator. Join a network another computer shares: its fileserver serves the workstations you run here. Skip gives you a LEXICON fileserver and one ICON, with no hard disk.", "Skip")
+        } else {
+            ("New Network", "A new network: a LEXICON fileserver with its workstations, one machine on its own, or workstations on another computer's network.", "Cancel")
+        };
+        NewNetworkView { title, intro, cancel, fields, create }
+    }
+
     /// The wizard's controls (`value_action`).
     pub(super) fn newnet_value(&self, id: &str, v: &ControlValue) -> Option<AppAction> {
         let w = self.new_network.as_ref()?;
         let mut w = w.clone();
         match (id, v) {
-            (newnet::NAME, ControlValue::Text(t)) => w.name = t.clone(),
+            (newnet::NAME, ControlValue::Text(t)) => {
+                if *t == self.newnet_name(&w) {
+                    return None; // not changed: still the network's own name, while joining
+                }
+                w.name = t.clone();
+                w.named = true;
+            }
             (newnet::KIND, ControlValue::Index(i)) => {
                 let kind = (*i).min(KINDS.len() - 1);
                 if (kind >= KIND_ICON2) != w.icon2() {
@@ -350,15 +433,43 @@ impl AppController {
             (newnet::WORKSTATIONS, ControlValue::Index(i)) => w.workstations = (i + 1).min(MAX_WORKSTATIONS),
             (newnet::DISK, ControlValue::Index(i)) => w.disk = (*i).min(disk_choices(w.kind).len() - 1),
             (newnet::RAM, ControlValue::Index(i)) => w.ram_kb = if *i == 1 { 1024 } else { 512 },
+            (newnet::FOUND | newnet::ADDRESS | newnet::PASSWORD | newnet::JOIN_KIND, v) => {
+                match (id, v) {
+                    (newnet::FOUND, ControlValue::Index(i)) => {
+                        w.found = *i;
+                        if let Some(f) = self.found_networks().get(*i) {
+                            w.join_icon2 = f.icon2;
+                        }
+                    }
+                    (newnet::ADDRESS, ControlValue::Text(t)) => w.address = t.trim().to_string(),
+                    (newnet::PASSWORD, ControlValue::Text(t)) => w.password = t.to_string(),
+                    (newnet::JOIN_KIND, ControlValue::Index(i)) => w.join_icon2 = *i == 1,
+                    _ => return None,
+                }
+                return Some(AppAction::NewNetworkJoinSet { found: w.found, address: w.address, password: w.password, icon2: w.join_icon2 });
+            }
             _ => return None,
         }
-        Some(AppAction::NewNetworkSet { name: w.name, kind: w.kind, workstations: w.workstations, disk: w.disk, ram_kb: w.ram_kb })
+        Some(AppAction::NewNetworkSet { name: w.name, named: w.named, kind: w.kind, workstations: w.workstations, disk: w.disk, ram_kb: w.ram_kb })
+    }
+
+    /// The wizard's name for the network: as typed, or while joining and
+    /// none was, the shared network's (the one picked, else the address typed).
+    fn newnet_name(&self, w: &NewNetwork) -> String {
+        if !w.joining() || w.named {
+            return w.name.clone();
+        }
+        match self.found_networks().get(w.found) {
+            Some(f) => f.name.clone(),
+            None if !w.address.trim().is_empty() => w.address.trim().to_string(),
+            None => w.name.clone(),
+        }
     }
 
     /// On the first launch (and after a reset, or when the last network was
     /// deleted): the wizard asks what the app's network should be.
     pub(super) fn ask_first_network(&mut self) {
-        self.new_network = Some(NewNetwork { first: true, name: self.network_name(), kind: KIND_ICON, workstations: 1, disk: 0, existing: None, ram_kb: self.ram_kb() });
+        self.new_network = Some(NewNetwork { first: true, name: self.network_name(), kind: KIND_ICON, workstations: 1, disk: 0, existing: None, ram_kb: self.ram_kb(), found: 0, address: String::new(), password: String::new(), join_icon2: false, named: false });
     }
 
     /// Switch to network `id`: save this one, then open that one.
@@ -378,11 +489,12 @@ impl AppController {
             // In place of the stand-in, and free to have its name.
             let _ = lib.delete(&self.network_id);
         }
-        let id = lib.new_id(&w.name);
+        let name = self.newnet_name(&w).trim().to_string();
+        let id = lib.new_id(&name);
         let mut c = NetworkConfig::default();
-        c.network.name = Some(w.name.trim().to_string());
+        c.network.name = Some(name);
         // Release 5.00 needs the 1 MB card on the fileserver.
-        c.network.ram_kb = if w.kind == KIND_ICON2 { 1024 } else { w.ram_kb };
+        c.network.ram_kb = if w.kind == KIND_ICON2 || (w.joining() && w.join_icon2) { 1024 } else { w.ram_kb };
         c.network.solo = w.solo();
         c.network.icon2 = w.icon2();
         let ws = || {
@@ -393,6 +505,18 @@ impl AppController {
             m
         };
         c.workstations = if w.solo() { Vec::new() } else { (0..w.workstations).map(|_| ws()).collect() };
+        if w.joining() {
+            let found = self.found_networks().get(w.found).cloned();
+            c.network.hub = Some(icon_core::config::Hub {
+                address: found.as_ref().map(|f| f.address.clone()).unwrap_or_else(|| super::app_link::with_port(&w.address)),
+                service: found.as_ref().map(|f| f.fullname.clone()),
+                password: Some(w.password.clone()).filter(|p| !p.is_empty()),
+                network: found.map(|f| f.name),
+                key: None,
+                unknown: Default::default(),
+            });
+            c.fileserver.printer = false;
+        }
         if w.kind == KIND_STANDALONE_ICON2 {
             c.fileserver.kind = icon_core::network::ICON2.into();
             c.fileserver.printer = false;
@@ -448,7 +572,7 @@ impl AppController {
             AppAction::OpenNewNetwork if !self.settings.set_up => self.ask_first_network(),
             AppAction::OpenNewNetwork => {
                 let n = self.networks().len() + 1;
-                self.new_network = Some(NewNetwork { first: false, name: format!("Network {n}"), kind: KIND_ICON, workstations: 1, disk: 0, existing: None, ram_kb: self.ram_kb() });
+                self.new_network = Some(NewNetwork { first: false, name: format!("Network {n}"), kind: KIND_ICON, workstations: 1, disk: 0, existing: None, ram_kb: self.ram_kb(), found: 0, address: String::new(), password: String::new(), join_icon2: false, named: false });
             }
             AppAction::CloseNewNetwork => self.new_network = None,
             AppAction::CancelNewNetwork => {
@@ -457,13 +581,22 @@ impl AppController {
                     self.save_settings();
                 }
             }
-            AppAction::NewNetworkSet { name, kind, workstations, disk, ram_kb } => {
+            AppAction::NewNetworkSet { name, named, kind, workstations, disk, ram_kb } => {
                 if let Some(w) = &mut self.new_network {
                     w.name = name;
+                    w.named = named;
                     w.kind = kind;
                     w.workstations = workstations;
                     w.disk = disk;
                     w.ram_kb = ram_kb;
+                }
+            }
+            AppAction::NewNetworkJoinSet { found, address, password, icon2 } => {
+                if let Some(w) = &mut self.new_network {
+                    w.found = found;
+                    w.address = address;
+                    w.password = password;
+                    w.join_icon2 = icon2;
                 }
             }
             AppAction::NewNetworkPickDisk => {
@@ -472,6 +605,9 @@ impl AppController {
             }
             AppAction::CreateNetwork => {
                 let Some(w) = self.new_network.clone() else { return };
+                if w.joining() {
+                    return self.create_network(None, fx);
+                }
                 match w.disk() {
                     d @ (DiskChoice::New64 | DiskChoice::New10) => {
                         let file = format!("{}.img", self.lib().new_id(&w.name));

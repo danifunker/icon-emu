@@ -147,6 +147,13 @@ impl PropsWindow {
         *self.ui.shown.borrow_mut() = Some(view);
     }
 
+    /// A refresh nobody asked for (the link's status): not while a field is being typed in.
+    pub fn refresh_idle(&mut self, app: &AppController) {
+        if !win::editing(self.ui.page) {
+            self.refresh(app);
+        }
+    }
+
     pub fn close(self) {
         win::destroy(self.ui.hwnd);
     }
@@ -248,6 +255,13 @@ impl NewNetworkWindow {
             None => {}
         }
         self.shown = Some(view);
+    }
+
+    /// A refresh nobody asked for (networks found on the local network).
+    pub fn refresh_idle(&mut self, app: &AppController) {
+        if !win::editing(self.page) {
+            self.refresh(app);
+        }
     }
 
     pub fn close(self) {

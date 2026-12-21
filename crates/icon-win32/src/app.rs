@@ -436,6 +436,16 @@ fn draw() {
         if let Some(t) = &mut s.typing {
             t.refresh(&s.app);
         }
+        // What changes on its own: a shared network's status (who joined,
+        // the link to the hub) and the networks found on the local network.
+        if every {
+            if let Some(p) = &mut s.props {
+                p.refresh_idle(&s.app);
+            }
+            if let Some(w) = &mut s.newnet {
+                w.refresh_idle(&s.app);
+            }
+        }
         // Full screen ends from the controller too (Ctrl+Alt, power off).
         if s.full.is_some() != s.app.full_screen() {
             sync_windows(s);

@@ -10,3 +10,15 @@ qnx2fs = "0.4.1"
 # The network configuration file (config.rs).
 serde = { version = "1", features = ["derive"] }
 toml = "1"
+# ARCNET over IP: the answer to a hub's password challenge (iplink.rs).
+sha2 = "0.10"
+snow = { version = "0.10", optional = true }
+
+dsk-floppy = { version = "0.2.1", optional = true }
+dsk-flux = { version = "0.3.0", optional = true }
+
+[features]
+floppy-images = ["dep:dsk-floppy", "dep:dsk-flux"]
+# ARCNET over IP, encrypted (iplink::secure): Noise NX, as MiSTerKVMS. Not
+# for the web page, which has no raw sockets.
+secure = ["dep:snow"]

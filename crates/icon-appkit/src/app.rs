@@ -5,7 +5,7 @@
 //! an action or tick and to refresh views; effects (modal panels) run with no
 //! borrow held, so the frame timer keeps the machines running underneath.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
@@ -48,6 +48,8 @@ thread_local! {
     static TIMER: RefCell<Option<Retained<NSTimer>>> = const { RefCell::new(None) };
     /// When the next frame is due.
     static PACER: RefCell<FramePacer> = RefCell::new(FramePacer::new());
+    /// Frames run, to do some things only every so often.
+    static FRAMES: Cell<u64> = const { Cell::new(0) };
     /// Test hook: the steps of `ICON_APPKIT_SCRIPT` (`controller::script`).
     static SCRIPT: RefCell<script::Runner> = RefCell::default();
 }
@@ -524,9 +526,24 @@ pub fn tick() {
     }
     for _ in 0..frames {
         script_step();
-        let fx = with(|s| s.app.tick());
+        let fx = with(|s| {
+            let loading = s.app.loading_floppy();
+            let fx = s.app.tick();
+            if loading && !s.app.loading_floppy() {
+                s.win.refresh(&s.app);
+                sync_windows(s);
+            }
+            fx
+        });
         run_effects(fx.unwrap_or_default());
     }
+    // Twice a second: what changes on its own (a shared network's status,
+    // the networks found on the local network).
+    let every = FRAMES.with(|f| {
+        let n = f.get();
+        f.set(n + frames as u64);
+        n / 30 != (n + frames as u64) / 30
+    });
     with(|s| {
         keep_awake(s);
         s.win.draw(&s.app);
@@ -539,6 +556,14 @@ pub fn tick() {
         }
         if let Some(t) = &mut s.typing {
             t.refresh(&s.app);
+        }
+        if every {
+            if let Some(p) = &mut s.props {
+                p.refresh_idle(&s.app);
+            }
+            if let Some(w) = &mut s.newnet {
+                w.refresh_idle(&s.app);
+            }
         }
         // Full screen ends from the controller too (Ctrl+Option, power off).
         if s.full.is_some() != s.app.full_screen() {

@@ -28,6 +28,9 @@ mod app_chrome;
 mod app_props;
 #[path = "app_networks.rs"]
 mod app_networks;
+#[path = "app_link.rs"]
+mod app_link;
+pub use app_link::Found;
 pub use app_networks::{LibraryItem, NetworkRow, NewNetworkView};
 pub use app_props::on_machine;
 
@@ -213,7 +216,7 @@ pub enum AppAction {
     /// Its Cancel, or Skip: an answer.
     CancelNewNetwork,
     /// The wizard's answers.
-    NewNetworkSet { name: String, kind: usize, workstations: usize, disk: usize, ram_kb: u32 },
+    NewNetworkSet { name: String, named: bool, kind: usize, workstations: usize, disk: usize, ram_kb: u32 },
     NewNetworkPickDisk,
     CreateNetwork,
     RenameNetwork(String),
@@ -227,6 +230,17 @@ pub enum AppAction {
     PrepareSolo,
     /// Turn 1.2/1.44 MB diskettes on or off on the fileserver's hard disk.
     HdDiskettes,
+    /// Publishing this network (ARCNET over IP): on or off, where, the port, the password.
+    SetShare(icon_core::config::Share),
+    /// A joined network's hub: its address, the password.
+    SetHub(icon_core::config::Hub),
+    /// Drop the link to the hub and connect again.
+    Reconnect,
+    /// The hub proved another identity than the one remembered: trust it.
+    TrustHub,
+    /// The New Network wizard's join answers: the network found (or past
+    /// the list: typed), the address, the password, ICON2 workstations.
+    NewNetworkJoinSet { found: usize, address: String, password: String, icon2: bool },
 }
 
 /// Front-panel lights, as `Network::lights` packs them.
@@ -294,6 +308,7 @@ pub struct AppController {
     /// waiting on whether to save a LEXICON copy (`CONFIRM_HD_LEXICON`).
     hd_to_convert: Option<DiskFile>,
     floppy: Option<DiskFile>,
+    loading_floppy: Option<std::thread::JoinHandle<Result<(DiskFile, Option<String>), String>>>,
     /// The boot ROM in use and what to call it: [fileserver, workstations].
     roms: [Option<(Vec<u8>, String)>; 2],
     /// Host keys down, with the slot and mapping they went to.
@@ -325,6 +340,8 @@ pub struct AppController {
     /// Each node sent or received a packet in the last frame (its network light).
     net_busy: Vec<bool>,
     net_seen: Vec<u64>,
+    /// ARCNET over IP: publishing this network, or the link to a hub.
+    link: app_link::LinkState,
     #[cfg(feature = "audio")]
     audio: Option<crate::model::audio::Output>,
 }
@@ -475,6 +492,7 @@ impl AppController {
             hard_disk: None,
             hd_to_convert: None,
             floppy: None,
+            loading_floppy: None,
             roms: [None, None],
             host_held: HashMap::new(),
             held: HashMap::new(),
@@ -498,6 +516,7 @@ impl AppController {
             monitor: Default::default(),
             net_busy: Vec::new(),
             net_seen: Vec::new(),
+            link: Default::default(),
             #[cfg(feature = "audio")]
             audio: None,
         };
@@ -516,9 +535,15 @@ impl AppController {
             }
         }
         if let Some(p) = app.settings.floppy.clone() {
-            match DiskFile::read(&p) {
-                Ok(d) => app.floppy = Some(d),
-                Err(_) => app.settings.floppy = None,
+            match DiskFile::diskette(&p) {
+                Ok((d, warning)) => {
+                    app.floppy = Some(d);
+                    if let Some(w) = warning { fx.push(alert("Diskette read errors", w)); }
+                }
+                Err(e) => {
+                    app.settings.floppy = None;
+                    fx.push(alert("The diskette could not be reopened", e));
+                }
             }
         }
         (app, fx)
@@ -536,6 +561,11 @@ impl AppController {
 
     /// "LEXICON fileserver" or "ICON workstation N".
     pub fn machine_label(&self, slot: usize) -> String {
+        if slot == FILESERVER {
+            if let Some(h) = self.joined() {
+                return format!("Shared fileserver: {}", h.network.clone().unwrap_or_else(|| h.address.clone()));
+            }
+        }
         match self.net.kind(slot).as_str() {
             LEXICON if self.settings.solo => "Solo ICON".into(),
             LEXICON => "LEXICON fileserver".into(),
@@ -600,8 +630,12 @@ impl AppController {
         self.hard_disk.as_ref().map(|d| format!("{} ({:.1} MB)", d.name(), d.data.len() as f64 / 1048576.0))
     }
 
+    pub fn loading_floppy(&self) -> bool {
+        self.loading_floppy.is_some()
+    }
+
     pub fn floppy(&self) -> Option<String> {
-        self.floppy.as_ref().map(DiskFile::name)
+        self.floppy.as_ref().map(|d| if d.write_protected { format!("{} (read-only)", d.name()) } else { d.name() })
     }
 
     /// Where the hard disk's image file is, in full.
@@ -686,6 +720,18 @@ impl AppController {
     pub fn enabled(&self, action: &AppAction) -> Enabled {
         let fs_off = || Enabled::when(!self.is_on(FILESERVER), || "Power off the fileserver first".into());
         match action {
+            AppAction::Power(slot) if *slot < self.slots() && !self.is_on(*slot) && self.joined().is_some() => {
+                if *slot == FILESERVER {
+                    Enabled::No(format!("This network's fileserver is on another computer ({})", self.joined().map(|h| h.address.clone()).unwrap_or_default()))
+                } else if !self.connected() {
+                    Enabled::No("Not connected to the shared network yet".into())
+                } else if let Some(other) = (1..self.slots()).find(|&o| o != *slot && self.node(o) == self.node(*slot)) {
+                    // Two stations on one node: each gets the other's packets.
+                    Enabled::No(format!("{} has node {} too: connect again so the shared network gives it its own", self.machine_label(other), self.node(*slot)))
+                } else {
+                    Enabled::Yes
+                }
+            }
             AppAction::Power(slot) => Enabled::when(*slot < self.slots(), || "No such machine".into()),
             AppAction::Capture => Enabled::when(self.is_on(self.selected) && self.captured.is_none(), || "Power the machine on first".into()),
             AppAction::Release => Enabled::when(self.captured.is_some(), || "Nothing is captured".into()),
@@ -814,9 +860,14 @@ impl AppController {
             | AppAction::CloseNewNetwork
             | AppAction::CancelNewNetwork
             | AppAction::NewNetworkSet { .. }
+            | AppAction::NewNetworkJoinSet { .. }
             | AppAction::NewNetworkPickDisk
             | AppAction::RenameNetwork(_)
+            | AppAction::SetShare(_)
+            | AppAction::SetHub(_)
+            | AppAction::Reconnect
             | AppAction::ToggleNetwork(_) => Enabled::Yes,
+            AppAction::TrustHub => Enabled::when(self.link.changed.is_some(), || "The other computer's identity hasn't changed".into()),
             AppAction::PrintoutSavePdf | AppAction::PrintoutDelete | AppAction::PrintoutRestyle => {
                 Enabled::when(self.printer().and_then(|p| p.selected).is_some(), || "Select a printout".into())
             }
@@ -968,6 +1019,8 @@ impl AppController {
             cmd::PROPERTIES => AppAction::OpenProperties(self.selected),
             cmd::NEW_NETWORK => AppAction::OpenNewNetwork,
             cmd::PREPARE_SOLO => AppAction::PrepareSolo,
+            super::ids::HUB_RECONNECT => AppAction::Reconnect,
+            super::ids::HUB_TRUST => AppAction::TrustHub,
             cmd::HD_DISKETTES => AppAction::HdDiskettes,
             cmd::NEW_FLOPPY_1440 => AppAction::NewFloppy1440,
             super::ids::newnet::PICK => AppAction::NewNetworkPickDisk,
@@ -1045,6 +1098,9 @@ impl AppController {
         }
         if id.starts_with("newnet.") {
             return self.newnet_value(id, &value);
+        }
+        if id.starts_with("share.") || id.starts_with("hub.") {
+            return self.link_value(id, &value);
         }
         if let (Some(k), ControlValue::Bool(b)) = (id.strip_prefix("nvram.loader."), &value) {
             let on = self.nvram()?.rows.into_iter().find(|r| r.name == "loaders")?.has_loader(k);
@@ -1317,7 +1373,7 @@ impl AppController {
         }
         if slot == FILESERVER && !self.standalone_icon2() {
             if let Some(f) = &self.floppy {
-                if let Err(e) = self.net.insert_floppy(&f.data) {
+                if let Err(e) = self.net.insert_floppy_with_protection(&f.data, f.write_protected) {
                     fx.push(alert("The diskette could not be inserted", e));
                 }
             }
@@ -1349,6 +1405,18 @@ impl AppController {
         self.settings.hard_disk = Some(disk.path.clone());
         let whose = if self.standalone_icon2() { "ICON2" } else { "fileserver" };
         fx.push(Effect::Toast(format!("Hard disk: {} (used at the {whose}'s next power-on)", disk.name())));
+        // Release 5.00's fileserver needs the 1 MB card. With 512 KB it still
+        // boots and logs workstations in, but they never get the ICONIX
+        // picture above Login (found sharing a 5.00 disk from Linux).
+        if !self.standalone_icon2() && self.settings.ram_kb < 1024 && has_release_500(&disk.data) {
+            if (0..self.slots()).all(|s| !self.is_on(s)) && self.roms_are_rel211() {
+                self.net.set_ram_kb(1024);
+                self.settings.ram_kb = 1024;
+                fx.push(Effect::Toast("Release 5.00 is on this disk: its fileserver needs the 1 MB memory card, so this network has it now".into()));
+            } else {
+                fx.push(Effect::Toast("Release 5.00 is on this disk: its fileserver needs the 1 MB memory card and the Rel 2.11 boot ROM (Properties)".into()));
+            }
+        }
         self.hard_disk = Some(disk);
         self.save_settings();
     }
@@ -1375,6 +1443,22 @@ impl AppController {
                     disk.name()
                 ),
                 yes: "Save ICON2 Copy…".into(),
+                destructive: false,
+            }));
+            self.hd_to_convert = Some(disk);
+            return;
+        }
+        if icon_core::lexicon::boots_icon2(&laid_out) {
+            // A standalone ICON2's disk (`icon-cli disk … icon2`): the LEXICON's
+            // ROM can't start it, and its ICON2s would get a broken system.
+            fx.push(Effect::Confirm(ConfirmSpec {
+                purpose: CONFIRM_HD_LEXICON,
+                title: "Make a LEXICON copy of this disk?".into(),
+                message: format!(
+                    "{} was set up for a standalone ICON2: it boots an ICON2 from its own Disk                      card, and the LEXICON can't boot from it.\n\nSave a copy that boots on                      the LEXICON and use that? The copy gets the LEXICON's boot loader and                      kernel; its files are not touched, and the original file is not changed.                      The fileserver needs the 1 MB memory card for release 5.00.\n\nCancel uses                      the disk as it is: the fileserver cannot boot from it.",
+                    disk.name()
+                ),
+                yes: "Save LEXICON Copy…".into(),
                 destructive: false,
             }));
             self.hd_to_convert = Some(disk);
@@ -1420,11 +1504,23 @@ impl AppController {
         self.net.kind(FILESERVER) == icon_core::network::ICON2
     }
 
+    fn finish_floppy(&mut self, result: Result<(DiskFile, Option<String>), String>, fx: &mut Vec<Effect>) {
+        match result {
+            Ok((disk, warning)) => {
+                let protected = disk.write_protected;
+                self.set_floppy(Some(disk), fx);
+                if protected { fx.push(Effect::Toast("Diskette inserted read-only".into())); }
+                if let Some(w) = warning { fx.push(alert("Diskette read errors", w)); }
+            }
+            Err(e) => fx.push(alert("The diskette image could not be opened", e)),
+        }
+    }
+
     fn set_floppy(&mut self, disk: Option<DiskFile>, fx: &mut Vec<Effect>) {
         if self.net.is_on(FILESERVER) {
             match &disk {
                 Some(d) => {
-                    if let Err(e) = self.net.insert_floppy(&d.data) {
+                    if let Err(e) = self.net.insert_floppy_with_protection(&d.data, d.write_protected) {
                         fx.push(alert("The diskette could not be inserted", e));
                         return;
                     }
@@ -1433,6 +1529,7 @@ impl AppController {
                 None => self.net.eject_floppy(),
             }
         }
+        self.loading_floppy = None;
         self.settings.floppy = disk.as_ref().map(|d| d.path.clone());
         self.floppy = disk;
         self.save_settings();
@@ -1440,7 +1537,7 @@ impl AppController {
 
     fn create_image(path: &Path, data: Vec<u8>) -> Result<DiskFile, String> {
         disks::write_atomic(path, &data)?;
-        Ok(DiskFile { path: path.to_path_buf(), data })
+        Ok(DiskFile { path: path.to_path_buf(), data, write_protected: false })
     }
 
     fn answer(&mut self, answer: Answer, fx: &mut Vec<Effect>) {
@@ -1492,10 +1589,15 @@ impl AppController {
                         }
                     }
                     PICK_FD_INSERT => {
-                        self.sync_disks(fx);
-                        match DiskFile::read(&path) {
-                            Ok(d) => self.set_floppy(Some(d), fx),
-                            Err(e) => fx.push(alert("The diskette image could not be opened", e)),
+                        // Keep the old disk mounted until decoding succeeds. A newer
+                        // selection or eject discards the previous worker's result.
+                        self.loading_floppy = None;
+                        if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("a2r")) {
+                            fx.push(Effect::Toast("Reading A2R diskette…".into()));
+                            self.loading_floppy = Some(std::thread::spawn(move || DiskFile::diskette(&path)));
+                        } else {
+                            self.sync_disks(fx);
+                            self.finish_floppy(DiskFile::diskette(&path), fx);
                         }
                     }
                     PICK_FD_NEW | PICK_FD_NEW_1440 => {
@@ -1509,6 +1611,10 @@ impl AppController {
                     PICK_FD_COPY => {
                         self.sync_disks(fx);
                         if let Some(d) = &self.floppy {
+                            if d.write_protected && d.path == path {
+                                fx.push(alert("The copy could not be saved", "Choose a new .img file for the diskette."));
+                                return;
+                            }
                             match disks::write_atomic(&path, &d.data) {
                                 Ok(()) => fx.push(Effect::Toast(format!("Saved a copy as {}", path.display()))),
                                 Err(e) => fx.push(alert("The copy could not be saved", e)),
@@ -1609,6 +1715,7 @@ impl Controller for AppController {
     }
 
     fn tick(&mut self) -> Vec<Effect> {
+        self.link_tick();
         self.tick_frame()
     }
 }
@@ -1636,7 +1743,18 @@ impl AppController {
                 self.settings.workstations = slot;
                 self.settings.kinds.resize(slot - 1, ICON.to_string());
                 self.settings.kinds.push(kind.to_string());
+                // On a joined network the others' nodes came from its
+                // fileserver: take one none of them has until it gives one.
+                if self.joined().is_some() {
+                    let used: Vec<usize> = (1..slot).map(|o| self.node(o)).collect();
+                    if let Some(n) = (16..=250).find(|n| !used.contains(n)) {
+                        if n != self.node(slot) {
+                            self.set_node(slot, n as u8);
+                        }
+                    }
+                }
                 self.save_settings();
+                self.rejoin();
             }
             AppAction::RemoveWorkstation => {
                 if self.net.remove_last_node() {
@@ -1648,6 +1766,7 @@ impl AppController {
                         self.selected = FILESERVER;
                     }
                     self.save_settings();
+                    self.rejoin();
                 }
             }
             AppAction::OpenHardDisk => fx.push(Effect::PickFile(image_filters(PickSpec::open(PICK_HD_OPEN, "Open Hard Disk Image")))),
@@ -1660,7 +1779,11 @@ impl AppController {
                 fx.push(Effect::PickFile(PickSpec::save(purpose, title, name)));
             }
             AppAction::SaveHardDiskCopy => {
-                let name = self.hard_disk.as_ref().map(|d| format!("copy of {}", d.name())).unwrap_or_default();
+                let name = self.hard_disk.as_ref().map(|d| {
+                    let mut name = PathBuf::from(format!("copy of {}", d.name()));
+                    if d.write_protected { name.set_extension("img"); }
+                    name.to_string_lossy().into_owned()
+                }).unwrap_or_default();
                 fx.push(Effect::PickFile(PickSpec::save(PICK_HD_COPY, "Save a Copy of the Hard Disk", name)));
             }
             AppAction::DetachHardDisk => {
@@ -1670,11 +1793,15 @@ impl AppController {
             }
             AppAction::ShowHardDisk => fx.extend(self.hard_disk.as_ref().map(|d| Effect::Reveal(d.path.clone()))),
             AppAction::ShowFloppy => fx.extend(self.floppy.as_ref().map(|d| Effect::Reveal(d.path.clone()))),
-            AppAction::InsertFloppy => fx.push(Effect::PickFile(image_filters(PickSpec::open(PICK_FD_INSERT, "Insert Diskette Image")))),
+            AppAction::InsertFloppy => fx.push(Effect::PickFile(PickSpec::open(PICK_FD_INSERT, "Insert Diskette Image").filter("Diskette images", &["img", "ima", "dsk", "bin", "raw", "imd", "a2r"]))),
             AppAction::NewFloppy => fx.push(Effect::PickFile(PickSpec::save(PICK_FD_NEW, "New Blank Diskette (640K, QNX-formatted)", "blank-640k.img"))),
             AppAction::NewFloppy1440 => fx.push(Effect::PickFile(PickSpec::save(PICK_FD_NEW_1440, "New Blank 1.44 MB Diskette (QNX-formatted)", "blank-1440k.img"))),
             AppAction::SaveFloppyCopy => {
-                let name = self.floppy.as_ref().map(|d| format!("copy of {}", d.name())).unwrap_or_default();
+                let name = self.floppy.as_ref().map(|d| {
+                    let mut name = PathBuf::from(format!("copy of {}", d.name()));
+                    if d.write_protected { name.set_extension("img"); }
+                    name.to_string_lossy().into_owned()
+                }).unwrap_or_default();
                 fx.push(Effect::PickFile(PickSpec::save(PICK_FD_COPY, "Save a Copy of the Diskette", name)));
             }
             AppAction::EjectFloppy => {
@@ -1907,6 +2034,7 @@ impl AppController {
             | AppAction::CloseNewNetwork
             | AppAction::CancelNewNetwork
             | AppAction::NewNetworkSet { .. }
+            | AppAction::NewNetworkJoinSet { .. }
             | AppAction::NewNetworkPickDisk
             | AppAction::CreateNetwork
             | AppAction::RenameNetwork(_)
@@ -1914,6 +2042,10 @@ impl AppController {
             | AppAction::ResetSettings
             | AppAction::PrepareSolo
             | AppAction::HdDiskettes => self.network_action(action, &mut fx),
+            AppAction::SetShare(s) => self.set_share(s),
+            AppAction::SetHub(h) => self.set_hub(h),
+            AppAction::Reconnect => self.reconnect(),
+            AppAction::TrustHub => self.trust_hub(),
             AppAction::OpenProperties(slot) => self.open_properties(slot, "general"),
             AppAction::OpenDisplay => self.open_properties(self.selected, "display"),
             AppAction::CloseProperties => self.props = None,
@@ -1974,6 +2106,12 @@ impl AppController {
 
     fn tick_frame(&mut self) -> Vec<Effect> {
         let mut fx = Vec::new();
+        if self.loading_floppy.as_ref().is_some_and(|job| job.is_finished()) {
+            let result = self.loading_floppy.take().unwrap().join().unwrap_or_else(|_| Err("A2R decoding failed".into()));
+            self.sync_disks(&mut fx);
+            self.finish_floppy(result, &mut fx);
+            if self.files.is_some() { self.refresh_files(); }
+        }
         self.finish_recordings(false, &mut fx);
         if (0..self.slots()).all(|s| !self.is_on(s)) {
             return fx;
@@ -2020,6 +2158,12 @@ impl AppController {
     }
 }
 
+/// Release 5.00 is on this disk image: its fileserver's diskette driver is.
+fn has_release_500(data: &[u8]) -> bool {
+    let mut img = icon_core::devices::wd1002::Disk::hard_auto(data.to_vec()).data;
+    icon_core::files::select(&img, 0).is_ok_and(|off| icon_core::files::read_file(&mut img, off, "/boot/auxi/icon1_fd.auxi", false).is_ok())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2029,6 +2173,38 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("icon-gui-core-test-{}-{:?}", std::process::id(), std::thread::current().id()));
         let (a, _) = AppController::with_settings_file(dir.join("settings.json"));
         a
+    }
+
+    #[test]
+    fn archived_diskettes_stay_protected_across_reopen_and_failed_swaps() {
+        let dir = temp_dir("archive");
+        let path = dir.join("disk.IMD");
+        let settings = dir.join("settings.json");
+        let mut imd = b"IMD 1.18 test\x1a".to_vec();
+        for c in 0..80 {
+            for h in 0..2 {
+                imd.extend([5, c, h, 8, 2, 1, 2, 3, 4, 5, 6, 7, 8]);
+                for _ in 0..8 { imd.extend([2, 0xe5]); }
+            }
+        }
+        std::fs::write(&path, &imd).unwrap();
+        let (mut a, _) = AppController::with_settings_file(settings.clone());
+        let insert = |p| AppAction::Answer(Answer::Picked { purpose: PICK_FD_INSERT, paths: vec![p] });
+        a.apply(insert(path.clone()));
+        assert_eq!(a.floppy.as_ref().unwrap().data.len(), 655360);
+        a.shutdown();
+        let (mut a, _) = AppController::with_settings_file(settings);
+        assert!(a.floppy.as_mut().unwrap().write(Vec::new()).is_err());
+        a.apply(AppAction::Answer(Answer::Picked { purpose: PICK_FD_COPY, paths: vec![path.clone()] }));
+        let broken = dir.join("broken.A2R");
+        std::fs::write(&broken, b"A2R3").unwrap();
+        a.apply(insert(broken));
+        while !a.loading_floppy.as_ref().unwrap().is_finished() { std::thread::yield_now(); }
+        assert!(a.tick_frame().iter().any(|e| matches!(e, Effect::Alert { .. })));
+        assert_eq!(a.floppy.as_ref().unwrap().path, path);
+        assert_eq!(std::fs::read(path).unwrap(), imd);
+        a.apply(AppAction::EjectFloppy);
+        assert!(a.floppy.is_none());
     }
 
     #[test]
@@ -2119,6 +2295,56 @@ mod tests {
         std::fs::write(&lex, disks::factory_hard_disk_64mb()).unwrap();
         let fx = a.apply(AppAction::Answer(Answer::Picked { purpose: PICK_HD_OPEN, paths: vec![lex.clone()] }));
         assert!(!fx.iter().any(|e| matches!(e, Effect::Confirm(_))), "{fx:?}");
+
+        // A standalone ICON2's disk on the LEXICON: offered a LEXICON copy too.
+        let mut i2 = icon_core::devices::wd1002::Disk::hard_auto(out.clone()).data;
+        let opts = icon_core::lexicon::Options { target: icon_core::lexicon::Target::Icon2Disk, boot_type: 20, ..Default::default() };
+        let vol = icon_core::files::select(&i2, 0).unwrap();
+        let cfg = icon_core::files::read_file(&mut i2, vol, "/config/boot_config", false).unwrap();
+        let mut cfg2 = cfg.clone();
+        cfg2.extend_from_slice(&String::from_utf8_lossy(&cfg).replacen("0 ", "20 ", 1).into_bytes());
+        icon_core::files::write_file(&mut i2, vol, "/config/boot_config", &cfg2, false, true, 0).unwrap();
+        icon_core::lexicon::make_bootable(&mut i2, opts).unwrap();
+        assert!(icon_core::lexicon::boots_icon2(&i2));
+        let (i2_path, i2_copy) = (dir.join("icon2.img"), dir.join("icon2-lexicon.img"));
+        std::fs::write(&i2_path, &i2).unwrap();
+        let fx = a.apply(AppAction::Answer(Answer::Picked { purpose: PICK_HD_OPEN, paths: vec![i2_path] }));
+        assert!(matches!(fx.as_slice(), [Effect::Confirm(c)] if c.message.contains("standalone ICON2")), "{fx:?}");
+        a.apply(AppAction::Answer(Answer::Confirmed { purpose: CONFIRM_HD_LEXICON, yes: true }));
+        a.apply(AppAction::Answer(Answer::Picked { purpose: PICK_HD_LEXICON, paths: vec![i2_copy.clone()] }));
+        assert!(!icon_core::lexicon::boots_icon2(&std::fs::read(&i2_copy).unwrap()), "the copy boots the LEXICON");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A release 5.00 disk on a 512 KB fileserver gives the network the 1 MB card.
+    #[test]
+    fn a_release_500_disk_gets_the_1mb_card() {
+        let dir = std::env::temp_dir().join(format!("icon-gui-500-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mut a, _) = AppController::with_settings_file(dir.join("settings.json"));
+        a.apply(AppAction::SetRamKb(512));
+        let mut img = disks::factory_hard_disk_64mb();
+        let off = icon_core::files::select(&img, 0).unwrap();
+        {
+            let mut vol = icon_core::files::open(&mut img, off).unwrap();
+            let _ = vol.mkdir("/boot", &Default::default());
+            vol.mkdir("/boot/auxi", &Default::default()).unwrap();
+            vol.put("/boot/auxi/icon1_fd.auxi", b"auxi", &Default::default()).unwrap();
+        }
+        let (old, new) = (dir.join("410.img"), dir.join("500.img"));
+        std::fs::write(&old, disks::factory_hard_disk_64mb()).unwrap();
+        std::fs::write(&new, &img).unwrap();
+        a.apply(AppAction::Answer(Answer::Picked { purpose: PICK_HD_OPEN, paths: vec![old] }));
+        assert_eq!(a.ram_kb(), 512, "a disk without release 5.00 leaves it");
+        // Without the Rel 2.11 ROM the card can't be used: only said.
+        let fx = a.apply(AppAction::Answer(Answer::Picked { purpose: PICK_HD_OPEN, paths: vec![new.clone()] }));
+        assert_eq!(a.ram_kb(), 512);
+        assert!(fx.iter().any(|e| matches!(e, Effect::Toast(t) if t.contains("Rel 2.11"))), "{fx:?}");
+        let rel211 = Some((vec![0u8; 32768], "Rel 2.11 (built in)".to_string()));
+        a.roms = [rel211.clone(), rel211];
+        let fx = a.apply(AppAction::Answer(Answer::Picked { purpose: PICK_HD_OPEN, paths: vec![new] }));
+        assert_eq!(a.ram_kb(), 1024);
+        assert!(fx.iter().any(|e| matches!(e, Effect::Toast(t) if t.contains("1 MB"))), "{fx:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2439,7 +2665,7 @@ mod tests {
         assert!(fx.is_empty(), "{fx:?}");
         let p = a.properties().expect("open");
         let ids: Vec<&str> = p.sections.iter().map(|s| s.id).collect();
-        assert_eq!(ids, ["general", "display", "rom", "storage", "printer"]);
+        assert_eq!(ids, ["general", "display", "rom", "storage", "printer", "sharing"]);
         a.apply(AppAction::PropertiesSection(2));
         assert_eq!(a.properties().unwrap().selected, 2);
         // NVRAM is its own window, beside Properties.

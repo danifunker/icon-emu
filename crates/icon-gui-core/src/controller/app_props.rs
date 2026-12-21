@@ -213,28 +213,46 @@ impl AppController {
             ],
         });
 
-        // Boot ROM.
-        let own = if fs { (cmd::CHOOSE_ROM_FS, "Choose for the Fileserver…") } else { (cmd::CHOOSE_ROM_WS, "Choose for the Workstations…") };
-        sections.push(Section {
-            id: "rom",
-            title: "Boot ROM",
-            summary: self.rom_label(),
-            icon: Icon::Rom,
-            fields: vec![Field::new(
-                "prop.rom",
-                "Boot ROM",
-                FieldKind::Path {
-                    value: self.rom_label(),
-                    buttons: vec![
-                        ("Choose for Every Machine…".into(), cmd::CHOOSE_ROM.into()),
-                        (own.1.into(), own.0.into()),
-                        ("Same for Every Machine".into(), cmd::SAME_ROM.into()),
-                        ("Built-in".into(), cmd::BUNDLED_ROM.into()),
-                    ],
-                },
-            )
-            .help("The 32 KB image, the two 16 KB EPROMs interleaved. Machines pick a new ROM up at their next power-on.")],
-        });
+        // Boot ROM: an ICON2 always has icon-emu's own; the ICON ROMs are for
+        // the ICONs and the LEXICON.
+        if self.net.kind(slot) == icon_core::network::ICON2 {
+            sections.push(Section {
+                id: "rom",
+                title: "Boot ROM",
+                summary: "ICON2 ROM (built in)".into(),
+                icon: Icon::Rom,
+                fields: vec![Field::new(
+                    "prop.rom",
+                    "Boot ROM",
+                    FieldKind::Note {
+                        text: "icon-emu's own ICON2 ROM, built in: written for icon-emu, under the MIT licence. It boots from the fileserver, or from the Disk card's hard disk, as the NVRAM says. The ICON boot ROMs chosen here are for the ICONs and the LEXICON; an ICON2 doesn't use them.".into(),
+                        warn: false,
+                    },
+                )],
+            });
+        } else {
+            let own = if fs { (cmd::CHOOSE_ROM_FS, "Choose for the Fileserver…") } else { (cmd::CHOOSE_ROM_WS, "Choose for the Workstations…") };
+            sections.push(Section {
+                id: "rom",
+                title: "Boot ROM",
+                summary: self.rom_label(),
+                icon: Icon::Rom,
+                fields: vec![Field::new(
+                    "prop.rom",
+                    "Boot ROM",
+                    FieldKind::Path {
+                        value: self.rom_label(),
+                        buttons: vec![
+                            ("Choose for Every Machine…".into(), cmd::CHOOSE_ROM.into()),
+                            (own.1.into(), own.0.into()),
+                            ("Same for Every Machine".into(), cmd::SAME_ROM.into()),
+                            ("Built-in".into(), cmd::BUNDLED_ROM.into()),
+                        ],
+                    },
+                )
+                .help("The 32 KB image, the two 16 KB EPROMs interleaved. Machines pick a new ROM up at their next power-on.")],
+            });
+        }
 
         if fs {
             let at = |id: &str, path: Option<String>, show: &str| path.map(|value| Field::new(id, "Location", FieldKind::Path { value, buttons: vec![(REVEAL_LABEL.into(), show.into())] }));
@@ -322,6 +340,54 @@ impl AppController {
                     Field::new("prop.printouts", "", FieldKind::Buttons(vec![("Printer and Printouts…".into(), cmd::PRINTER.into())])),
                 ],
             });
+        }
+
+        // ARCNET over IP: publishing this network, or the hub it joined.
+        if fs {
+            if let Some(hub) = self.joined() {
+                sections.push(Section {
+                    id: "shared",
+                    title: "Shared Network",
+                    summary: if self.connected() { "connected".into() } else { "not connected".into() },
+                    icon: Icon::Network,
+                    fields: vec![
+                        Field::new("hub.status", "Status", FieldKind::Note { text: self.link_status(), warn: !self.connected() }),
+                        Field::new(ids::HUB_ADDRESS, "Address", FieldKind::Text { value: hub.address.clone(), monospace: true })
+                            .help("The computer that has this network's fileserver: its name or IP address, and :port if it isn't 7400."),
+                        Field::new(ids::HUB_PASSWORD, "Password", FieldKind::Text { value: hub.password.clone().unwrap_or_default(), monospace: false })
+                            .help("If that network has one. Saved in this network's file, unencrypted."),
+                        Field::new(
+                            "hub.buttons",
+                            "",
+                            FieldKind::Buttons(if self.link.changed.is_some() {
+                                vec![("Connect Again".into(), ids::HUB_RECONNECT.into()), ("Trust the New Identity".into(), ids::HUB_TRUST.into())]
+                            } else {
+                                vec![("Connect Again".into(), ids::HUB_RECONNECT.into())]
+                            }),
+                        ),
+                    ],
+                });
+            } else if !self.settings.solo {
+                let share = self.config.network.share.clone().unwrap_or_default();
+                let on = share.enabled;
+                let off = |f: Field| if on { f } else { f.enabled(Enabled::No("Share the network first".into())) };
+                sections.push(Section {
+                    id: "sharing",
+                    title: "Sharing",
+                    summary: if on { "shared".into() } else { "not shared".into() },
+                    icon: Icon::Network,
+                    fields: vec![
+                        Field::new(ids::SHARE_ON, "Share this network", FieldKind::Toggle(on))
+                            .help("Other computers running the ICON emulator can join it: their workstations boot from this fileserver (ARCNET over IP)."),
+                        off(Field::new(ids::SHARE_WHERE, "Who can join", FieldKind::Choice { options: vec!["Only this computer".into(), "Computers on the local network".into()], selected: share.local_network as usize })
+                            .help("On the local network it is announced, so others find it in New Network. Don't open it to the internet: the disks hold the Unisys system software.")),
+                        off(Field::new(ids::SHARE_PORT, "Port", FieldKind::Text { value: share.port.to_string(), monospace: true }).help("TCP port, 7400 unless something else uses it.")),
+                        off(Field::new(ids::SHARE_PASSWORD, "Password", FieldKind::Text { value: share.password.clone().unwrap_or_default(), monospace: false })
+                            .help("Asked of every computer that joins; empty for none. Saved in this network's file, unencrypted.")),
+                        Field::new("share.status", "Status", FieldKind::Note { text: if on { self.link_status() } else { "Only this computer's machines use this network.".into() }, warn: false }),
+                    ],
+                });
+            }
         }
 
         let selected = st.section.min(sections.len() - 1);

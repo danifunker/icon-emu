@@ -7,11 +7,34 @@ mod host;
 mod nvram;
 mod printout;
 mod serve;
+mod tcpwire;
 
 use icon_core::devices::nvram::presets;
 use icon_core::devices::wd1002::Disk;
 use icon_core::machine::{Config, Machine, CPU_HZ, STRAPS_NORMAL};
 use std::collections::HashMap;
+
+fn read_floppy(path: &str) -> Result<Disk, String> {
+    let (disk, warning) = icon_core::floppy_image::load(path.as_ref()).map_err(|e| format!("{path}: {e}"))?;
+    if let Some(w) = warning {
+        eprintln!("{path}: {w}");
+    }
+    Ok(disk)
+}
+
+fn floppy_or_exit(path: &str) -> Disk {
+    read_floppy(path).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(1)
+    })
+}
+
+fn save_floppy(path: &str, data: &[u8]) -> Result<(), String> {
+    if icon_core::floppy_image::archive_path(path.as_ref()) {
+        return Err("Choose a raw .img output file for the diskette".into());
+    }
+    std::fs::write(path, data).map_err(|e| e.to_string())
+}
 
 struct Args {
     rom: String,
@@ -202,7 +225,7 @@ fn session_main(argv: Vec<String>) {
         match k.as_str() {
             "--rom" => rom = v(),
             "--hd" => hd = Some(std::fs::read(v()).expect("read hd")),
-            "--floppy" => fd = Some(std::fs::read(v()).expect("read floppy")),
+            "--floppy" => fd = Some(floppy_or_exit(&v())),
             "--user" => user = v(),
             "--password" => pass = v(),
             "--cmd" => steps.push(("cmd".into(), v())),
@@ -219,7 +242,7 @@ fn session_main(argv: Vec<String>) {
         eprintln!("session error: {e}");
         std::process::exit(1)
     };
-    let mut s = Session::fileserver_with_clock(&rom, hd, fd, local_now).unwrap_or_else(|e| fail(e));
+    let mut s = Session::fileserver_with_disk(&rom, hd, fd, local_now).unwrap_or_else(|e| fail(e));
     s.login(&user, &pass).unwrap_or_else(|e| fail(e));
     for (kind, arg) in steps {
         match kind.as_str() {
@@ -227,7 +250,7 @@ fn session_main(argv: Vec<String>) {
                 let out = s.run(&arg).unwrap_or_else(|e| fail(e));
                 println!("=== CMD {arg}\n{out}");
             }
-            "insert" => s.insert_floppy(Some(std::fs::read(&arg).expect("read floppy"))).unwrap_or_else(|e| fail(e)),
+            "insert" => s.rig.insert_diskette(Some(floppy_or_exit(&arg))).unwrap_or_else(|e| fail(e)),
             _ => s.insert_floppy(None).unwrap(),
         }
     }
@@ -236,7 +259,7 @@ fn session_main(argv: Vec<String>) {
         std::fs::write(p, d).expect("write hd");
     }
     if let (Some(p), Some(d)) = (save_fd, s.floppy()) {
-        std::fs::write(p, d).expect("write floppy");
+        save_floppy(&p, &d).expect("write floppy");
     }
     if let Some(p) = transcript {
         std::fs::write(p, s.transcript()).expect("write transcript");
@@ -281,7 +304,7 @@ fn main() {
     let _ = fs;
     let mut m = Machine::new(Config { rom, patch_800k_floppy: false, ram_kb: args.ram_kb, nvram, straps: args.straps, host_time: local_now(), disk_controller: fs });
     if let Some(p) = &args.floppy {
-        let d = Disk::floppy_from_image(std::fs::read(p).expect("read floppy")).expect("unknown floppy size");
+        let d = floppy_or_exit(p);
         m.board.insert_floppy(Some(d));
     }
     if let Some(p) = &args.hd {
@@ -324,7 +347,7 @@ fn main() {
         }
         if let Some(i) = args.swaps.iter().position(|(t, _)| m.board.cycles as f64 >= t * CPU_HZ as f64) {
             let (_, p) = args.swaps.remove(i);
-            let d = Disk::floppy_from_image(std::fs::read(&p).expect("read floppy")).expect("floppy size");
+            let d = floppy_or_exit(&p);
             m.board.insert_floppy(Some(d));
         }
         if let Some(i) = args.type_text.iter().position(|(t, _)| m.board.cycles as f64 >= t * CPU_HZ as f64) {
@@ -569,7 +592,7 @@ fn run_script(fs: Machine, args: &Args, path: &str) {
                     }
                 }
                 ("fs", "floppy") => {
-                    let d = Disk::floppy_from_image(std::fs::read(&arg).expect("read floppy")).expect("floppy size");
+                    let d = floppy_or_exit(&arg);
                     if let Some(m) = lan.nodes[0].as_mut() { m.board.insert_floppy(Some(d)); }
                     else if let Some(m) = fs.as_mut() { m.board.insert_floppy(Some(d)); }
                 }
@@ -606,7 +629,7 @@ fn run_script(fs: Machine, args: &Args, path: &str) {
                 ("savefloppy", _) => {
                     let m = lan.nodes[0].as_ref().or(fs.as_ref());
                     if let Some(d) = m.and_then(|m| m.board.wd.drives[3].as_ref()) {
-                        std::fs::write(verb, &d.data).expect("write floppy");
+                        save_floppy(verb, &d.data).expect("write floppy");
                         println!("floppy saved to {verb}");
                     }
                 }

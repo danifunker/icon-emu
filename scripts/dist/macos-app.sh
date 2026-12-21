@@ -47,6 +47,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSLocalNetworkUsageDescription</key><string>To share an ICON network with other computers, and to find networks they share (ARCNET over IP).</string>
+    <key>NSBonjourServices</key><array><string>_icon-net._tcp</string></array>
     <key>NSHumanReadableCopyright</key><string>Emulator MIT and BSD-3-Clause; the Rel 2.11 boot ROM is copyright CEMCORP/Burroughs/Unisys, shared for preservation and emulation.</string>
 </dict>
 </plist>
