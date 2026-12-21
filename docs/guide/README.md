@@ -8,6 +8,8 @@ How to use and run the two ICON system software releases, written for people rat
 | **Teachers**: classes and student work | [Teaching with 4.10.05](teaching-4.10.05.md) | [Teaching with 5.00](teaching-5.00.md) |
 | **Site administrators**: accounts, network, backups | [Administering 4.10.05](admin-4.10.05.md) | [Administering 5.00](admin-5.00.md) |
 
+[Install courseware and add it to a class](courseware-5.00.md) walks through a release 5.00 installation from a diskette image.
+
 [Files and permissions](files-and-permissions.md) explains paths, drives and who can read what. It applies to both releases.
 
 **Which release do I have?** The login screen says. 4.10.05 shows the slanted UNISYS ICON logo and "SSW Release 4.10.05". 5.00 shows the ICONIX logo, "System Release: 5.00" and boxes for Login and Password.
