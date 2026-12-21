@@ -44,6 +44,8 @@ Wait for the list to fill. Check whether the title is already there. To install 
 
 Give the drive lists time to load. They took about a minute of emulated time on this network. A single choice may already be highlighted.
 
+**Both drive lists still blank?** Close **Add a new application** with the cross and go back to [Step 1](#1-start-the-network). Run `verify_net` on the LEXICON with the workstations on. Wait for **Done**, then return to the workstation and click the **plus** again.
+
 **Destination drive**, upper left — choose the hard disk. Here it is `[001]1`, drive 1 on fileserver node 1.
 
 **Source diskette drive**, upper right — choose the floppy drive. Here it is `[001]2`.
