@@ -175,7 +175,7 @@ impl Network {
     pub fn power_on(&mut self, slot: usize, host_time: f64) -> Result<(), String> {
         let Some(kind) = self.kinds.get(slot) else { return Err("no such node".to_string()) };
         if kind == ICON2 {
-            // Its own NVRAM, or a workstation with the Video card on the node an
+            // Its own NVRAM, or a workstation with the I/O card on the node an
             // ICON in this slot would have, booting from the fileserver. The
             // card fitted is the one the NVRAM names.
             use crate::icon2::{rom_with_nvram, Icon2, Variant};
@@ -342,7 +342,8 @@ impl Network {
         self.icon2_nvram.get(slot).copied().flatten().unwrap_or_else(|| self.icon2_default(slot))
     }
 
-    /// An ICON2 slot's built-in NVRAM: a workstation with the Video card on
+    /// An ICON2 slot's built-in NVRAM: a workstation with the I/O card (which
+    /// has MIDI) on
     /// the node an ICON in this slot would have, booting from node 1; in the
     /// first slot (a standalone ICON2), node 1 with the Disk card, booting
     /// from its hard disk (`icon-cli disk IMG icon2 OUT` makes one).
@@ -353,7 +354,7 @@ impl Network {
             return w;
         }
         let node = (self.boot_nvram(slot)[10] >> 8) as u8;
-        crate::icon2nv::workstation(node, 1, crate::icon2::Variant::Video)
+        crate::icon2nv::workstation(node, 1, crate::icon2::Variant::Io)
     }
 
     fn boot_nvram(&self, slot: usize) -> [u16; 16] {
@@ -601,17 +602,14 @@ mod icon2_tests {
         assert!(net.remove_last_node() || net.slots() == 3);
     }
 
-    /// The I/O card picked in the NVRAM window is all MIDI needs: what its
-    /// port sends is in the network's sound.
+    /// An ICON2 workstation has the I/O card unless its NVRAM says otherwise,
+    /// and what the card's MIDI port sends is in the network's sound.
     #[test]
-    fn an_icon2_with_the_io_card_plays_midi_in_the_mix() {
+    fn a_new_icon2_workstation_plays_midi_in_the_mix() {
         use crate::cpu::CpuBus;
         use crate::icon2::{SCC_B_CTL, SCC_B_DATA};
         let mut net = Network::new();
         let slot = net.add_node(ICON2).unwrap();
-        let mut nv = crate::icon2nv::from_bin(&net.nvram(slot)).unwrap();
-        crate::icon2nv::set(&mut nv, "card", "io").unwrap();
-        net.set_nvram(slot, &crate::icon2nv::to_bin(&nv)).unwrap();
         net.power_on(slot, 0.0).unwrap();
         let b = &mut net.i2_mut(slot).unwrap().board;
         for v in [4, 0x4C, 5, 0x68, 12, 4, 13, 0, 14, 1] {

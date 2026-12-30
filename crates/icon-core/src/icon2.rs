@@ -178,9 +178,10 @@ impl crate::devices::serial_rtc::Clock for SerialClock<'_> {
 /// routing and, with the I/O card, the SCSI controller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Variant {
-    /// Probe result 1: the I/O card (Z8530 serial, WD33C93 SCSI).
+    /// Probe result 1: the I/O card (Z8530 serial, WD33C93 SCSI). What a
+    /// workstation in a network has unless its NVRAM says otherwise.
     Io,
-    /// Probe result 2: the Video card. The default, and the one tested most.
+    /// Probe result 2: the Video card. A bare `Board`'s.
     #[default]
     Video,
     /// Probe result 3: the Disk card (PC FDC, AT disk, serial RTC).

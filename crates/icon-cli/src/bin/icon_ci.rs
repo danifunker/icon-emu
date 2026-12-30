@@ -24,7 +24,7 @@
 //! ICON2 workstations (their own slots, 0.., on the same network; the bundled
 //! MIT ROM; the fileserver needs release 5.00, see docs/PLAN-icon2.md):
 //!   icon2 K on [NODE [io|video|disk [IMG]]] | icon2 K off   power ICON2 K (default
-//!                                  node 24, Video card; the card decides the kernel's board
+//!                                  node 24, I/O card; the card decides the kernel's board
 //!                                  probe; with io, IMG is a CD-ROM at SCSI ID 1; with disk,
 //!                                  IMG is its AT hard disk and it boots from it); in place of
 //!                                  IMG, wN=HEX,... sets raw NVRAM words
@@ -162,7 +162,7 @@ fn exec(sock: &mut UnixStream, reader: &mut BufReader<UnixStream>, words: &[Stri
         "screen" | "transcript" => (w(0), json!({"slot": num(1, 0)})),
         "screenshot" => ("screenshot".into(), json!({"slot": num(1, 0), "path": w(2), "corrected": w(3) == "corrected"})),
         "icon2" => {
-            let mut a = json!({"k": num(1, 0), "on": w(2) != "off", "node": num(3, 24), "card": if w(4).is_empty() { "video".to_string() } else { w(4) }});
+            let mut a = json!({"k": num(1, 0), "on": w(2) != "off", "node": num(3, 24), "card": if w(4).is_empty() { "io".to_string() } else { w(4) }});
             if w(5).starts_with('w') && w(5).contains('=') {
                 a["nv"] = json!(w(5)); // raw NVRAM words: w13=EBF6,w14=0000
             } else if !w(5).is_empty() {

@@ -72,7 +72,7 @@ ICON2s have their own slots (0, 1, …) on the same network and boot the bundled
 
 | Command | What it does |
 |---|---|
-| `icon2 K on [NODE [io\|video\|disk [IMG]]]`, `icon2 K off` | Power ICON2 K (default node 24, Video card; it boots from node 1). The graphical login appears after about 100 emulated seconds. With the I/O card, `IMG` becomes a CD-ROM drive at SCSI ID 1 (see below); with the Disk card, `IMG` is its AT hard disk and it boots from it (below) |
+| `icon2 K on [NODE [io\|video\|disk [IMG]]]`, `icon2 K off` | Power ICON2 K (default node 24, I/O card; it boots from node 1). The graphical login appears after about 100 emulated seconds. With the I/O card, `IMG` becomes a CD-ROM drive at SCSI ID 1 (see below); with the Disk card, `IMG` is its AT hard disk and it boots from it (below) |
 | `icon2-hd-save K FILE` | Write the Disk card's hard disk to `FILE` |
 | `icon2-type K 'TEXT'` | Type (`\r` = Enter) |
 | `icon2-audio K start`, `icon2-audio K save FILE.wav` | Record the ICON2's sound (speaker, DAC and, with the I/O card, MIDI; docs/icon2_hardware.md §16): `start` drops what was played so far, `save` writes what was played since, 16-bit mono at 22050 Hz |

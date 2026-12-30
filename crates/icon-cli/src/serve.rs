@@ -506,7 +506,7 @@ impl Server {
                 if a["on"].as_bool().unwrap_or(true) {
                     let node = a["node"].as_u64().unwrap_or(24) as u8;
                     use icon_core::icon2::{rom_with_nvram, workstation_nvram, Icon2};
-                    let card = match a["card"].as_str().unwrap_or("video") {
+                    let card = match a["card"].as_str().unwrap_or("io") {
                         "io" => icon_core::icon2::Variant::Io,
                         "disk" => icon_core::icon2::Variant::Disk,
                         _ => icon_core::icon2::Variant::Video,

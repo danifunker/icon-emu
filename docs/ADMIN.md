@@ -227,11 +227,12 @@ It plays a piece by Bach. For others, start the sound administrator first (`spee
 
 ## MIDI music on an ICON2
 
-Musicland and Melody Manipulations play a MIDI synthesizer, which an ICON2 needed a Helicon connector for. In the emulator, an ICON2 workstation with the **I/O card** has one built in, heard with the machine's other sound; there is nothing to set up on your computer.
+Musicland and Melody Manipulations play a MIDI synthesizer, which an ICON2 needed a Helicon connector for. In the emulator, an ICON2 workstation has one built in, heard with the machine's other sound; there is nothing to set up on your computer.
 
-1. With the ICON2 off, open its **NVRAM** settings and set **Expansion card** to **I/O card (SCSI, MIDI, serial, parallel)**. Then switch it on. It starts from the LEXICON as before.
-2. **Musicland:** choose **Run Musicland**, then **play** under any of the blocks.
-3. **Melody Manipulations:** choose **Run the program**, then press **5** until the bottom line reads "MIDI Music Synthesizer connected". **4**, Polyphony Producer, is then in the menu.
+It comes with the **I/O card**, which ICON2 workstations have by default. One you gave NVRAM settings of its own before that was the default may still have the Video card: switch it off, open its **NVRAM** settings and set **Expansion card** to **I/O card (SCSI, MIDI, serial, parallel)**.
+
+- **Musicland:** choose **Run Musicland**, then **play** under any of the blocks.
+- **Melody Manipulations:** choose **Run the program**, then press **5** until the bottom line reads "MIDI Music Synthesizer connected". **4**, Polyphony Producer, is then in the menu.
 
 The sounds are simple ones, chosen by program number, and won't match a particular synthesizer. A standalone ICON2 has the Disk card instead, so it has no MIDI. Original ICONs have none in the emulator yet, and nor does playing in from a keyboard.
 
