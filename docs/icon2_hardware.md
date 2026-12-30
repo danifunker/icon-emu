@@ -84,6 +84,7 @@ The ICON2 uses **none** of the ICON's ports (F880–FAxx, FFxx). Ports are reach
 | Read | Use |
 |---|---|
 | `[F000:T−6]` | The **int 5Ch handler**. The vector is set to `(F000 + [T−6]>>4) : 0000` (kern:002D–0048) |
+| `[F000:T−2]` | Offset in segment F000 of the ROM's **8 × 10 font**, laid out like the files in `/fonts`: a 20h-byte header, then 256 glyphs of 10 bytes, bottom row first. The 5.00 kernel sets sysblock +72h := F000h and +74h := `[T−2]` as it starts (icon2_ws_boot file 0x915E), and int 5Ch 46h returns them. Conduct, `music_config` and `top_line` add 20h and draw with it. icon-emu's ROM has no font of its own, so it copies in the kernel's when `[T−2]` is read (`Board::fill_rom_font`) |
 | `[F000:T−4]` | Base of the **keyboard translation tables** in ROM. dev admin builds sub-table pointers by adding the sizes at its DS:25BF, and looks up scan codes in 4-byte entries (img 0x16563–0x16600) |
 | `[F000:T−4Eh]` | **Warm-boot entry**. The reboot path (img 0x170DB) clears RAM, sets F700 = 20h, and jumps far through it with BP bit 13 = F700 bit 7 |
 | `[F000:T + n]` | Any word: a kernel call returns it to user programs (kern:5514). Which offsets programs ask for is not known yet |
@@ -97,6 +98,7 @@ The ICON2 uses **none** of the ICON's ports (F880–FAxx, FFxx). Ports are reach
 | 15h | write sysblock word: `[sys + a] := b`, a ≤ 9Fh | | same |
 | 1Bh | read sysblock word `[sys + a]` | | same |
 | 1Ch / 1Dh, 24h / 25h | read / write sysblock +6Eh / +70h | | same |
+| 46h (&seg, &off) | the console font's address, sysblock +72h / +74h | | F000h, `[T−2]` (§4.2) |
 | 2Ch / 2Dh | NVRAM write (needs the key) / read word n | | same, from the ICON2 NVRAM |
 | 33h–3Ah, 3Ch, 3Eh–41h | NVRAM field accessors (boot type, node, server, loader nibble, serial numbers, monitor) | | same |
 | 3Dh | constant | FF00h | unknown |

@@ -239,7 +239,7 @@ Musicland, Melody Manipulations and Conduct play a MIDI synthesizer, which neede
 
   Conduct has no music of its own: it plays what you record from a MIDI keyboard (below). Start it with `conduct` or from the class menu. **Ctrl-R** starts a recording and ends it; the phrase appears as "Record.1", and clicking its **Off** plays it.
 
-  On an ICON2, Conduct also needs the interface's driver, which its own diskettes lack: as `root`, `copy /oess/musicland/SCC_MIDI.slib /sys/SCC_MIDI.slib`. Its text is unreadable on an ICON2 in the emulator, `music_config`'s too. You can set the ICON2 up from an ICON: press **Ctrl-N** in `music_config` there and give the ICON2's node number first.
+  On an ICON2, Conduct also needs the interface's driver, which its own diskettes lack: as `root`, `copy /oess/musicland/SCC_MIDI.slib /sys/SCC_MIDI.slib`. You can set the ICON2 up from an ICON: press **Ctrl-N** in `music_config` there and give the ICON2's node number first.
 
 **A MIDI keyboard** connected to your computer plays into the machine on display, and you hear it from that machine. The desktop app listens to every one connected, also those plugged in later, once a machine is on. On the web page, tick **MIDI keyboard** at the top; the browser asks for permission. (Safari can't do it, so the box isn't there.)
 

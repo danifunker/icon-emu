@@ -506,7 +506,12 @@ impl CpuBus for Board {
         match addr {
             a if a < RAM_TOP => self.ram[a as usize],
             a if (ARCNET_RAM..ROM_BASE).contains(&a) => self.arcnet.ram[(a - ARCNET_RAM) as usize],
-            a if a >= ROM_BASE => self.rom[(a - ROM_BASE) as usize],
+            a if a >= ROM_BASE => {
+                if a as usize == ROM_BASE as usize + ROM_T_MINUS_2 {
+                    self.fill_rom_font();
+                }
+                self.rom[(a - ROM_BASE) as usize]
+            }
             _ => 0xFF,
         }
     }
@@ -769,6 +774,26 @@ pub const ROM_KEYTABLES_AT: usize = 0x7800;
 pub const KEYTABLES_LEN: usize = 0x5DE;
 const ROM_T_MINUS_4: usize = 0x7F3C;
 
+/// Where the bundled ROM keeps its 8x10 font. The 5.00 kernel sets sysblock
+/// +72h:+74h, which int 5Ch 46h returns, to F000:`[F000:T-2]`; Helicon's
+/// Conduct and music_config, and ICON-LOOK's top_line, add 20h to skip the
+/// header and draw with the 256 glyphs after it (the layout of the files in
+/// /fonts).
+pub const ROM_FONT_AT: usize = 0x6000;
+const ROM_T_MINUS_2: usize = 0x7F3E;
+const FONT_GLYPHS_LEN: usize = 256 * 10;
+/// A font file's header: 8 wide, A00h bytes of glyphs, 10 lines high (the
+/// meaning of 18h and 50h, perhaps lines and columns, is a guess).
+const FONT_HEADER: [u8; 0x20] = {
+    let mut h = [0; 0x20];
+    h[3] = 8;
+    h[5] = 0x0A;
+    h[6] = 0x0A;
+    h[9] = 0x18;
+    h[11] = 0x50;
+    h
+};
+
 /// The 4.10.01 kernel's keyboard tables, built from our own key map: 14
 /// contiguous sub-tables whose sizes the kernel's dev admin knows (18h, then
 /// 6Ah x 5, D0h, 68h, 6Ah x 5). P0 = special keys (`{key, type, mask,
@@ -815,12 +840,16 @@ pub fn keyboard_tables() -> [u8; KEYTABLES_LEN] {
     t
 }
 
-/// The bundled ROM with `nvram` in place (and the 4.10 keyboard tables).
+/// The bundled ROM with `nvram` in place, the 4.10 keyboard tables, and a
+/// font that is blank until the kernel's is copied in.
 pub fn rom_with_nvram(nvram: [u16; NVRAM_WORDS]) -> Vec<u8> {
     let mut rom = BUNDLED_ROM.to_vec();
     rom[ROM_KEYTABLES_AT..ROM_KEYTABLES_AT + KEYTABLES_LEN].copy_from_slice(&keyboard_tables());
     let at = (0x8000 + ROM_KEYTABLES_AT) as u16; // F000-relative offset
     rom[ROM_T_MINUS_4..ROM_T_MINUS_4 + 2].copy_from_slice(&at.to_le_bytes());
+    rom[ROM_FONT_AT..][..FONT_HEADER.len()].copy_from_slice(&FONT_HEADER);
+    rom[ROM_FONT_AT + FONT_HEADER.len()..][..FONT_GLYPHS_LEN].fill(0);
+    rom[ROM_T_MINUS_2..ROM_T_MINUS_2 + 2].copy_from_slice(&((0x8000 + ROM_FONT_AT) as u16).to_le_bytes());
     for (i, w) in nvram.iter().enumerate() {
         rom[ROM_NVRAM_AT + 2 * i..ROM_NVRAM_AT + 2 * i + 2].copy_from_slice(&w.to_le_bytes());
     }
@@ -1273,6 +1302,31 @@ impl Board {
         }
     }
 
+    /// Where the kernel's 8x10 console font is in RAM: 256 glyphs of 10 bytes,
+    /// bottom row first, found by its 'H'.
+    fn kernel_font(&self) -> Option<usize> {
+        const H: [u8; 10] = [0x00, 0x00, 0x44, 0x44, 0x44, 0x7C, 0x44, 0x44, 0x44, 0x00];
+        self.ram.windows(10).enumerate().filter(|(_, w)| *w == H).find_map(|(p, _)| {
+            let base = p.checked_sub(b'H' as usize * 10)?;
+            let blank = self.ram.get(base + 0x20 * 10..base + 0x21 * 10)?.iter().all(|&b| b == 0);
+            let has_letters = (b'A'..=b'Z').filter(|&c| self.ram.get(base + c as usize * 10..base + c as usize * 10 + 10).is_some_and(|g| g.iter().any(|&b| b != 0))).count() == 26;
+            (blank && has_letters).then_some(base)
+        })
+    }
+
+    /// The bundled ROM has no font of its own, so it offers the running
+    /// kernel's: copied in when `[F000:T-2]`, the ROM font's address, is read
+    /// (the 5.00 kernel does so once, as it starts). See [`ROM_FONT_AT`].
+    fn fill_rom_font(&mut self) {
+        let at = ((0x8000 + ROM_FONT_AT) as u16).to_le_bytes();
+        if self.rom[ROM_T_MINUS_2..ROM_T_MINUS_2 + 2] != at {
+            return; // another ROM, with its own font
+        }
+        if let Some(glyphs) = self.kernel_font().and_then(|f| self.ram.get(f..f + FONT_GLYPHS_LEN)) {
+            self.rom[ROM_FONT_AT + FONT_HEADER.len()..][..FONT_GLYPHS_LEN].copy_from_slice(glyphs);
+        }
+    }
+
     /// The text console (mode 0) decoded back into characters, as
     /// `icon-ci screen` reads an ICON's; empty in the graphics modes or
     /// before the kernel's console font is in RAM. The font is the kernel's
@@ -1282,14 +1336,7 @@ impl Board {
         if self.ports.get(&VIDEO_MODE).copied().unwrap_or(0x20) & 7 != 0 {
             return String::new();
         }
-        const H: [u8; 10] = [0x00, 0x00, 0x44, 0x44, 0x44, 0x7C, 0x44, 0x44, 0x44, 0x00];
-        let font = self.ram.windows(10).enumerate().filter(|(_, w)| *w == H).find_map(|(p, _)| {
-            let base = p.checked_sub(b'H' as usize * 10)?;
-            let blank = self.ram.get(base + 0x20 * 10..base + 0x21 * 10)?.iter().all(|&b| b == 0);
-            let has_letters = (b'A'..=b'Z').filter(|&c| self.ram[base + c as usize * 10..][..10].iter().any(|&b| b != 0)).count() == 26;
-            (blank && has_letters).then_some(base)
-        });
-        let Some(font) = font else { return String::new() };
+        let Some(font) = self.kernel_font() else { return String::new() };
         let glyph = |c: u8| -> [u8; 10] { std::array::from_fn(|k| self.ram[font + c as usize * 10 + 9 - k]) };
         let base = (self.port16(VIDEO_HEADER) as usize + 2) * 16;
         crate::machine::decode_console(&self.ram, base, &[&glyph])
@@ -1473,6 +1520,31 @@ mod tests {
         rom[..code.len()].copy_from_slice(code);
         rom[0x7FF0..0x7FF5].copy_from_slice(&[0xEA, 0x00, 0x00, 0x00, 0xF8]); // jmp F800:0000
         rom
+    }
+
+    /// The 5.00 kernel reads `[F000:T-2]` for the ROM's font; Conduct draws
+    /// its text with it.
+    #[test]
+    fn the_rom_offers_the_kernels_font() {
+        let mut b = Board::new(rom_with_nvram([0; NVRAM_WORDS]));
+        // A font off the paragraph boundary, with a kernel's 'H' and capitals.
+        let font = 0x2_1B87;
+        for c in b'!'..=b'z' {
+            b.ram[font + c as usize * 10 + 3] = c;
+        }
+        let h = [0x00, 0x00, 0x44, 0x44, 0x44, 0x7C, 0x44, 0x44, 0x44, 0x00];
+        b.ram[font + b'H' as usize * 10..][..10].copy_from_slice(&h);
+        let t = b.mem_read16(0xF_FFE2) as u32;
+        let at = 0xF_0000 + b.mem_read16(0xF_0000 + t - 2) as u32;
+        assert_eq!((b.mem_read8(at + 3), b.mem_read8(at + 6)), (8, 10), "a font file's header");
+        for c in 0..256u32 {
+            for k in 0..10 {
+                assert_eq!(b.mem_read8(at + 0x20 + c * 10 + k), b.ram[font + (c * 10 + k) as usize], "glyph {c:02X} line {k}");
+            }
+        }
+        // Another ROM's table is left alone.
+        let mut b = Board::new(rom_with(&[]));
+        assert_eq!(b.mem_read16(0xF_8000 + ROM_T_MINUS_2 as u32), 0xFFFF);
     }
 
     /// The trap unit as /sys/icon_emul drives it: an ICON program's IN from

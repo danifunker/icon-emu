@@ -172,7 +172,7 @@ Read from two drivers on the OESS diskettes, `SCC_MIDI.slib` (Musicland 0127 and
 Order: C1, C2, then C4's ICON2 half gives the first music you can hear; C3 and the rest of C4 follow.
 
 **Watch for:**
-- Conduct's text is unreadable on an ICON2 in the emulator, with any card, though it reads well on an ICON workstation. That is a separate display fault: Helicon's graphics library seems to read the console font 221h bytes too far on (a space is drawn as the lower half of one letter and the upper half of the next). Test Conduct on the ICON first.
+- Conduct's text was unreadable on an ICON2 in the emulator. Fixed 2026-12-30: the replacement ROM had no font behind `[F000:T−2]` (docs/icon2_hardware.md §4.2); it now offers the kernel's.
 - A standalone ICON2 has the Disk card, so it has no Z8530. MIDI on an ICON2 needs a workstation with the I/O card and a LEXICON.
 - The tests need a 5.00 disk with these programs on it. Those disks and the diskettes stay out of the repository.
 
