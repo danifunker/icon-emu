@@ -225,6 +225,16 @@ demo
 
 It plays a piece by Bach. For others, start the sound administrator first (`speech_stop`, then `sound_start`): `tgen all_tones` plays a scale up from C2. The scores, `bach` and `all_tones`, are text files. They work only on an ICON2; an original ICON has the speaker and the speech chip (below).
 
+## MIDI music on an ICON2
+
+Musicland and Melody Manipulations play a MIDI synthesizer, which an ICON2 needed a Helicon connector for. In the emulator, an ICON2 workstation with the **I/O card** has one built in, heard with the machine's other sound; there is nothing to set up on your computer.
+
+1. With the ICON2 off, open its **NVRAM** settings and set **Expansion card** to **I/O card (SCSI, MIDI, serial, parallel)**. Then switch it on. It starts from the LEXICON as before.
+2. **Musicland:** choose **Run Musicland**, then **play** under any of the blocks.
+3. **Melody Manipulations:** choose **Run the program**, then press **5** until the bottom line reads "MIDI Music Synthesizer connected". **4**, Polyphony Producer, is then in the menu.
+
+The sounds are simple ones, chosen by program number, and won't match a particular synthesizer. A standalone ICON2 has the Disk card instead, so it has no MIDI. Original ICONs have none in the emulator yet, and nor does playing in from a keyboard.
+
 ## Speech
 
 ICON workstations have a TI TMS5220C speech chip; the emulator plays it through the page's sound. Fileservers have none. The Speech Administrator (`/sys/speech`) starts automatically on a workstation.

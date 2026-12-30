@@ -13,3 +13,5 @@ pub mod atdisk;
 pub mod fdc765;
 pub mod serial_rtc;
 pub mod wd33c93;
+pub mod midi_synth;
+pub mod z8530;

@@ -34,6 +34,7 @@
 //!   icon2-audio K start|save FILE.wav   record the ICON2's sound
 //!   icon2-mouse K DX DY [click]    move the trackball (+DY down) and click its button
 //!   icon2-debug K watch|profile|dump [HEX,...]   where a stuck ICON2 runs
+//!   icon2-debug K midi          the MIDI bytes it sent, with their times
 //!   icon2-screenshot K FILE.ppm [corrected]   its screen (640x240, each line twice: 640x480);
 //!                                  corrected: Math Maze's and iPaint II's corrected colours
 //!   icon2-screen K                 its text console, decoded (mode 0)

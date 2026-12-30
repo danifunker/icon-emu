@@ -1,9 +1,10 @@
 # Plan: a 5.00 fileserver on a large disk, then the ICON2
 
-Two goals, done in this order, because the ICON2 boots its kernel from a 5.00 fileserver:
+Three goals. A comes before B, because the ICON2 boots its kernel from a 5.00 fileserver; C came later (30 December 2026):
 
 - **Goal A, a large-disk 5.00 fileserver with no 386.** Put the whole 5.00.02 release (and more software) on a new, large disk that boots on icon-emu's emulated LEXICON. The PC fileservers kept 5.00.02 on SCSI disks; the LEXICON can address the same space through its WD1002 once the drive is described as 8 heads (A1).
 - **Goal B, the ICON2 workstation.** A new machine in icon-emu: the same 80186 CPU, a new board, and a replacement boot ROM written for this project (no ICON2 ROM has been dumped).
+- **Goal C, MIDI music you can hear**, on the ICON2 and on the original ICON. Good enough to play the music programs, not an exact model of the hardware.
 
 Each task is small enough for one session. A task is done when its **Done when** line holds and its result is committed. Tick the box in the same commit.
 
@@ -98,7 +99,7 @@ Order: read what is unknown (B1), build the board (B2–B8), write the ROM (B9),
 - [ ] **B7. Video.** Started: `icon2::Board::render_rgba` draws the five packed modes with the F708 palette header; the 1 bpp console renders correctly (so the low-bits-leftmost order is right). Still to do: front-end wiring, and whatever graphics mode switching needs (B10). F700 mode, F708 frame-buffer segment with its 16-byte palette header, palette registers, 640×240×1, 320×240×2 and the bit-plane modes; render into the existing screen pipeline (4:3, screenshots).
   *Done when:* the kernel's console text and the window manager draw correctly (B10).
 
-- [ ] **B8. Sound and serial (later).** F7E0 with DMA 0 (YM3014), the Z8530 at F050–F056 (I/O card) or the UART by variant. Printer on F020–F024.
+- [ ] **B8. Sound and serial (later).** F7E0 with DMA 0 (YM3014), the Z8530 at F050–F056 (I/O card; C2 starts it, for MIDI) or the UART by variant. Printer on F020–F024.
   *Done when:* the beep sounds and a serial port can talk to the host.
 
 - [x] **B9. Replacement boot ROM.** Done 2026-12-05 (first milestone): `crates/icon-core/src/icon2rom/icon2rom.asm` (MIT, assembled image committed, bundled as `icon2::BUNDLED_ROM`; NVRAM image at ROM 7F60 filled in by `rom_with_nvram`). It netboots the real `icon2_ws_boot` from a 5.00 LEXICON and hands over at 0070:0000 with ES:BX 28D2:0000 and AX = node:server (`ICON_500_DISK=… cargo test -- --ignored icon2_netboots`); a unit test plays the server from Rust. The int 5Ch handler answers 13h = 3, 12h = 2, 3Dh = FF00h, 48h = 0, 2Dh = NVRAM word, and 0 for the rest: B10 fills in what the kernel actually asks. The source lives beside icon2.rs rather than in `rom/icon2/` so `include_bytes!` stays inside the crate. Original wording:
@@ -123,6 +124,57 @@ Order: read what is unknown (B1), build the board (B2–B8), write the ROM (B9),
   *Done when:* `scsi_admin_icon` finds a device.
 
 - [x] **B14. ICON2 networks in the app, and a courseware disk.** Done 2026-12-05: the app's New Network asks for one of four kinds: an ICON network (system 4.x), a solo ICON, an ICON2 network (release 5.00: ICON2 workstations, the fileserver on 1 MB) or a standalone ICON2, whose one machine is an ICON2 with the Disk card and the network's hard disk on it (`Network::set_kind`; its built-in NVRAM is node 1, Disk card, booting the hard disk). Open Hard Disk on a standalone ICON2 offers an ICON2 copy of a release 5.00 disk that does not boot one. Adding an ICON2 to an ICON network makes it an ICON2 network. `scripts/make-courseware-disk.sh` builds a clean 5.00 disk with two school disks' courseware, the tour and three users (docs/REBUILD.md); `icon-ci icon2-mouse` drives the ICON-LOOK pointer. The OESS programs run on the ICON2 through `/sys/icon_emul` and the I/O-trap unit (docs/icon2_hardware.md §15), once each tool has its `/icon_look/if` interface file. Then (2026-12-05) the ROM's int 5Ch 1Ch–2Bh (sysblock words, as misl.icon3r), home folders owned by their users, the release's `/config/rdf_os` permissions and the missing `/user_cmds` files: 80 of the 83 class tools start (checked one by one from the student's menu). QSPREAD (its /elsid.lib files are on neither disk) and Spectricon (copy-protected to the school's disk and fileserver) are left out of the menus; every tool left starts. Tour of the Universe plays (2026-12-06): it needs `/sys/win_mgr` running first (`/oess/tour_start`), and the ROM's 32h leaves Y in AX, where the window manager reads it.
+
+---
+
+## Goal C: MIDI music, with sound
+
+Musicland, Melody Manipulations, Menulay's music programs and Conduct play a MIDI synthesizer. No ICON had MIDI built in: an ICON2 used Helicon Systems' MIDI connector on its modem port, an original ICON a Roland MPU-401 on its expansion bus. The aim is that these programs run **and are heard through the emulator's own sound**, with no MIDI set-up on the host.
+
+**It needn't be perfect.** Right notes at the right time is the goal. Out of scope: the timbre of any particular synthesizer, exact serial timing, playing in from a keyboard, and the MPU-401 functions these programs don't use.
+
+### What the drivers show
+
+Read from two drivers on the OESS diskettes, `SCC_MIDI.slib` (Musicland 0127 and Melody Manipulations 0126, the same file) and `MPU_401.slib` (Conduct's CAMP system diskette, 0166 disk 3). [C] = in the code, [I] = inferred, as in docs/icon2_hardware.md.
+
+**ICON2, `SCC_MIDI.slib`:**
+- [C] It uses the I/O card's Z8530, one channel: control **F050**, data **F052**. The Helicon part has no registers of its own. F054 is the other channel's control port: the interrupt handler reads RR3 there and leaves if bits 3-5 (that channel's requests) are set.
+- [C] Set-up: WR9 = C2 (reset), WR4 = 4C (x16 clock), WR3 = C1 and WR5 = 68 (8 bits, receive and transmit on), WR11 = 56, WR12 = 4, WR13 = 0, WR14 = 1, WR1 = 10 (interrupt on receive only), WR9 = 0A (interrupts on).
+- [I] That is MIDI's 31,250 baud if the channel's clock is 6 MHz: 6,000,000 / (2 x 16 x (4 + 2)). The emulator can ignore the baud rate.
+- [C] **Sending is polled**: it waits for RR0 bit 2 (transmitter empty), a limited number of tries, then writes the byte to F052. Received bytes come through int 5Fh and RR0 bit 0.
+- [C] Its clock is 80186 timer 2 (count 2463h, about 192 a second, int 13h), which icon-emu already runs.
+- [C] It sets F030 bit 5 on opening and clears it on closing. [I] A modem-port control line; storing it is enough.
+
+**Original ICON, `MPU_401.slib`:**
+- [C] Data **FB00**, status and command **FB02**: status bit 7 = 0 when a byte is waiting, bit 6 = 0 when it can take one. Interrupts come on **INT3** (FF3E, FF28 bit 7, end of interrupt FF22 = 0Fh).
+- [C] It starts with command FF (reset) and ends with B9 and FF, reading back the answer each time.
+- [C] It answers each F1 (a request for one track's data) with `01 F8`: wait one tick, do nothing. So it plays an empty track as **its timer**, and it handles FA, FB and FC from the box.
+- [C] Commands found in it: 08, 32, 35, 38, 39, 3F, 81-84, 87-89, 8B, 8C, 90, 91, 93, 97, 98, 9A, 9C, 9E, B8, B9, D0, DF, E0, E4, E6, EC, FF. A computed one could be missing from this list, and which of them the programs use is not known yet.
+- [I] Musicland and Melody Manipulations name only the ICON2 driver but need an MPU-401 on an original ICON, so they probably drive FB00 and FB02 themselves.
+
+### Tasks
+
+- [x] **C1. A small synthesizer.** Done 2026-12-30: `MidiSynth` knows nothing of the ICON2, so C3 only has to call `send` with each byte and `mix` from `Machine::take_audio`, and it keeps the log of bytes C3 starts with (`log`). Original wording: `crates/icon-core/src/devices/midi_synth.rs`, with no new dependency, so it also works on the web page. Input: MIDI bytes with the CPU cycle each arrived. Output: samples at the caller's rate. It parses running status and skips system exclusive and real-time bytes; handles note on and off, program change, volume (controller 7), sustain (64), pitch bend and all notes off (120, 123). About 24 voices on 16 channels, the oldest one stolen first. A few plain waveforms with an attack and decay, picked by program number; noise bursts for channel 10. School synthesizers of 1988 did not share a sound list, so no choice of instrument is wrong.
+  *Done when:* unit tests play a scale and measure the right pitches and lengths, and a stuck or cut-off message can't hang a note after all notes off.
+
+- [x] **C2. The ICON2's Z8530.** Done 2026-12-30: on an ICON2 with the I/O card, netbooted from a 5.00 LEXICON, Musicland's Blocks screen plays (38 notes, all in the recorded sound at their pitches and times, none left on), and Polyphony Producer opens and plays. `devices/z8530.rs` models registers and sending for both channels; the board gives channel B's bytes to the synthesizer only while its baud-rate generator is at 31,250 baud, so another use of the port stays silent. `icon-ci icon2-debug K midi` lists the bytes sent. The Z8530 never interrupts and receives nothing. Original wording: `devices/z8530.rs`: two channels' write registers behind the register pointer, RR0 (transmitter always empty, receive bit 0) and RR3; F050-F056 on `Variant::Io` only. Bytes sent on the F050 channel once it is set up go to a list with their cycle. No receive interrupt is needed for playing. Part of B8's serial work: leave room for the other channel to reach the host later. Then mix C1 into `icon2::Board::take_audio`, so the app, the web page, recordings and `icon-ci icon2-audio` all have it.
+  *Done when:* on `icon2 0 on 24 io`, Musicland plays a tune: `icon2-audio 0 save` holds notes whose pitches match the bytes sent, and Melody Manipulations' Polyphony Producer opens without "Problems with MIDI synthesizer!".
+
+- [ ] **C3. The original ICON's MPU-401.** `devices/mpu401.rs` at FB00/FB02, absent unless switched on, as an empty bus reads FFh now. Answer every command with FE (acknowledge), and give a data byte to those that take one; then add only what the programs turn out to use. Expected: reset; UART mode (3F), where every data byte is MIDI; "want to send" (D0-D7, DF); active tracks (EC), tempo (E0) and starting and stopping play, with the timed track requests (F0-F7) that drive the driver's clock. Start with a log of the commands and data each program sends, and record it here. Raise INT3 while a byte is waiting; check first that nothing else on the machine uses it. Mix C1 into `Machine::take_audio`.
+  *Done when:* on an ICON workstation booted from a 5.00 LEXICON, Musicland and Conduct each play, in time, with the notes they show.
+
+- [ ] **C4. Switch it on.** ICON2 half done 2026-12-30, with no tick box: the I/O card, chosen in the machine's NVRAM settings (app and web page), is all it needs (docs/ADMIN.md, MIDI music on an ICON2). Still to do: the original ICON, and Conduct's `music_config`. Original wording: A **MIDI synthesizer** tick box in each workstation's Properties and on the web page, off by default, kept in the network file. On an ICON it adds the MPU-401. On an ICON2 it also needs the I/O card, which means changing the machine's NVRAM from the default Video card: say so, and apply it at the next power-on. Headless: `icon-ci midi SLOT on|off` for an ICON, and an `icon-ci audio SLOT start|save` to match `icon2-audio`. Conduct also needs to be told about the synthesizer once, with `music_config` (it writes `/config/music.config` and `/config/music_map`): add those steps to docs/ADMIN.md, for both machines.
+  *Done when:* someone can tick the box, start Musicland from the class menu and hear it, on an ICON and on an ICON2.
+
+- [ ] **C5. Real MIDI (later, optional).** Send the same bytes to a MIDI port on the host (desktop only), for a software synthesizer or a real keyboard, instead of C1. Receiving from a keyboard needs the receive interrupts: int 5Fh through F042/F044 bit 3 on the ICON2, the MPU-401's input on the ICON.
+  *Done when:* Conduct records a phrase played on a host MIDI keyboard.
+
+Order: C1, C2, then C4's ICON2 half gives the first music you can hear; C3 and the rest of C4 follow.
+
+**Watch for:**
+- Conduct's text is unreadable on a standalone ICON2 (Disk card) in the emulator, though it reads well on an ICON workstation. That is a separate display fault; test Conduct on the ICON first.
+- A standalone ICON2 has the Disk card, so it has no Z8530. MIDI on an ICON2 needs a workstation with the I/O card and a LEXICON.
+- The tests need a 5.00 disk with these programs on it. Those disks and the diskettes stay out of the repository.
 
 ---
 

@@ -642,6 +642,11 @@ impl Server {
                         let p = |x: u16| b.ports.get(&x).copied().unwrap_or(0);
                         Ok(json!(format!("F700 {:02X} F708 {:02X}{:02X} trap F720 {:04X} pending {} keyboard{} queue {} waiting {:?} sound F7E0 {:02X} E2 {:02X} E4 {:02X} E6 {:02X} sent {:02X?}", p(0xF700), p(0xF709), p(0xF708), b.trap_ctl, b.traps.len(), if b.kbd_xt { " XT" } else { "" }, b.kbd_queue.len(), b.kbd_byte, p(0xF7E0), p(0xF7E2), p(0xF7E4), p(0xF7E6), b.kbd_sent)))
                     }
+                    "midi" => {
+                        // The last bytes sent to the MIDI synthesizer, with the time in seconds.
+                        let l: Vec<String> = m.board.midi.log.iter().map(|(c, b)| format!("{:.4} {b:02X}", *c as f64 / icon_core::machine::CPU_HZ as f64)).collect();
+                        Ok(json!(l))
+                    }
                     "traps" => {
                         let l: Vec<String> = m.board.trap_log.drain(..).map(|(p, r, d, (cs, ip))| format!("{p:04X} {} {d:04X} at {cs:04X}:{ip:04X}", if r { "in " } else { "out" })).collect();
                         Ok(json!(l))

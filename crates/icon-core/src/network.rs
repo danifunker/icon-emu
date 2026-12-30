@@ -601,6 +601,31 @@ mod icon2_tests {
         assert!(net.remove_last_node() || net.slots() == 3);
     }
 
+    /// The I/O card picked in the NVRAM window is all MIDI needs: what its
+    /// port sends is in the network's sound.
+    #[test]
+    fn an_icon2_with_the_io_card_plays_midi_in_the_mix() {
+        use crate::cpu::CpuBus;
+        use crate::icon2::{SCC_B_CTL, SCC_B_DATA};
+        let mut net = Network::new();
+        let slot = net.add_node(ICON2).unwrap();
+        let mut nv = crate::icon2nv::from_bin(&net.nvram(slot)).unwrap();
+        crate::icon2nv::set(&mut nv, "card", "io").unwrap();
+        net.set_nvram(slot, &crate::icon2nv::to_bin(&nv)).unwrap();
+        net.power_on(slot, 0.0).unwrap();
+        let b = &mut net.i2_mut(slot).unwrap().board;
+        for v in [4, 0x4C, 5, 0x68, 12, 4, 13, 0, 14, 1] {
+            b.io_write8(SCC_B_CTL, v);
+        }
+        for v in [0xC0, 19, 0x90, 69, 127] {
+            b.io_write8(SCC_B_DATA, v);
+        }
+        (0..30).for_each(|_| net.run_frame());
+        let (mix, own) = net.audio_and(48_000, Some(slot));
+        assert_eq!(mix, own);
+        assert!(own[10_000..].iter().any(|x| x.abs() > 0.1), "heard");
+    }
+
     #[test]
     fn a_standalone_icon2_boots_from_the_networks_hard_disk() {
         let mut net = Network::new();

@@ -9,6 +9,7 @@
 //! log every access. The 80186's peripheral control block is the CPU's
 //! own; the ROM relocates it to F600.
 
+use crate::devices::z8530;
 use crate::cpu::I80186;
 use crate::cpu::CpuBus;
 use crate::devices::arcnet::Com9026;
@@ -70,6 +71,10 @@ pub struct Board {
     pub variant: Variant,
     /// The I/O card's SCSI controller (B13); its ports answer only on that card.
     pub scsi: crate::devices::wd33c93::Wd33c93,
+    /// The I/O card's serial controller, and the MIDI synthesizer that hangs
+    /// on its modem port (Helicon's MIDI connector).
+    pub scc: crate::devices::z8530::Z8530,
+    pub midi: crate::devices::midi_synth::MidiSynth,
     /// The Disk card's PC floppy controller (3F2-3F7).
     pub fdc: crate::devices::fdc765::Fdc765,
     /// Debugging: CS:IP of the instruction being run, and each AT disk
@@ -123,6 +128,16 @@ pub struct Board {
 pub const SCSI_ADDR: u16 = 0xF000;
 pub const SCSI_DATA: u16 = 0xF002;
 pub const DMA_PORT: u16 = 0xF080;
+/// The I/O card's Z8530: control and data of channel B (the modem port, on
+/// which the music programs drive MIDI) and of channel A.
+pub const SCC_B_CTL: u16 = 0xF050;
+pub const SCC_B_DATA: u16 = 0xF052;
+pub const SCC_A_CTL: u16 = 0xF054;
+pub const SCC_A_DATA: u16 = 0xF056;
+/// The clock of the baud-rate generator, by inference: with it the MIDI
+/// driver's settings (`SCC_MIDI.slib`) give MIDI's 31,250 baud.
+const SCC_CLOCK: u32 = 6_000_000;
+const MIDI_BAUD: u32 = 31_250;
 /// Interrupt request (active low on the I/O card) and mask latches.
 pub const INT_REQ: u16 = 0xF042;
 pub const INT_MASK: u16 = 0xF044;
@@ -334,7 +349,7 @@ pub const NET_CONTROL: u16 = 0xF7F8;
 impl Board {
     pub fn new(rom: Vec<u8>) -> Self {
         assert_eq!(rom.len(), ROM_SIZE, "an ICON2 ROM is 32 KB");
-        Self { ram: vec![0; RAM_TOP as usize], rom, arcnet: Com9026::default(), ports: HashMap::new(), port_log: Vec::new(), cycles: 0, node_reg: 0, kbd_queue: Default::default(), kbd_byte: None, kbd_next_at: 0, motion: (0, 0), settle_at: None, motion_rest: (0, 0), keys_down: Vec::new(), kbd_sending: false, kbd_last: 0, kbd_cmd: 0, kbd_xt: false, kbd_raw_left: 0, kbd_sent: Default::default(), rtc: crate::devices::rtc::Msm5832::new(0), rtc_reg: 0, rtc_data: 0, variant: Variant::default(), scsi: Default::default(), fdc: Default::default(), serial_rtc: Default::default(), atdisk: None, last_pc: (0, 0), disk_cmd_pcs: Vec::new(), trap_ctl: 0, traps: Vec::new(), trap_nmi: false, trap_nmi_next: false, frame_flag: false, frame_next_at: 0, pc_pixels: false, snd_next_at: 0, snd_drq: false, pc_speaker: None, snd_latch: None, dac: 0.0, snd_events: Vec::new(), audio_cursor: 0, audio_level_at_cursor: 0.0, audio_dc: 0.0, audio_prev: 0.0, cga_dirty: true, trap_log: Default::default() }
+        Self { ram: vec![0; RAM_TOP as usize], rom, arcnet: Com9026::default(), ports: HashMap::new(), port_log: Vec::new(), cycles: 0, node_reg: 0, kbd_queue: Default::default(), kbd_byte: None, kbd_next_at: 0, motion: (0, 0), settle_at: None, motion_rest: (0, 0), keys_down: Vec::new(), kbd_sending: false, kbd_last: 0, kbd_cmd: 0, kbd_xt: false, kbd_raw_left: 0, kbd_sent: Default::default(), rtc: crate::devices::rtc::Msm5832::new(0), rtc_reg: 0, rtc_data: 0, variant: Variant::default(), scsi: Default::default(), scc: Default::default(), midi: Default::default(), fdc: Default::default(), serial_rtc: Default::default(), atdisk: None, last_pc: (0, 0), disk_cmd_pcs: Vec::new(), trap_ctl: 0, traps: Vec::new(), trap_nmi: false, trap_nmi_next: false, frame_flag: false, frame_next_at: 0, pc_pixels: false, snd_next_at: 0, snd_drq: false, pc_speaker: None, snd_latch: None, dac: 0.0, snd_events: Vec::new(), audio_cursor: 0, audio_level_at_cursor: 0.0, audio_dc: 0.0, audio_prev: 0.0, cga_dirty: true, trap_log: Default::default() }
     }
 }
 
@@ -549,6 +564,10 @@ impl CpuBus for Board {
             SCSI_ADDR if self.variant == Variant::Io => return self.scsi.read_address(),
             SCSI_DATA if self.variant == Variant::Io => return self.scsi.read_data(),
             DMA_PORT if self.variant == Variant::Io => return self.scsi.dma_read(),
+            SCC_B_CTL if self.variant == Variant::Io => return self.scc.read_control(z8530::B),
+            SCC_B_DATA if self.variant == Variant::Io => return self.scc.read_data(z8530::B),
+            SCC_A_CTL if self.variant == Variant::Io => return self.scc.read_control(z8530::A),
+            SCC_A_DATA if self.variant == Variant::Io => return self.scc.read_data(z8530::A),
             // The Disk card: interrupt requests are active high (none modelled
             // yet) and bit 6 is the serial clock's data line.
             DISK_RTC if self.variant == Variant::Disk => return self.serial_rtc.latch(),
@@ -656,6 +675,20 @@ impl CpuBus for Board {
             SCSI_ADDR if self.variant == Variant::Io => return self.scsi.write_address(val),
             SCSI_DATA if self.variant == Variant::Io => return self.scsi.write_data(val),
             DMA_PORT if self.variant == Variant::Io => return self.scsi.dma_write(val),
+            SCC_B_CTL if self.variant == Variant::Io => return self.scc.write_control(z8530::B, val),
+            SCC_B_DATA if self.variant == Variant::Io => {
+                // At any other speed it is a serial port, with nothing on it yet.
+                let midi = self.scc.ch[z8530::B].baud(SCC_CLOCK) == Some(MIDI_BAUD);
+                if let Some(b) = self.scc.write_data(z8530::B, val).filter(|_| midi) {
+                    self.midi.send(self.cycles, b);
+                }
+                return;
+            }
+            SCC_A_CTL if self.variant == Variant::Io => return self.scc.write_control(z8530::A, val),
+            SCC_A_DATA if self.variant == Variant::Io => {
+                self.scc.write_data(z8530::A, val);
+                return;
+            }
             DISK_RTC if self.variant == Variant::Disk => {
                 let secs = self.rtc_secs();
                 let mut clock = SerialClock { rtc: &mut self.rtc, secs };
@@ -1162,7 +1195,8 @@ impl Board {
 
     /// The sound since the last call (or since `audio_restart`) as mono
     /// samples at `rate` Hz: the DAC plus the speaker, box-filtered, DC
-    /// removed, as the ICON's speaker (`Machine::take_audio`).
+    /// removed, as the ICON's speaker (`Machine::take_audio`), and the MIDI
+    /// synthesizer.
     pub fn take_audio(&mut self, rate: u32) -> Vec<f32> {
         let per = crate::machine::CPU_HZ as f64 / rate as f64;
         let n = ((self.cycles.saturating_sub(self.audio_cursor)) as f64 / per) as usize;
@@ -1193,6 +1227,7 @@ impl Board {
             self.audio_dc = y;
             out.push(y * 0.25);
         }
+        self.midi.mix(&mut out, self.audio_cursor as f64, per, rate);
         self.audio_level_at_cursor = level;
         self.audio_cursor += (n as f64 * per) as u64;
         self.snd_events = events.collect();
@@ -1202,6 +1237,7 @@ impl Board {
     /// Forget the sound so far: the next `take_audio` starts now.
     pub fn audio_restart(&mut self) {
         self.snd_events.clear();
+        self.midi.restart();
         self.audio_cursor = self.cycles;
         self.audio_level_at_cursor = self.sound_level();
         // From rest at this level: no pop.
@@ -1516,6 +1552,34 @@ mod tests {
         b.cycles += 10_000;
         b.service_sound();
         assert!(!b.snd_drq, "stopped");
+    }
+
+    /// The I/O card's modem port as `SCC_MIDI.slib` sets it up plays the
+    /// synthesizer; at another speed, or without the card, it is silent.
+    #[test]
+    fn midi_on_the_io_card_is_heard() {
+        let play = |card: Variant, count: u8| {
+            let mut b = Board::new(BUNDLED_ROM.to_vec());
+            b.variant = card;
+            b.audio_restart();
+            for (reg, v) in [(9, 0xC2), (4, 0x4C), (6, 0), (7, 0), (3, 0xC1), (5, 0x68), (10, 0), (11, 0x56), (12, count), (13, 0), (14, 1), (15, 0), (1, 0x10), (9, 0x0A)] {
+                b.io_write8(SCC_B_CTL, reg);
+                b.io_write8(SCC_B_CTL, v);
+            }
+            for m in [0x90, 69, 100] {
+                if card == Variant::Io {
+                    assert_eq!(b.io_read8(SCC_B_CTL) & 4, 4, "ready to send");
+                }
+                b.io_write8(SCC_B_DATA, m);
+            }
+            b.cycles += crate::machine::CPU_HZ as u64;
+            let a = b.take_audio(22_050);
+            a[2_000..20_000].windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count()
+        };
+        // 440 Hz for 18000 samples.
+        assert!((355..=363).contains(&play(Variant::Io, 4)), "{}", play(Variant::Io, 4));
+        assert_eq!(play(Variant::Io, 8), 0, "not MIDI's speed");
+        assert_eq!(play(Variant::Video, 4), 0);
     }
 
     /// A DOS program's PC speaker: the PIT's tone at its own pitch, however
