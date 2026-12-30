@@ -573,8 +573,9 @@ impl CpuBus for Board {
             // yet) and bit 6 is the serial clock's data line.
             DISK_RTC if self.variant == Variant::Disk => return self.serial_rtc.latch(),
             INT_REQ if self.variant == Variant::Disk => return self.disk_requests(),
-            // Requests are active low on the I/O card: bit 2 is the SCSI controller.
-            INT_REQ if self.variant == Variant::Io => return if self.scsi.irq() { !0x04 } else { 0xFF },
+            // Requests are active low on the I/O card: bit 2 is the SCSI controller
+            // and bit 3 the serial controller.
+            INT_REQ if self.variant == Variant::Io => return !((self.scsi.irq() as u8) << 2 | (self.scc.irq() as u8) << 3),
             // The probe: F046 reads FEh/FFh only on the Video-card board, and
             // only the Disk card has a PC printer port that echoes.
             PROBE => return if self.variant == Variant::Video { 0xFF } else { 0x00 },
@@ -679,7 +680,7 @@ impl CpuBus for Board {
             SCC_B_CTL if self.variant == Variant::Io => return self.scc.write_control(z8530::B, val),
             SCC_B_DATA if self.variant == Variant::Io => {
                 // At any other speed it is a serial port, with nothing on it yet.
-                let midi = self.scc.ch[z8530::B].baud(SCC_CLOCK) == Some(MIDI_BAUD);
+                let midi = self.midi_port();
                 if let Some(b) = self.scc.write_data(z8530::B, val).filter(|_| midi) {
                     self.midi.send(self.cycles, b);
                 }
@@ -1076,11 +1077,30 @@ impl Board {
         }
     }
 
-    /// INT3 on the I/O card: the SCSI controller interrupts while F044 bit 2 (its mask) is clear.
+    /// The I/O card's modem port is set to MIDI's speed.
+    fn midi_port(&self) -> bool {
+        self.variant == Variant::Io && self.scc.ch[z8530::B].baud(SCC_CLOCK) == Some(MIDI_BAUD)
+    }
+
+    /// Bytes from the host's MIDI keyboard. It is there with the I/O card,
+    /// as the synthesizer is.
+    pub fn midi_in(&mut self, bytes: &[u8]) {
+        if self.variant != Variant::Io {
+            return;
+        }
+        for &b in bytes {
+            if let Some(m) = self.midi.keyboard(self.cycles, b).filter(|_| self.midi_port()) {
+                m.bytes().iter().for_each(|&b| self.scc.receive(z8530::B, b));
+            }
+        }
+    }
+
+    /// INT3 on the I/O card: the SCSI controller interrupts while F044 bit 2
+    /// (its mask) is clear, the serial controller while bit 3 is.
     fn int3(&self) -> bool {
         let mask = self.ports.get(&INT_MASK).copied().unwrap_or(0xFF);
         match self.variant {
-            Variant::Io => self.scsi.irq() && mask & 0x04 == 0,
+            Variant::Io => self.scsi.irq() && mask & 0x04 == 0 || self.scc.irq() && mask & 0x08 == 0,
             // Active-high requests, bit 0 = the AT disk (kernel CEEE:8F09).
             Variant::Disk => self.disk_requests() & !mask & 0x1F != 0,
             Variant::Video => false,

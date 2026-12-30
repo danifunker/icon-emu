@@ -442,6 +442,16 @@ impl Network {
         }
     }
 
+    /// Bytes from the host's MIDI keyboard, for machine `slot`: heard from
+    /// its synthesizer, and received by its MIDI interface.
+    pub fn midi_in(&mut self, slot: usize, bytes: &[u8]) {
+        if let Some(m) = self.i2_mut(slot) {
+            m.board.midi_in(bytes);
+        } else if let Some(m) = self.m_mut(slot) {
+            m.board.midi_in(bytes);
+        }
+    }
+
     /// Speaker audio from all machines (ICON2s too), mixed, since the last call.
     pub fn audio(&mut self, rate: u32) -> Vec<f32> {
         self.audio_and(rate, None).0

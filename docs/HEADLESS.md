@@ -62,6 +62,7 @@ icon-ci script FILE [--keep-going]     # one command per line, '#' comments
 | `nvram SLOT load FILE`, `save FILE`, `reset` | Use a 32-byte image, save one, or go back to the built-in settings |
 | `audio SLOT start`, `audio SLOT save FILE.wav` | Record an ICON's sound (speaker, speech and MIDI): `start` drops what was played so far, `save` writes what was played since, 16-bit mono at 22050 Hz |
 | `midi SLOT` | The last MIDI bytes an ICON's MPU-401 sent, each with its time in seconds |
+| `midi-in SLOT HEX…`, `icon2-midi-in K HEX…` | Play the machine's MIDI keyboard: MIDI bytes, e.g. `midi-in 1 90 3C 64` (middle C down) |
 | `printouts` | Finished print jobs: index, slot, pages, bytes |
 | `printout N FILE.pdf [--style clean\|authentic] [--green-bar] [--worn] [--tractor]` | Save print job N as a PDF (authentic: torn-off 8.5 × 11 sheets unless `--tractor`) |
 | `printout-raw N FILE` | Save print job N's bytes, as the ICON sent them |

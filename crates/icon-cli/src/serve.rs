@@ -598,6 +598,17 @@ impl Server {
                     _ => Err("audio SLOT start|save FILE.wav".into()),
                 }
             }
+            // Play the MIDI keyboard: bytes in hex.
+            "midi-in" | "icon2-midi-in" => {
+                let bytes = s("bytes")?.split_whitespace().map(|b| u8::from_str_radix(b, 16).map_err(|_| format!("{b:?} is not a hex byte"))).collect::<Result<Vec<u8>, _>>()?;
+                if cmd == "midi-in" {
+                    self.rig.machine_mut(slot()).map_err(e)?.board.midi_in(&bytes);
+                } else {
+                    let k = a["k"].as_u64().unwrap_or(0) as usize;
+                    self.rig.lan.icon2.get_mut(k).and_then(|m| m.as_mut()).ok_or(format!("ICON2 {k} is off"))?.board.midi_in(&bytes);
+                }
+                Ok(json!("ok"))
+            }
             "midi" => Ok(json!(midi_log(&self.rig.machine(slot()).map_err(e)?.board.midi))),
             // ICON2 key numbers (hex, bit 7 = release; docs/icon2_hardware.md
             // §11): a lone key is pressed and released, e.g. 4A = F1.

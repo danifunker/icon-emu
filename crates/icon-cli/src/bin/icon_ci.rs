@@ -21,6 +21,7 @@
 //!   speech-wav SLOT FILE.wav   (the speech chip's recent output, 8 kHz)
 //!   audio SLOT start|save FILE.wav   record an ICON's sound (speaker, speech, MIDI)
 //!   midi SLOT                  the MIDI bytes it sent, with their times
+//!   midi-in SLOT HEX...        play the MIDI keyboard, e.g. 90 3C 64 (icon2-midi-in K for an ICON2)
 //!   hd-save FILE | floppy-save FILE
 //!
 //! ICON2 workstations (their own slots, 0.., on the same network; the bundled
@@ -178,6 +179,8 @@ fn exec(sock: &mut UnixStream, reader: &mut BufReader<UnixStream>, words: &[Stri
         "icon2-type" => ("icon2-type".into(), json!({"k": num(1, 0), "text": unescape(&w(2))})),
         "icon2-key" => ("icon2-key".into(), json!({"k": num(1, 0), "keys": w(2)})),
         "audio" => ("audio".into(), json!({"slot": num(1, 0), "what": w(2), "path": std::path::absolute(w(3)).map(|p| p.display().to_string()).unwrap_or(w(3))})),
+        "midi-in" => ("midi-in".into(), json!({"slot": num(1, 1), "bytes": words.get(2..).unwrap_or(&[]).join(" ")})),
+        "icon2-midi-in" => ("icon2-midi-in".into(), json!({"k": num(1, 0), "bytes": words.get(2..).unwrap_or(&[]).join(" ")})),
         "midi" => ("midi".into(), json!({"slot": num(1, 1)})),
         "icon2-audio" => ("icon2-audio".into(), json!({"k": num(1, 0), "what": w(2), "path": std::path::absolute(w(3)).map(|p| p.display().to_string()).unwrap_or(w(3))})),
         "icon2-debug" => ("icon2-debug".into(), json!({"k": num(1, 0), "what": w(2), "arg": w(3)})),

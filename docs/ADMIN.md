@@ -233,11 +233,15 @@ Musicland, Melody Manipulations and Conduct play a MIDI synthesizer, which neede
 - **Melody Manipulations:** choose **Run the program**, then press **5** until the bottom line reads "MIDI Music Synthesizer connected". **4**, Polyphony Producer, is then in the menu.
 - **Conduct** must be told about the synthesizer once for each workstation. Log in there as `root` and run `music_config`:
   1. Press Enter at "No Music System Previously Installed".
-  2. Press **Ctrl-I**, choose **Roland MPU-401** (on an ICON2, **ICON2 Interface**), then **OK**.
+  2. Press **Ctrl-I**, then Enter to take the node number it offers, this machine's. Choose **Roland MPU-401** (for an ICON2, **ICON2 Interface**), then **OK**.
   3. Press **Ctrl-D**, choose **GENERIC_SYNTH**, then **OK**.
   4. Hold ACTION on the ♪ at the top left, roll down to **Quit** and let go. Choose **OK** to save; **Cancel** is the one already picked.
 
-  Conduct has no music of its own: it plays what you record from a MIDI keyboard, which the emulator can't take in yet. On an ICON2 its text is also unreadable in the emulator.
+  Conduct has no music of its own: it plays what you record from a MIDI keyboard (below). Start it with `conduct` or from the class menu. **Ctrl-R** starts a recording and ends it; the phrase appears as "Record.1", and clicking its **Off** plays it.
+
+  On an ICON2, Conduct also needs the interface's driver, which its own diskettes lack: as `root`, `copy /oess/musicland/SCC_MIDI.slib /sys/SCC_MIDI.slib`. Its text is unreadable on an ICON2 in the emulator, `music_config`'s too. You can set the ICON2 up from an ICON: press **Ctrl-N** in `music_config` there and give the ICON2's node number first.
+
+**A MIDI keyboard** connected to your computer plays into the machine on display, and you hear it from that machine. The desktop app listens to every one connected, also those plugged in later, once a machine is on. On the web page, tick **MIDI keyboard** at the top; the browser asks for permission. (Safari can't do it, so the box isn't there.)
 
 On an ICON2 the connector is part of the **I/O card**, which workstations have by default. One you gave NVRAM settings of its own before that was the default may still have the Video card: switch it off, open its **NVRAM** settings and set **Expansion card** to **I/O card (SCSI, MIDI, serial, parallel)**. A standalone ICON2 has the Disk card instead, so it has no MIDI.
 

@@ -1,20 +1,27 @@
 //! Zilog Z8530 serial controller (SCC): its two channels' registers, and
-//! sending. The transmitter is always ready and nothing is received, so it
-//! never interrupts. Where the bytes go is the board's business: on the
-//! ICON2's I/O card, a channel set to MIDI's speed plays the synthesizer
+//! sending and receiving. The transmitter is always ready and never
+//! interrupts. Where the bytes go is the board's business: on the ICON2's
+//! I/O card, a channel set to MIDI's speed has the synthesizer on it
 //! (docs/PLAN-icon2.md, Goal C); a serial port to the host can use the rest.
 
+use std::collections::VecDeque;
+
 /// RR0: transmit buffer empty; transmit underrun (as after a reset).
+const RR0_RECEIVED: u8 = 0x01;
 const RR0_TX_EMPTY: u8 = 0x04;
 const RR0_UNDERRUN: u8 = 0x40;
 /// RR1: everything sent, and the residue code 011.
 const RR1_ALL_SENT: u8 = 0x07;
+/// Received bytes kept (the chip has room for 3, and the ICON2 empties it
+/// at each interrupt).
+const MAX_RECEIVED: usize = 1024;
 
 #[derive(Clone, Debug, Default)]
 pub struct Channel {
     /// The register the next control access is for.
     pointer: u8,
     pub wr: [u8; 16],
+    received: VecDeque<u8>,
 }
 
 impl Channel {
@@ -32,7 +39,7 @@ impl Channel {
 
     fn read_control(&mut self) -> u8 {
         match std::mem::take(&mut self.pointer) {
-            0 | 4 => RR0_TX_EMPTY | RR0_UNDERRUN,
+            0 | 4 => RR0_TX_EMPTY | RR0_UNDERRUN | if self.received.is_empty() { 0 } else { RR0_RECEIVED },
             1 | 5 => RR1_ALL_SENT,
             2 => self.wr[2],
             r @ (12 | 13 | 15) => self.wr[r as usize],
@@ -50,6 +57,12 @@ impl Channel {
 
     fn sends(&self) -> bool {
         self.wr[5] & 0x08 != 0
+    }
+
+    /// A received byte is waiting and may interrupt (WR1 bits 3-4, and the
+    /// master enable, WR9 bit 3).
+    fn interrupts(&self) -> bool {
+        !self.received.is_empty() && self.wr[1] & 0x18 != 0 && self.wr[9] & 0x08 != 0
     }
 }
 
@@ -76,7 +89,24 @@ impl Z8530 {
     }
 
     pub fn read_control(&mut self, ch: usize) -> u8 {
+        if ch == A && self.ch[A].pointer & 11 == 3 {
+            // RR3: both channels' requests, of which only receiving ever asks.
+            self.ch[A].pointer = 0;
+            return (self.ch[A].interrupts() as u8) << 5 | (self.ch[B].interrupts() as u8) << 2;
+        }
         self.ch[ch].read_control()
+    }
+
+    /// A byte arrives; lost if the channel's receiver is off (WR3 bit 0).
+    pub fn receive(&mut self, ch: usize, v: u8) {
+        let c = &mut self.ch[ch];
+        if c.wr[3] & 1 != 0 && c.received.len() < MAX_RECEIVED {
+            c.received.push_back(v);
+        }
+    }
+
+    pub fn irq(&self) -> bool {
+        self.ch.iter().any(Channel::interrupts)
     }
 
     /// A data byte: returned if the channel's transmitter is on, to be sent
@@ -85,14 +115,32 @@ impl Z8530 {
         self.ch[ch].sends().then_some(v)
     }
 
-    pub fn read_data(&mut self, _ch: usize) -> u8 {
-        0
+    pub fn read_data(&mut self, ch: usize) -> u8 {
+        self.ch[ch].received.pop_front().unwrap_or(0)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_received_byte_interrupts_until_it_is_read() {
+        let mut z = Z8530::default();
+        z.receive(B, 1);
+        assert_eq!(z.read_control(B) & RR0_RECEIVED, 0, "the receiver is off");
+        for (r, v) in [(3u8, 0xC1), (1, 0x10), (9, 0x0A)] {
+            z.write_control(B, r);
+            z.write_control(B, v);
+        }
+        z.receive(B, 0x90);
+        z.receive(B, 60);
+        assert!(z.irq());
+        z.write_control(A, 3);
+        assert_eq!(z.read_control(A), 0x04, "RR3: channel B received");
+        assert_eq!((z.read_control(B) & RR0_RECEIVED, z.read_data(B), z.read_data(B)), (1, 0x90, 60));
+        assert!(!z.irq() && z.read_control(B) & RR0_RECEIVED == 0);
+    }
 
     #[test]
     fn registers_go_through_the_pointer_and_wr9_resets() {

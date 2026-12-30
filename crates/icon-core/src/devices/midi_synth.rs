@@ -3,6 +3,10 @@
 //! machine: a board gives [`MidiSynth::send`] each byte its MIDI port sends,
 //! with the CPU cycle, and calls [`MidiSynth::mix`] from its `take_audio`.
 //!
+//! It has a keyboard too, as most synthesizers do: what is played on the
+//! host's MIDI keyboard goes to [`MidiSynth::keyboard`], which sounds it and
+//! gives the board each whole message for its MIDI input.
+//!
 //! It aims at the right notes at the right time, not at any real
 //! synthesizer's sounds. Programs 0-127 are grouped by eights in the General
 //! MIDI order; channel 10 is drums.
@@ -56,6 +60,64 @@ const SOUNDS: [Sound; 16] = [
     sound([1.0, 0.3, 0.0, 0.0, 0.0, 0.0], 0.020, 0.5, 0.5, 0.10),     // sound effects
 ];
 
+/// A channel message, whole: a status byte and one or two data bytes.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Message {
+    bytes: [u8; 3],
+    len: usize,
+}
+
+impl Message {
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
+}
+
+/// Finds the channel messages in a MIDI stream, running status and all.
+/// System messages are skipped.
+#[derive(Clone, Default, Debug)]
+pub struct Parser {
+    /// The message being received: its status, its data bytes so far.
+    status: u8,
+    data: [u8; 2],
+    have: usize,
+}
+
+impl Parser {
+    /// Take one byte; a message, if it ends one.
+    pub fn push(&mut self, b: u8) -> Option<Message> {
+        match b {
+            // Real-time bytes may come inside a message.
+            0xF8..=0xFF => None,
+            0x80..=0xF7 => {
+                // F0-F7 (system exclusive and common) end running status;
+                // their data bytes find no status and are dropped.
+                (self.status, self.have) = (if b < 0xF0 { b } else { 0 }, 0);
+                None
+            }
+            _ if self.status == 0 => None,
+            _ => {
+                self.data[self.have] = b;
+                self.have += 1;
+                let need = if matches!(self.status & 0xF0, 0xC0 | 0xD0) { 1 } else { 2 };
+                (self.have == need).then(|| {
+                    self.have = 0;
+                    Message { bytes: [self.status, self.data[0], self.data[1]], len: need + 1 }
+                })
+            }
+        }
+    }
+}
+
+/// What the synthesizer is to do, when its time comes.
+#[derive(Clone, Copy)]
+enum Event {
+    /// A byte from the machine's MIDI port.
+    Byte(u8),
+    /// A message from the synthesizer's own keyboard.
+    Key(Message),
+}
+
 #[derive(Clone, Copy)]
 struct Channel {
     program: u8,
@@ -102,24 +164,23 @@ struct Voice {
 
 /// See the module's description.
 pub struct MidiSynth {
-    /// Bytes sent and not yet played, with their CPU cycle.
-    pending: Vec<(u64, u8)>,
+    /// What was sent or played on the keyboard and not yet heard, with its
+    /// CPU cycle.
+    pending: Vec<(u64, Event)>,
     tables: Vec<[f32; TABLE + 1]>,
     channels: [Channel; 16],
     voices: Vec<Voice>,
     started: u64,
     noise: u32,
-    /// The message being received: its status, its data bytes so far.
-    status: u8,
-    data: [u8; 2],
-    have: usize,
+    input: Parser,
+    keys: Parser,
     /// The last bytes sent, with their CPU cycle, for tests and tools.
     pub log: VecDeque<(u64, u8)>,
 }
 
 impl Default for MidiSynth {
     fn default() -> Self {
-        Self { pending: Vec::new(), tables: Vec::new(), channels: [CHANNEL; 16], voices: Vec::new(), started: 0, noise: 1, status: 0, data: [0; 2], have: 0, log: VecDeque::new() }
+        Self { pending: Vec::new(), tables: Vec::new(), channels: [CHANNEL; 16], voices: Vec::new(), started: 0, noise: 1, input: Parser::default(), keys: Parser::default(), log: VecDeque::new() }
     }
 }
 
@@ -130,13 +191,25 @@ impl MidiSynth {
             self.log.pop_front();
         }
         self.log.push_back((cycle, byte));
+        self.add(cycle, Event::Byte(byte));
+    }
+
+    /// A byte from the host's MIDI keyboard at CPU cycle `cycle`: its notes
+    /// sound, and each whole message is returned for the machine to receive.
+    pub fn keyboard(&mut self, cycle: u64, byte: u8) -> Option<Message> {
+        let m = self.keys.push(byte)?;
+        self.add(cycle, Event::Key(m));
+        Some(m)
+    }
+
+    fn add(&mut self, cycle: u64, e: Event) {
         if self.pending.len() >= MAX_PENDING {
-            for (_, b) in self.pending.drain(..MAX_PENDING / 2).collect::<Vec<_>>() {
-                self.receive(b);
+            for (_, e) in self.pending.drain(..MAX_PENDING / 2).collect::<Vec<_>>() {
+                self.receive(e);
             }
             self.voices.clear();
         }
-        self.pending.push((cycle, byte));
+        self.pending.push((cycle, e));
     }
 
     /// Forget the sound up to now: what was sent still sets the channels up.
@@ -209,33 +282,19 @@ impl MidiSynth {
         sum
     }
 
-    /// Take one byte of the MIDI stream.
-    fn receive(&mut self, b: u8) {
-        match b {
-            0xFF => {
+    fn receive(&mut self, e: Event) {
+        let m = match e {
+            Event::Byte(0xFF) => {
                 // System reset.
                 self.voices.clear();
-                self.channels = [CHANNEL; 16];
-                self.status = 0;
+                (self.channels, self.input) = ([CHANNEL; 16], Parser::default());
+                None
             }
-            // The other real-time bytes may come inside a message.
-            0xF8..=0xFE => {}
-            0x80..=0xF7 => {
-                // F0-F7 (system exclusive and common) end running status;
-                // their data bytes find no status and are dropped.
-                self.status = if b < 0xF0 { b } else { 0 };
-                self.have = 0;
-            }
-            _ if self.status == 0 => {}
-            _ => {
-                self.data[self.have] = b;
-                self.have += 1;
-                let need = if matches!(self.status & 0xF0, 0xC0 | 0xD0) { 1 } else { 2 };
-                if self.have == need {
-                    self.have = 0;
-                    self.message(self.status, self.data);
-                }
-            }
+            Event::Byte(b) => self.input.push(b),
+            Event::Key(m) => Some(m),
+        };
+        if let Some(m) = m {
+            self.message(m.bytes[0], [m.bytes[1], m.bytes[2]]);
         }
     }
 
@@ -407,6 +466,21 @@ mod tests {
         assert_eq!(s.voices.len(), VOICES);
         assert!(s.voices.iter().all(|v| v.note >= 46));
         assert!(loud(&a) <= 1.0);
+    }
+
+    #[test]
+    fn its_own_keyboard_sounds_and_does_not_disturb_the_stream() {
+        let mut s = MidiSynth::default();
+        // A key message lands in the middle of one the machine is sending.
+        send(&mut s, 0, &[0x90, 60]);
+        assert_eq!(s.keyboard(0, 0x91), None);
+        assert_eq!(s.keyboard(0, 64), None);
+        assert_eq!(s.keyboard(0, 0xFE), None, "active sensing");
+        assert_eq!(s.keyboard(0, 90).unwrap().bytes(), [0x91, 64, 90]);
+        send(&mut s, 0, &[100]);
+        assert!(loud(&play(&mut s, 0, 4_800)) > 0.02);
+        assert_eq!(s.voices.iter().map(|v| (v.channel, v.note)).collect::<Vec<_>>(), [(1, 64), (0, 60)]);
+        assert_eq!(s.log.len(), 3, "only what the machine sent");
     }
 
     #[test]

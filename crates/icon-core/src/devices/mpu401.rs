@@ -6,15 +6,20 @@
 //! It belongs to no machine: the board routes the data and command ports
 //! here, calls [`Mpu401::tick`] with its clock, raises an interrupt while
 //! [`Mpu401::irq`] is set, and passes on the MIDI bytes left in
-//! [`Mpu401::sent`]. Nothing is received from MIDI, so recording gives
-//! nothing, and the metronome and tape sync are accepted but do nothing.
+//! [`Mpu401::sent`]. What comes in on MIDI goes to [`Mpu401::receive`]. The
+//! metronome and tape sync are accepted but do nothing, and MIDI thru too,
+//! as the synthesizer sounds its own keys.
 
+use super::midi_synth::Message;
 use std::collections::VecDeque;
 
 /// Status: no byte is waiting for the host; the other bits read 1 but for
 /// bit 6 (0 = ready for a byte, which it always is).
 const NOTHING_WAITING: u8 = 0x80;
 const STATUS_ONES: u8 = 0x3F;
+
+/// Received messages are dropped while this many bytes wait for the host.
+const MAX_WAITING: usize = 1024;
 
 const ACK: u8 = 0xFE;
 /// To the host: the conductor's turn, every track has ended, a clock.
@@ -78,6 +83,16 @@ pub struct Mpu401 {
     /// Relative tempo: 40h is 1.
     relative: u32,
     timebase: u32,
+    recording: bool,
+    /// Pass on what is received when not recording, with no timing byte
+    /// (command 8Bh).
+    data_in_stop: bool,
+    /// Record with no timing bytes (command 32h).
+    no_timing: bool,
+    /// Pass on pitch bend, pressure and the continuous controllers (87h).
+    bender: bool,
+    /// Ticks since the last thing recorded.
+    record_wait: u32,
     clock_to_host: bool,
     /// Ticks between clocks to the host, times 4 (command E7h).
     clock_every: u32,
@@ -108,6 +123,11 @@ impl Default for Mpu401 {
             tempo: 100,
             relative: 0x40,
             timebase: 120,
+            recording: false,
+            data_in_stop: false,
+            no_timing: false,
+            bender: false,
+            record_wait: 0,
             clock_to_host: false,
             clock_every: 60,
             clock_count: 0,
@@ -142,6 +162,30 @@ impl Mpu401 {
     /// A byte waits for the host.
     pub fn irq(&self) -> bool {
         !self.to_host.is_empty()
+    }
+
+    /// A message comes in on MIDI.
+    pub fn receive(&mut self, m: Message) {
+        let b = m.bytes();
+        if self.uart {
+            self.to_host.extend(b);
+            return;
+        }
+        let continuous = matches!(b[0] & 0xF0, 0xA0 | 0xD0 | 0xE0) || b[0] & 0xF0 == 0xB0 && b[1] < 64;
+        if continuous && !self.bender || !(self.recording || self.data_in_stop) || self.to_host.len() > MAX_WAITING {
+            return;
+        }
+        if self.recording {
+            self.record_time();
+        }
+        self.to_host.extend(b);
+    }
+
+    fn record_time(&mut self) {
+        let t = std::mem::take(&mut self.record_wait);
+        if !self.no_timing {
+            self.to_host.push_back(t as u8);
+        }
     }
 
     pub fn write_command(&mut self, c: u8) {
@@ -205,7 +249,7 @@ impl Mpu401 {
     pub fn tick(&mut self, now: u64, hz: u32) {
         let passed = now - self.last_cycle;
         self.last_cycle = now;
-        if !self.playing && !self.clock_to_host {
+        if !self.playing && !self.clock_to_host && !self.recording {
             return;
         }
         // Ticks a minute: quarter notes a minute times ticks in one.
@@ -223,6 +267,15 @@ impl Mpu401 {
             if self.clock_count >= self.clock_every {
                 self.clock_count -= self.clock_every;
                 self.to_host.push_back(CLOCK);
+            }
+        }
+        if self.recording {
+            self.record_wait += 1;
+            if self.record_wait == 240 {
+                self.record_wait = 0;
+                if !self.no_timing {
+                    self.to_host.push_back(OVERFLOW);
+                }
             }
         }
         if self.playing {
@@ -317,7 +370,7 @@ impl Mpu401 {
         match (c, parameter) {
             (0x00..=0x2F, _) => {
                 // Bits 0-1 send a MIDI stop, start or continue; 2-3 do the
-                // same to playing. (4-5 are recording.)
+                // same to playing, and 4-5 to recording.
                 match c & 3 {
                     1 => self.sent.push(0xFC),
                     2 => self.sent.push(0xFA),
@@ -329,8 +382,21 @@ impl Mpu401 {
                     0x08 | 0x0C => self.play(),
                     _ => {}
                 }
+                match c & 0x30 {
+                    0x10 if std::mem::take(&mut self.recording) => {
+                        self.record_time();
+                        self.to_host.push_back(DATA_END);
+                    }
+                    0x20 => (self.recording, self.record_wait) = (true, 0),
+                    _ => {}
+                }
             }
+            (0x32, _) => self.no_timing = true,
             (0x3F, _) => self.uart = true,
+            (0x86, _) => self.bender = false,
+            (0x87, _) => self.bender = true,
+            (0x8A, _) => self.data_in_stop = false,
+            (0x8B, _) => self.data_in_stop = true,
             (0x8E, _) => self.conductor = false,
             (0x8F, _) => self.conductor = true,
             (0x94, _) => self.clock_to_host = false,
@@ -475,6 +541,33 @@ mod tests {
         assert_eq!(read_all(&mut m), [ALL_END]);
         assert_eq!(std::mem::take(&mut m.sent), [0x91, 64, 0]);
         assert!(!m.playing);
+    }
+
+    fn key(m: &mut Mpu401, bytes: &[u8]) {
+        let mut p = super::super::midi_synth::Parser::default();
+        bytes.iter().filter_map(|&b| p.push(b)).for_each(|k| m.receive(k));
+    }
+
+    #[test]
+    fn what_is_played_in_reaches_the_host() {
+        let mut m = Mpu401::default();
+        key(&mut m, &[0x90, 60, 100]);
+        assert!(!m.irq(), "not until it is asked for");
+        // As `MPU_401.slib` sets it up: data in stop mode.
+        commands(&mut m, &[0x8B]);
+        key(&mut m, &[0x90, 60, 100, 60, 0, 0xE0, 0, 0x50]);
+        assert_eq!(read_all(&mut m), [0x90, 60, 100, 0x90, 60, 0], "and no pitch bend");
+        commands(&mut m, &[0x87]);
+        key(&mut m, &[0xE0, 0, 0x50]);
+        assert_eq!(read_all(&mut m), [0xE0, 0, 0x50]);
+        // Recording, with timing bytes: 200 ticks a second, 30 cycles each.
+        commands(&mut m, &[0x20]);
+        m.tick(300, HZ);
+        key(&mut m, &[0x90, 60, 100]);
+        m.tick(300 + 250 * 30, HZ);
+        key(&mut m, &[0x80, 60, 0]);
+        m.write_command(0x10);
+        assert_eq!(read_all(&mut m), [10, 0x90, 60, 100, OVERFLOW, 10, 0x80, 60, 0, ACK, 0, DATA_END]);
     }
 
     /// `MPU_401.slib` answers each request with one tick of nothing: its timer.

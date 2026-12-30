@@ -344,6 +344,12 @@ pub struct AppController {
     link: app_link::LinkState,
     #[cfg(feature = "audio")]
     audio: Option<crate::model::audio::Output>,
+    /// The host's MIDI keyboards, from the first power-on, and the machine
+    /// they last played.
+    #[cfg(feature = "audio")]
+    midi: Option<crate::model::midi::Keyboards>,
+    #[cfg(feature = "audio")]
+    midi_slot: usize,
 }
 
 fn local_now() -> f64 {
@@ -519,6 +525,10 @@ impl AppController {
             link: Default::default(),
             #[cfg(feature = "audio")]
             audio: None,
+            #[cfg(feature = "audio")]
+            midi: None,
+            #[cfg(feature = "audio")]
+            midi_slot: 0,
         };
         let mut fx: Vec<Effect> = notes.into_iter().map(Effect::Toast).collect();
         app.save_settings();
@@ -1389,6 +1399,10 @@ impl AppController {
         if self.settings.sound && self.audio.is_none() {
             self.audio = crate::model::audio::Output::open();
         }
+        #[cfg(feature = "audio")]
+        if self.midi.is_none() {
+            self.midi = crate::model::midi::Keyboards::open();
+        }
         self.selected = slot;
     }
 
@@ -2104,6 +2118,39 @@ impl AppController {
         48_000
     }
 
+    #[cfg(feature = "audio")]
+    fn poll_midi(&mut self, fx: &mut Vec<Effect>) {
+        use crate::model::midi::Event;
+        let events: Vec<Event> = self.midi.iter().flat_map(|m| m.poll()).collect();
+        for e in events {
+            match e {
+                Event::Played(bytes) => self.midi_in(&bytes),
+                Event::Connected(name) => fx.push(Effect::Toast(format!("MIDI keyboard: {name}. It plays into the machine on display."))),
+                // Whatever it was holding down.
+                Event::Disconnected(_) => self.midi_release(),
+            }
+        }
+    }
+
+    /// What a MIDI keyboard played goes to the machine the keys go to.
+    #[cfg(feature = "audio")]
+    fn midi_in(&mut self, bytes: &[u8]) {
+        let slot = self.key_slot();
+        if slot != self.midi_slot {
+            // The other machine won't hear the keys come up.
+            self.midi_release();
+            self.midi_slot = slot;
+        }
+        self.net.midi_in(slot, bytes);
+    }
+
+    #[cfg(feature = "audio")]
+    fn midi_release(&mut self) {
+        for channel in 0..16 {
+            self.net.midi_in(self.midi_slot, &[0xB0 | channel, 123, 0]);
+        }
+    }
+
     fn tick_frame(&mut self) -> Vec<Effect> {
         let mut fx = Vec::new();
         if self.loading_floppy.as_ref().is_some_and(|job| job.is_finished()) {
@@ -2116,6 +2163,8 @@ impl AppController {
         if (0..self.slots()).all(|s| !self.is_on(s)) {
             return fx;
         }
+        #[cfg(feature = "audio")]
+        self.poll_midi(&mut fx);
         self.net.run_frame();
         let rate = self.audio_rate();
         let (_mix, of_recorded) = self.net.audio_and(rate, self.recording());
@@ -2248,6 +2297,32 @@ mod tests {
         }
         assert_eq!(a.action_for("machine.1"), Some(AppAction::Select(1)));
         assert_eq!(a.action_for("power.0"), Some(AppAction::Power(0)));
+    }
+
+    /// A MIDI keyboard plays the machine on display; when another one comes
+    /// on display, the first is not left with a note on.
+    #[cfg(feature = "audio")]
+    #[test]
+    fn a_midi_keyboard_plays_the_machine_on_display() {
+        let dir = std::env::temp_dir().join(format!("icon-gui-core-midi-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let (mut a, _) = AppController::with_settings_file(dir.join("settings.json"));
+        a.apply(AppAction::AddIcon2Workstation);
+        a.apply(AppAction::AddIcon2Workstation);
+        let (one, two) = (a.slots() - 2, a.slots() - 1);
+        a.net.power_on(one, 0.0).unwrap();
+        a.net.power_on(two, 0.0).unwrap();
+        let loud = |a: &mut AppController, slot: usize| {
+            (0..30).for_each(|_| a.net.run_frame());
+            a.net.audio_and(48_000, Some(slot)).1[14_000..].iter().fold(0.0f32, |m, x| m.max(x.abs()))
+        };
+        a.selected = one;
+        a.midi_in(&[0xC0, 19]);
+        a.midi_in(&[0x90, 60, 127]);
+        assert!(loud(&mut a, one) > 0.1);
+        a.selected = two;
+        a.midi_in(&[0x90, 64, 127]);
+        assert!(loud(&mut a, two) > 0.1);
+        assert!(loud(&mut a, one) < 0.01, "released");
     }
 
     #[test]

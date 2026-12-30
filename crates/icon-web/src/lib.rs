@@ -581,6 +581,11 @@ impl Network {
         self.0.trackball(slot, dx, dy)
     }
 
+    /// What the host's MIDI keyboard plays, for machine `slot`.
+    pub fn midi_in(&mut self, slot: usize, bytes: &[u8]) {
+        self.0.midi_in(slot, bytes)
+    }
+
     /// Speaker audio from all machines, mixed, since the last call.
     pub fn audio(&mut self, rate: u32) -> Vec<f32> {
         self.0.audio(rate)

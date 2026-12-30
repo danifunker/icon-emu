@@ -344,6 +344,15 @@ impl Board {
         }
     }
 
+    /// Bytes from the host's MIDI keyboard.
+    pub fn midi_in(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            if let Some(m) = self.midi.keyboard(self.cycles, b) {
+                self.mpu.receive(m);
+            }
+        }
+    }
+
     /// Forget the sound so far: the next `take_audio` starts now.
     pub fn audio_restart(&mut self) {
         self.audio_cursor = self.cycles;
