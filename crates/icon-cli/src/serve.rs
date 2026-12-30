@@ -575,25 +575,30 @@ impl Server {
                         let path = s("path")?;
                         let rate = 22050u32;
                         let samples = m.board.take_audio(rate);
-                        let mut w = Vec::with_capacity(44 + samples.len() * 2);
-                        let data = (samples.len() * 2) as u32;
-                        w.extend_from_slice(b"RIFF");
-                        w.extend_from_slice(&(36 + data).to_le_bytes());
-                        w.extend_from_slice(b"WAVEfmt ");
-                        for v in [16u32, 1 | 1 << 16, rate, rate * 2, 2 | 16 << 16] {
-                            w.extend_from_slice(&v.to_le_bytes());
-                        }
-                        w.extend_from_slice(b"data");
-                        w.extend_from_slice(&data.to_le_bytes());
-                        for x in &samples {
-                            w.extend_from_slice(&((x.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
-                        }
-                        std::fs::write(&path, w).map_err(|e| format!("{path}: {e}"))?;
+                        write_wav(&path, rate, &samples)?;
                         Ok(json!({"path": path, "samples": samples.len(), "rate": rate}))
                     }
                     _ => Err("icon2-audio K start|save FILE.wav".into()),
                 }
             }
+            // The same for an ICON: its speaker, speech and MIDI.
+            "audio" => {
+                let b = &mut self.rig.machine_mut(slot()).map_err(e)?.board;
+                match a["what"].as_str().unwrap_or("") {
+                    "start" => {
+                        b.audio_restart();
+                        Ok(json!("recording"))
+                    }
+                    "save" => {
+                        let (path, rate) = (s("path")?, 22050u32);
+                        let samples = b.take_audio(rate);
+                        write_wav(&path, rate, &samples)?;
+                        Ok(json!({"path": path, "samples": samples.len(), "rate": rate}))
+                    }
+                    _ => Err("audio SLOT start|save FILE.wav".into()),
+                }
+            }
+            "midi" => Ok(json!(midi_log(&self.rig.machine(slot()).map_err(e)?.board.midi))),
             // ICON2 key numbers (hex, bit 7 = release; docs/icon2_hardware.md
             // §11): a lone key is pressed and released, e.g. 4A = F1.
             "icon2-key" => {
@@ -644,8 +649,7 @@ impl Server {
                     }
                     "midi" => {
                         // The last bytes sent to the MIDI synthesizer, with the time in seconds.
-                        let l: Vec<String> = m.board.midi.log.iter().map(|(c, b)| format!("{:.4} {b:02X}", *c as f64 / icon_core::machine::CPU_HZ as f64)).collect();
-                        Ok(json!(l))
+                        Ok(json!(midi_log(&m.board.midi)))
                     }
                     "traps" => {
                         let l: Vec<String> = m.board.trap_log.drain(..).map(|(p, r, d, (cs, ip))| format!("{p:04X} {} {d:04X} at {cs:04X}:{ip:04X}", if r { "in " } else { "out" })).collect();
@@ -819,4 +823,27 @@ impl Server {
             _ => Err(format!("unknown command {cmd:?}")),
         }
     }
+}
+
+/// Write `samples` as a 16-bit mono WAV file.
+fn write_wav(path: &str, rate: u32, samples: &[f32]) -> Result<(), String> {
+    let mut w = Vec::with_capacity(44 + samples.len() * 2);
+    let data = (samples.len() * 2) as u32;
+    w.extend_from_slice(b"RIFF");
+    w.extend_from_slice(&(36 + data).to_le_bytes());
+    w.extend_from_slice(b"WAVEfmt ");
+    for v in [16u32, 1 | 1 << 16, rate, rate * 2, 2 | 16 << 16] {
+        w.extend_from_slice(&v.to_le_bytes());
+    }
+    w.extend_from_slice(b"data");
+    w.extend_from_slice(&data.to_le_bytes());
+    for x in samples {
+        w.extend_from_slice(&((x.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
+    }
+    std::fs::write(path, w).map_err(|e| format!("{path}: {e}"))
+}
+
+/// The last bytes a machine sent to its MIDI synthesizer, each with its time in seconds.
+fn midi_log(synth: &icon_core::devices::midi_synth::MidiSynth) -> Vec<String> {
+    synth.log.iter().map(|(c, b)| format!("{:.4} {b:02X}", *c as f64 / icon_core::machine::CPU_HZ as f64)).collect()
 }

@@ -624,6 +624,28 @@ mod icon2_tests {
         assert!(own[10_000..].iter().any(|x| x.abs() > 0.1), "heard");
     }
 
+    /// An ICON's MPU-401 is heard in the mix too, through the same synthesizer.
+    #[test]
+    fn an_icon_plays_midi_in_the_mix() {
+        use crate::cpu::CpuBus;
+        use crate::machine::{MPU_COMMAND, MPU_DATA};
+        let mut net = Network::new();
+        // A ROM that waits for ever: jmp $ at the reset vector.
+        let mut rom = vec![0xFF; 0x8000];
+        rom[0x7FF0..0x7FF2].copy_from_slice(&[0xEB, 0xFE]);
+        net.set_rom(ICON, &rom).unwrap();
+        net.power_on(1, 0.0).unwrap();
+        let b = &mut net.m_mut(1).unwrap().board;
+        b.io_write8(MPU_COMMAND, 0x3F);
+        assert_eq!((b.io_read8(MPU_COMMAND) & 0x80, b.io_read8(MPU_DATA)), (0, 0xFE), "acknowledged");
+        for v in [0xC0, 19, 0x90, 69, 127] {
+            b.io_write8(MPU_DATA, v);
+        }
+        (0..30).for_each(|_| net.run_frame());
+        let (_, own) = net.audio_and(48_000, Some(1));
+        assert!(own[10_000..].iter().any(|x| x.abs() > 0.1), "heard");
+    }
+
     #[test]
     fn a_standalone_icon2_boots_from_the_networks_hard_disk() {
         let mut net = Network::new();

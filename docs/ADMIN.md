@@ -225,16 +225,23 @@ demo
 
 It plays a piece by Bach. For others, start the sound administrator first (`speech_stop`, then `sound_start`): `tgen all_tones` plays a scale up from C2. The scores, `bach` and `all_tones`, are text files. They work only on an ICON2; an original ICON has the speaker and the speech chip (below).
 
-## MIDI music on an ICON2
+## MIDI music
 
-Musicland and Melody Manipulations play a MIDI synthesizer, which an ICON2 needed a Helicon connector for. In the emulator, an ICON2 workstation has one built in, heard with the machine's other sound; there is nothing to set up on your computer.
+Musicland, Melody Manipulations and Conduct play a MIDI synthesizer, which needed extra hardware: a Helicon connector on an ICON2, a Roland MPU-401 on an original ICON. In the emulator every ICON has an MPU-401 and every ICON2 workstation the connector, with a synthesizer heard in the machine's other sound. There is nothing to set up on your computer.
 
-It comes with the **I/O card**, which ICON2 workstations have by default. One you gave NVRAM settings of its own before that was the default may still have the Video card: switch it off, open its **NVRAM** settings and set **Expansion card** to **I/O card (SCSI, MIDI, serial, parallel)**.
-
-- **Musicland:** choose **Run Musicland**, then **play** under any of the blocks.
+- **Musicland:** choose **Run Musicland**, then **play** under any of the blocks. On an original ICON it refuses to run with 1 MB ("Sorry, Musicland does not run on a 1 megabyte ICON1"). With the workstation off, set its **Memory** to **512 KB** in its **NVRAM** settings; the fileserver keeps its 1 MB.
 - **Melody Manipulations:** choose **Run the program**, then press **5** until the bottom line reads "MIDI Music Synthesizer connected". **4**, Polyphony Producer, is then in the menu.
+- **Conduct** must be told about the synthesizer once for each workstation. Log in there as `root` and run `music_config`:
+  1. Press Enter at "No Music System Previously Installed".
+  2. Press **Ctrl-I**, choose **Roland MPU-401** (on an ICON2, **ICON2 Interface**), then **OK**.
+  3. Press **Ctrl-D**, choose **GENERIC_SYNTH**, then **OK**.
+  4. Hold ACTION on the ♪ at the top left, roll down to **Quit** and let go. Choose **OK** to save; **Cancel** is the one already picked.
 
-The sounds are simple ones, chosen by program number, and won't match a particular synthesizer. A standalone ICON2 has the Disk card instead, so it has no MIDI. Original ICONs have none in the emulator yet, and nor does playing in from a keyboard.
+  Conduct has no music of its own: it plays what you record from a MIDI keyboard, which the emulator can't take in yet. On an ICON2 its text is also unreadable in the emulator.
+
+On an ICON2 the connector is part of the **I/O card**, which workstations have by default. One you gave NVRAM settings of its own before that was the default may still have the Video card: switch it off, open its **NVRAM** settings and set **Expansion card** to **I/O card (SCSI, MIDI, serial, parallel)**. A standalone ICON2 has the Disk card instead, so it has no MIDI.
+
+The sounds are simple ones, chosen by program number, and won't match a particular synthesizer.
 
 ## Speech
 
