@@ -976,7 +976,9 @@ warm_boot:                      ; [T-4Eh]: far pointer to the warm-boot entry
         dw 0                    ; [T-4]: keyboard tables for release 4.10; the emulator
                                 ; builds them from its key map (icon2::keyboard_tables)
                                 ; into ROM 7800h and sets this to F800h
-        dw 0                    ; [T-2]
+        dw 0                    ; [T-2]: the 8x10 font (a font file: 20h header, 256 x 10
+                                ; bytes); the emulator puts one at ROM 6000h and sets
+                                ; this to E000h
         times NVRAM_AT - ($ - $$) db 0FFh
 nvram:                          ; the 32-word NVRAM image (filled in by the emulator)
         times 32 dw 0FFFFh

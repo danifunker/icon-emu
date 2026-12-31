@@ -94,6 +94,7 @@ It also builds on:
 - **Alan's Hyperion emulator** inspired the look of the web page, with each machine drawn in HTML/CSS. <https://github.com/alanswx/Hyperion>
 - **Adafruit GFX library** (BSD): its classic 5×8 font gives the emulated printer its built-in characters. <https://github.com/adafruit/Adafruit-GFX-Library>
 - **[pdf-writer](https://crates.io/crates/pdf-writer)** (MIT or Apache-2.0) writes the printouts' PDFs.
+- **[midir](https://crates.io/crates/midir)** (MIT) listens to MIDI keyboards in the desktop apps.
 - **[qnx2fs](https://crates.io/crates/qnx2fs)** (MIT) reads and writes the ICON's QNX 2 disks for the Files panel. It is shared with RustyBackup.
 - **Standard Microsystems (SMSC)**: the COM9026 datasheet, used to model the network controller.
 

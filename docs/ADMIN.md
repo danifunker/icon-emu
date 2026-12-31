@@ -225,6 +225,28 @@ demo
 
 It plays a piece by Bach. For others, start the sound administrator first (`speech_stop`, then `sound_start`): `tgen all_tones` plays a scale up from C2. The scores, `bach` and `all_tones`, are text files. They work only on an ICON2; an original ICON has the speaker and the speech chip (below).
 
+## MIDI music
+
+Musicland, Melody Manipulations and Conduct play a MIDI synthesizer, which needed extra hardware: a Helicon connector on an ICON2, a Roland MPU-401 on an original ICON. In the emulator every ICON has an MPU-401 and every ICON2 workstation the connector, with a synthesizer heard in the machine's other sound. There is nothing to set up on your computer.
+
+- **Musicland:** choose **Run Musicland**, then **play** under any of the blocks. On an original ICON it refuses to run with 1 MB ("Sorry, Musicland does not run on a 1 megabyte ICON1"). With the workstation off, set its **Memory** to **512 KB** in its **NVRAM** settings; the fileserver keeps its 1 MB.
+- **Melody Manipulations:** choose **Run the program**, then press **5** until the bottom line reads "MIDI Music Synthesizer connected". **4**, Polyphony Producer, is then in the menu.
+- **Conduct** must be told about the synthesizer once for each workstation. Log in there as `root` and run `music_config`:
+  1. Press Enter at "No Music System Previously Installed".
+  2. Press **Ctrl-I**, then Enter to take the node number it offers, this machine's. Choose **Roland MPU-401** (for an ICON2, **ICON2 Interface**), then **OK**.
+  3. Press **Ctrl-D**, choose **GENERIC_SYNTH**, then **OK**.
+  4. Hold ACTION on the ♪ at the top left, roll down to **Quit** and let go. Choose **OK** to save; **Cancel** is the one already picked.
+
+  Conduct has no music of its own: it plays what you record from a MIDI keyboard (below). Start it with `conduct` or from the class menu. **Ctrl-R** starts a recording and ends it; the phrase appears as "Record.1", and clicking its **Off** plays it.
+
+  On an ICON2, Conduct also needs the interface's driver, which its own diskettes lack: as `root`, `copy /oess/musicland/SCC_MIDI.slib /sys/SCC_MIDI.slib`. You can set the ICON2 up from an ICON: press **Ctrl-N** in `music_config` there and give the ICON2's node number first.
+
+**A MIDI keyboard** connected to your computer plays into the machine on display, and you hear it from that machine. The desktop app listens to every one connected, also those plugged in later, once a machine is on. On the web page, tick **MIDI keyboard** at the top; the browser asks for permission. (Safari can't do it, so the box isn't there.)
+
+On an ICON2 the connector is part of the **I/O card**, which workstations have by default. One you gave NVRAM settings of its own before that was the default may still have the Video card: switch it off, open its **NVRAM** settings and set **Expansion card** to **I/O card (SCSI, MIDI, serial, parallel)**. A standalone ICON2 has the Disk card instead, so it has no MIDI.
+
+The sounds are simple ones, chosen by program number, and won't match a particular synthesizer.
+
 ## Speech
 
 ICON workstations have a TI TMS5220C speech chip; the emulator plays it through the page's sound. Fileservers have none. The Speech Administrator (`/sys/speech`) starts automatically on a workstation.

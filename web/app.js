@@ -360,6 +360,32 @@ function pushAudio(samples) {
 }
 $("sound").addEventListener("change", () => { if ($("sound").checked) startAudio(); });
 
+// ---- MIDI keyboards (Web MIDI: Chrome, Edge and Firefox; the browser asks
+// first). Every one connected plays into the machine that has the keys.
+let midi = null, midiSlot = 0;
+function midiRelease() {
+  // All notes off, on every channel: the keys' release won't reach it.
+  for (let ch = 0; ch < 16; ch++) net?.midi_in(midiSlot, new Uint8Array([0xb0 | ch, 123, 0]));
+}
+function midiPlayed(e) {
+  if (!net || !$("midi").checked) return;
+  if (focus !== midiSlot) { midiRelease(); midiSlot = focus; }
+  net.midi_in(focus, e.data);
+}
+function listenToMidi() { for (const i of midi.inputs.values()) i.onmidimessage = midiPlayed; }
+async function setMidi(on) {
+  if (!on) { midiRelease(); return; }
+  try {
+    midi ??= await navigator.requestMIDIAccess();
+    midi.onstatechange = (e) => { if (e.port.state === "disconnected") midiRelease(); listenToMidi(); };
+    listenToMidi();
+  } catch {
+    $("midi").checked = false; // refused
+  }
+}
+$("midi-label").hidden = !navigator.requestMIDIAccess;
+$("midi").addEventListener("change", () => setMidi($("midi").checked));
+
 // ---- Screenshots and recording: each machine's picture at its 4:3 shape,
 // 1280 x 960 so every ICON pixel stays sharp. They work as in the desktop
 // apps; here a file goes to the browser's downloads, and the browser's own
@@ -1407,7 +1433,7 @@ const NV_FIELDS = {
 // An ICON2's settings (icon_core::icon2nv, as release 5.00's nv_config reads them).
 const NV2_FIELDS = {
   loaders: { label: "Boot from", kind: "loaders" },
-  card: { label: "Expansion card", kind: "select", options: [["io", "I/O card (SCSI, serial, parallel)"], ["video", "Video card"], ["disk", "Disk card (floppy and hard disk ports, two serial)"]] },
+  card: { label: "Expansion card", kind: "select", options: [["io", "I/O card (SCSI, MIDI, serial, parallel)"], ["video", "Video card"], ["disk", "Disk card (floppy and hard disk ports, two serial)"]] },
   board: { label: "Board", kind: "select", options: [["workstation", "Workstation"], ["fileserver", "Fileserver"]] },
   ram: { label: "Memory", kind: "select", options: [["512", "512 KB"], ["1024", "1 MB"]] },
   keyboard: { label: "Keyboard", ...YES_NO },

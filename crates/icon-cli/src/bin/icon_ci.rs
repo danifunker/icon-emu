@@ -19,12 +19,15 @@
 //!   idle SECONDS
 //!   screen [SLOT] | transcript [SLOT] | screenshot SLOT FILE.ppm [corrected]
 //!   speech-wav SLOT FILE.wav   (the speech chip's recent output, 8 kHz)
+//!   audio SLOT start|save FILE.wav   record an ICON's sound (speaker, speech, MIDI)
+//!   midi SLOT                  the MIDI bytes it sent, with their times
+//!   midi-in SLOT HEX...        play the MIDI keyboard, e.g. 90 3C 64 (icon2-midi-in K for an ICON2)
 //!   hd-save FILE | floppy-save FILE
 //!
 //! ICON2 workstations (their own slots, 0.., on the same network; the bundled
 //! MIT ROM; the fileserver needs release 5.00, see docs/PLAN-icon2.md):
 //!   icon2 K on [NODE [io|video|disk [IMG]]] | icon2 K off   power ICON2 K (default
-//!                                  node 24, Video card; the card decides the kernel's board
+//!                                  node 24, I/O card; the card decides the kernel's board
 //!                                  probe; with io, IMG is a CD-ROM at SCSI ID 1; with disk,
 //!                                  IMG is its AT hard disk and it boots from it); in place of
 //!                                  IMG, wN=HEX,... sets raw NVRAM words
@@ -34,6 +37,7 @@
 //!   icon2-audio K start|save FILE.wav   record the ICON2's sound
 //!   icon2-mouse K DX DY [click]    move the trackball (+DY down) and click its button
 //!   icon2-debug K watch|profile|dump [HEX,...]   where a stuck ICON2 runs
+//!   icon2-debug K midi          the MIDI bytes it sent, with their times
 //!   icon2-screenshot K FILE.ppm [corrected]   its screen (640x240, each line twice: 640x480);
 //!                                  corrected: Math Maze's and iPaint II's corrected colours
 //!   icon2-screen K                 its text console, decoded (mode 0)
@@ -161,7 +165,7 @@ fn exec(sock: &mut UnixStream, reader: &mut BufReader<UnixStream>, words: &[Stri
         "screen" | "transcript" => (w(0), json!({"slot": num(1, 0)})),
         "screenshot" => ("screenshot".into(), json!({"slot": num(1, 0), "path": w(2), "corrected": w(3) == "corrected"})),
         "icon2" => {
-            let mut a = json!({"k": num(1, 0), "on": w(2) != "off", "node": num(3, 24), "card": if w(4).is_empty() { "video".to_string() } else { w(4) }});
+            let mut a = json!({"k": num(1, 0), "on": w(2) != "off", "node": num(3, 24), "card": if w(4).is_empty() { "io".to_string() } else { w(4) }});
             if w(5).starts_with('w') && w(5).contains('=') {
                 a["nv"] = json!(w(5)); // raw NVRAM words: w13=EBF6,w14=0000
             } else if !w(5).is_empty() {
@@ -174,6 +178,10 @@ fn exec(sock: &mut UnixStream, reader: &mut BufReader<UnixStream>, words: &[Stri
         }
         "icon2-type" => ("icon2-type".into(), json!({"k": num(1, 0), "text": unescape(&w(2))})),
         "icon2-key" => ("icon2-key".into(), json!({"k": num(1, 0), "keys": w(2)})),
+        "audio" => ("audio".into(), json!({"slot": num(1, 0), "what": w(2), "path": std::path::absolute(w(3)).map(|p| p.display().to_string()).unwrap_or(w(3))})),
+        "midi-in" => ("midi-in".into(), json!({"slot": num(1, 1), "bytes": words.get(2..).unwrap_or(&[]).join(" ")})),
+        "icon2-midi-in" => ("icon2-midi-in".into(), json!({"k": num(1, 0), "bytes": words.get(2..).unwrap_or(&[]).join(" ")})),
+        "midi" => ("midi".into(), json!({"slot": num(1, 1)})),
         "icon2-audio" => ("icon2-audio".into(), json!({"k": num(1, 0), "what": w(2), "path": std::path::absolute(w(3)).map(|p| p.display().to_string()).unwrap_or(w(3))})),
         "icon2-debug" => ("icon2-debug".into(), json!({"k": num(1, 0), "what": w(2), "arg": w(3)})),
         "icon2-mouse" => {

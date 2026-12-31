@@ -79,7 +79,7 @@ impl AppController {
             (true, false) => "This machine has its own NVRAM, kept in the app's settings as the real chip keeps what is written to it.".to_string(),
             (false, false) => "Built-in settings for this slot. Changing anything gives the machine its own NVRAM.".to_string(),
             (true, true) => "This ICON2 has its own NVRAM, kept in the app's settings. Its expansion card is the one the Expansion card setting names.".to_string(),
-            (false, true) => "Built-in settings: a workstation with the Video card. Changing anything gives this ICON2 its own NVRAM; its expansion card is the one the Expansion card setting names.".to_string(),
+            (false, true) => "Built-in settings: a workstation with the I/O card. Changing anything gives this ICON2 its own NVRAM; its expansion card is the one the Expansion card setting names.".to_string(),
         };
         if self.is_on(slot) {
             note += " It is on: the ROM reads the NVRAM at the next power-on.";
@@ -318,12 +318,12 @@ mod tests {
         let v = a.nvram().unwrap();
         let get = |v: &NvramView, n: &str| v.rows.iter().find(|r| r.name == n).map(|r| r.value.clone());
         assert_eq!(v.groups, ICON2_GROUPS);
-        assert_eq!((get(&v, "card").as_deref(), get(&v, "scsi").as_deref(), get(&v, "loaders").as_deref()), (Some("video"), Some("no"), Some("network")));
+        assert_eq!((get(&v, "card").as_deref(), get(&v, "scsi").as_deref(), get(&v, "loaders").as_deref()), (Some("io"), Some("yes"), Some("network")));
 
-        a.apply(AppAction::NvramSet { name: "card".into(), value: "io".into() });
+        a.apply(AppAction::NvramSet { name: "card".into(), value: "video".into() });
         let v = a.nvram().unwrap();
         assert!(v.own && !v.warn, "{}", v.note);
-        assert_eq!((get(&v, "card").as_deref(), get(&v, "scsi").as_deref()), (Some("io"), Some("yes")));
+        assert_eq!((get(&v, "card").as_deref(), get(&v, "scsi").as_deref()), (Some("video"), Some("no")));
         assert_eq!(a.settings.nvram.get(&slot).map(|h| h.len()), Some(128), "a 64-byte image in the settings");
         assert_eq!(node_in_image(&a.net.nvram(slot)), Some(a.node(slot)));
 

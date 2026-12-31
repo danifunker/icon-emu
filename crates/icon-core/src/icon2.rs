@@ -9,6 +9,7 @@
 //! log every access. The 80186's peripheral control block is the CPU's
 //! own; the ROM relocates it to F600.
 
+use crate::devices::z8530;
 use crate::cpu::I80186;
 use crate::cpu::CpuBus;
 use crate::devices::arcnet::Com9026;
@@ -70,6 +71,10 @@ pub struct Board {
     pub variant: Variant,
     /// The I/O card's SCSI controller (B13); its ports answer only on that card.
     pub scsi: crate::devices::wd33c93::Wd33c93,
+    /// The I/O card's serial controller, and the MIDI synthesizer that hangs
+    /// on its modem port (Helicon's MIDI connector).
+    pub scc: crate::devices::z8530::Z8530,
+    pub midi: crate::devices::midi_synth::MidiSynth,
     /// The Disk card's PC floppy controller (3F2-3F7).
     pub fdc: crate::devices::fdc765::Fdc765,
     /// Debugging: CS:IP of the instruction being run, and each AT disk
@@ -123,6 +128,16 @@ pub struct Board {
 pub const SCSI_ADDR: u16 = 0xF000;
 pub const SCSI_DATA: u16 = 0xF002;
 pub const DMA_PORT: u16 = 0xF080;
+/// The I/O card's Z8530: control and data of channel B (the modem port, on
+/// which the music programs drive MIDI) and of channel A.
+pub const SCC_B_CTL: u16 = 0xF050;
+pub const SCC_B_DATA: u16 = 0xF052;
+pub const SCC_A_CTL: u16 = 0xF054;
+pub const SCC_A_DATA: u16 = 0xF056;
+/// The clock of the baud-rate generator, by inference: with it the MIDI
+/// driver's settings (`SCC_MIDI.slib`) give MIDI's 31,250 baud.
+const SCC_CLOCK: u32 = 6_000_000;
+const MIDI_BAUD: u32 = 31_250;
 /// Interrupt request (active low on the I/O card) and mask latches.
 pub const INT_REQ: u16 = 0xF042;
 pub const INT_MASK: u16 = 0xF044;
@@ -163,9 +178,10 @@ impl crate::devices::serial_rtc::Clock for SerialClock<'_> {
 /// routing and, with the I/O card, the SCSI controller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Variant {
-    /// Probe result 1: the I/O card (Z8530 serial, WD33C93 SCSI).
+    /// Probe result 1: the I/O card (Z8530 serial, WD33C93 SCSI). What a
+    /// workstation in a network has unless its NVRAM says otherwise.
     Io,
-    /// Probe result 2: the Video card. The default, and the one tested most.
+    /// Probe result 2: the Video card. A bare `Board`'s.
     #[default]
     Video,
     /// Probe result 3: the Disk card (PC FDC, AT disk, serial RTC).
@@ -334,7 +350,7 @@ pub const NET_CONTROL: u16 = 0xF7F8;
 impl Board {
     pub fn new(rom: Vec<u8>) -> Self {
         assert_eq!(rom.len(), ROM_SIZE, "an ICON2 ROM is 32 KB");
-        Self { ram: vec![0; RAM_TOP as usize], rom, arcnet: Com9026::default(), ports: HashMap::new(), port_log: Vec::new(), cycles: 0, node_reg: 0, kbd_queue: Default::default(), kbd_byte: None, kbd_next_at: 0, motion: (0, 0), settle_at: None, motion_rest: (0, 0), keys_down: Vec::new(), kbd_sending: false, kbd_last: 0, kbd_cmd: 0, kbd_xt: false, kbd_raw_left: 0, kbd_sent: Default::default(), rtc: crate::devices::rtc::Msm5832::new(0), rtc_reg: 0, rtc_data: 0, variant: Variant::default(), scsi: Default::default(), fdc: Default::default(), serial_rtc: Default::default(), atdisk: None, last_pc: (0, 0), disk_cmd_pcs: Vec::new(), trap_ctl: 0, traps: Vec::new(), trap_nmi: false, trap_nmi_next: false, frame_flag: false, frame_next_at: 0, pc_pixels: false, snd_next_at: 0, snd_drq: false, pc_speaker: None, snd_latch: None, dac: 0.0, snd_events: Vec::new(), audio_cursor: 0, audio_level_at_cursor: 0.0, audio_dc: 0.0, audio_prev: 0.0, cga_dirty: true, trap_log: Default::default() }
+        Self { ram: vec![0; RAM_TOP as usize], rom, arcnet: Com9026::default(), ports: HashMap::new(), port_log: Vec::new(), cycles: 0, node_reg: 0, kbd_queue: Default::default(), kbd_byte: None, kbd_next_at: 0, motion: (0, 0), settle_at: None, motion_rest: (0, 0), keys_down: Vec::new(), kbd_sending: false, kbd_last: 0, kbd_cmd: 0, kbd_xt: false, kbd_raw_left: 0, kbd_sent: Default::default(), rtc: crate::devices::rtc::Msm5832::new(0), rtc_reg: 0, rtc_data: 0, variant: Variant::default(), scsi: Default::default(), scc: Default::default(), midi: Default::default(), fdc: Default::default(), serial_rtc: Default::default(), atdisk: None, last_pc: (0, 0), disk_cmd_pcs: Vec::new(), trap_ctl: 0, traps: Vec::new(), trap_nmi: false, trap_nmi_next: false, frame_flag: false, frame_next_at: 0, pc_pixels: false, snd_next_at: 0, snd_drq: false, pc_speaker: None, snd_latch: None, dac: 0.0, snd_events: Vec::new(), audio_cursor: 0, audio_level_at_cursor: 0.0, audio_dc: 0.0, audio_prev: 0.0, cga_dirty: true, trap_log: Default::default() }
     }
 }
 
@@ -490,7 +506,12 @@ impl CpuBus for Board {
         match addr {
             a if a < RAM_TOP => self.ram[a as usize],
             a if (ARCNET_RAM..ROM_BASE).contains(&a) => self.arcnet.ram[(a - ARCNET_RAM) as usize],
-            a if a >= ROM_BASE => self.rom[(a - ROM_BASE) as usize],
+            a if a >= ROM_BASE => {
+                if a as usize == ROM_BASE as usize + ROM_T_MINUS_2 {
+                    self.fill_rom_font();
+                }
+                self.rom[(a - ROM_BASE) as usize]
+            }
             _ => 0xFF,
         }
     }
@@ -549,12 +570,17 @@ impl CpuBus for Board {
             SCSI_ADDR if self.variant == Variant::Io => return self.scsi.read_address(),
             SCSI_DATA if self.variant == Variant::Io => return self.scsi.read_data(),
             DMA_PORT if self.variant == Variant::Io => return self.scsi.dma_read(),
+            SCC_B_CTL if self.variant == Variant::Io => return self.scc.read_control(z8530::B),
+            SCC_B_DATA if self.variant == Variant::Io => return self.scc.read_data(z8530::B),
+            SCC_A_CTL if self.variant == Variant::Io => return self.scc.read_control(z8530::A),
+            SCC_A_DATA if self.variant == Variant::Io => return self.scc.read_data(z8530::A),
             // The Disk card: interrupt requests are active high (none modelled
             // yet) and bit 6 is the serial clock's data line.
             DISK_RTC if self.variant == Variant::Disk => return self.serial_rtc.latch(),
             INT_REQ if self.variant == Variant::Disk => return self.disk_requests(),
-            // Requests are active low on the I/O card: bit 2 is the SCSI controller.
-            INT_REQ if self.variant == Variant::Io => return if self.scsi.irq() { !0x04 } else { 0xFF },
+            // Requests are active low on the I/O card: bit 2 is the SCSI controller
+            // and bit 3 the serial controller.
+            INT_REQ if self.variant == Variant::Io => return !((self.scsi.irq() as u8) << 2 | (self.scc.irq() as u8) << 3),
             // The probe: F046 reads FEh/FFh only on the Video-card board, and
             // only the Disk card has a PC printer port that echoes.
             PROBE => return if self.variant == Variant::Video { 0xFF } else { 0x00 },
@@ -656,6 +682,20 @@ impl CpuBus for Board {
             SCSI_ADDR if self.variant == Variant::Io => return self.scsi.write_address(val),
             SCSI_DATA if self.variant == Variant::Io => return self.scsi.write_data(val),
             DMA_PORT if self.variant == Variant::Io => return self.scsi.dma_write(val),
+            SCC_B_CTL if self.variant == Variant::Io => return self.scc.write_control(z8530::B, val),
+            SCC_B_DATA if self.variant == Variant::Io => {
+                // At any other speed it is a serial port, with nothing on it yet.
+                let midi = self.midi_port();
+                if let Some(b) = self.scc.write_data(z8530::B, val).filter(|_| midi) {
+                    self.midi.send(self.cycles, b);
+                }
+                return;
+            }
+            SCC_A_CTL if self.variant == Variant::Io => return self.scc.write_control(z8530::A, val),
+            SCC_A_DATA if self.variant == Variant::Io => {
+                self.scc.write_data(z8530::A, val);
+                return;
+            }
             DISK_RTC if self.variant == Variant::Disk => {
                 let secs = self.rtc_secs();
                 let mut clock = SerialClock { rtc: &mut self.rtc, secs };
@@ -734,6 +774,26 @@ pub const ROM_KEYTABLES_AT: usize = 0x7800;
 pub const KEYTABLES_LEN: usize = 0x5DE;
 const ROM_T_MINUS_4: usize = 0x7F3C;
 
+/// Where the bundled ROM keeps its 8x10 font. The 5.00 kernel sets sysblock
+/// +72h:+74h, which int 5Ch 46h returns, to F000:`[F000:T-2]`; Helicon's
+/// Conduct and music_config, and ICON-LOOK's top_line, add 20h to skip the
+/// header and draw with the 256 glyphs after it (the layout of the files in
+/// /fonts).
+pub const ROM_FONT_AT: usize = 0x6000;
+const ROM_T_MINUS_2: usize = 0x7F3E;
+const FONT_GLYPHS_LEN: usize = 256 * 10;
+/// A font file's header: 8 wide, A00h bytes of glyphs, 10 lines high (the
+/// meaning of 18h and 50h, perhaps lines and columns, is a guess).
+const FONT_HEADER: [u8; 0x20] = {
+    let mut h = [0; 0x20];
+    h[3] = 8;
+    h[5] = 0x0A;
+    h[6] = 0x0A;
+    h[9] = 0x18;
+    h[11] = 0x50;
+    h
+};
+
 /// The 4.10.01 kernel's keyboard tables, built from our own key map: 14
 /// contiguous sub-tables whose sizes the kernel's dev admin knows (18h, then
 /// 6Ah x 5, D0h, 68h, 6Ah x 5). P0 = special keys (`{key, type, mask,
@@ -780,12 +840,16 @@ pub fn keyboard_tables() -> [u8; KEYTABLES_LEN] {
     t
 }
 
-/// The bundled ROM with `nvram` in place (and the 4.10 keyboard tables).
+/// The bundled ROM with `nvram` in place, the 4.10 keyboard tables, and a
+/// font that is blank until the kernel's is copied in.
 pub fn rom_with_nvram(nvram: [u16; NVRAM_WORDS]) -> Vec<u8> {
     let mut rom = BUNDLED_ROM.to_vec();
     rom[ROM_KEYTABLES_AT..ROM_KEYTABLES_AT + KEYTABLES_LEN].copy_from_slice(&keyboard_tables());
     let at = (0x8000 + ROM_KEYTABLES_AT) as u16; // F000-relative offset
     rom[ROM_T_MINUS_4..ROM_T_MINUS_4 + 2].copy_from_slice(&at.to_le_bytes());
+    rom[ROM_FONT_AT..][..FONT_HEADER.len()].copy_from_slice(&FONT_HEADER);
+    rom[ROM_FONT_AT + FONT_HEADER.len()..][..FONT_GLYPHS_LEN].fill(0);
+    rom[ROM_T_MINUS_2..ROM_T_MINUS_2 + 2].copy_from_slice(&((0x8000 + ROM_FONT_AT) as u16).to_le_bytes());
     for (i, w) in nvram.iter().enumerate() {
         rom[ROM_NVRAM_AT + 2 * i..ROM_NVRAM_AT + 2 * i + 2].copy_from_slice(&w.to_le_bytes());
     }
@@ -1042,11 +1106,30 @@ impl Board {
         }
     }
 
-    /// INT3 on the I/O card: the SCSI controller interrupts while F044 bit 2 (its mask) is clear.
+    /// The I/O card's modem port is set to MIDI's speed.
+    fn midi_port(&self) -> bool {
+        self.variant == Variant::Io && self.scc.ch[z8530::B].baud(SCC_CLOCK) == Some(MIDI_BAUD)
+    }
+
+    /// Bytes from the host's MIDI keyboard. It is there with the I/O card,
+    /// as the synthesizer is.
+    pub fn midi_in(&mut self, bytes: &[u8]) {
+        if self.variant != Variant::Io {
+            return;
+        }
+        for &b in bytes {
+            if let Some(m) = self.midi.keyboard(self.cycles, b).filter(|_| self.midi_port()) {
+                m.bytes().iter().for_each(|&b| self.scc.receive(z8530::B, b));
+            }
+        }
+    }
+
+    /// INT3 on the I/O card: the SCSI controller interrupts while F044 bit 2
+    /// (its mask) is clear, the serial controller while bit 3 is.
     fn int3(&self) -> bool {
         let mask = self.ports.get(&INT_MASK).copied().unwrap_or(0xFF);
         match self.variant {
-            Variant::Io => self.scsi.irq() && mask & 0x04 == 0,
+            Variant::Io => self.scsi.irq() && mask & 0x04 == 0 || self.scc.irq() && mask & 0x08 == 0,
             // Active-high requests, bit 0 = the AT disk (kernel CEEE:8F09).
             Variant::Disk => self.disk_requests() & !mask & 0x1F != 0,
             Variant::Video => false,
@@ -1162,7 +1245,8 @@ impl Board {
 
     /// The sound since the last call (or since `audio_restart`) as mono
     /// samples at `rate` Hz: the DAC plus the speaker, box-filtered, DC
-    /// removed, as the ICON's speaker (`Machine::take_audio`).
+    /// removed, as the ICON's speaker (`Machine::take_audio`), and the MIDI
+    /// synthesizer.
     pub fn take_audio(&mut self, rate: u32) -> Vec<f32> {
         let per = crate::machine::CPU_HZ as f64 / rate as f64;
         let n = ((self.cycles.saturating_sub(self.audio_cursor)) as f64 / per) as usize;
@@ -1193,6 +1277,7 @@ impl Board {
             self.audio_dc = y;
             out.push(y * 0.25);
         }
+        self.midi.mix(&mut out, self.audio_cursor as f64, per, rate);
         self.audio_level_at_cursor = level;
         self.audio_cursor += (n as f64 * per) as u64;
         self.snd_events = events.collect();
@@ -1202,6 +1287,7 @@ impl Board {
     /// Forget the sound so far: the next `take_audio` starts now.
     pub fn audio_restart(&mut self) {
         self.snd_events.clear();
+        self.midi.restart();
         self.audio_cursor = self.cycles;
         self.audio_level_at_cursor = self.sound_level();
         // From rest at this level: no pop.
@@ -1216,6 +1302,31 @@ impl Board {
         }
     }
 
+    /// Where the kernel's 8x10 console font is in RAM: 256 glyphs of 10 bytes,
+    /// bottom row first, found by its 'H'.
+    fn kernel_font(&self) -> Option<usize> {
+        const H: [u8; 10] = [0x00, 0x00, 0x44, 0x44, 0x44, 0x7C, 0x44, 0x44, 0x44, 0x00];
+        self.ram.windows(10).enumerate().filter(|(_, w)| *w == H).find_map(|(p, _)| {
+            let base = p.checked_sub(b'H' as usize * 10)?;
+            let blank = self.ram.get(base + 0x20 * 10..base + 0x21 * 10)?.iter().all(|&b| b == 0);
+            let has_letters = (b'A'..=b'Z').filter(|&c| self.ram.get(base + c as usize * 10..base + c as usize * 10 + 10).is_some_and(|g| g.iter().any(|&b| b != 0))).count() == 26;
+            (blank && has_letters).then_some(base)
+        })
+    }
+
+    /// The bundled ROM has no font of its own, so it offers the running
+    /// kernel's: copied in when `[F000:T-2]`, the ROM font's address, is read
+    /// (the 5.00 kernel does so once, as it starts). See [`ROM_FONT_AT`].
+    fn fill_rom_font(&mut self) {
+        let at = ((0x8000 + ROM_FONT_AT) as u16).to_le_bytes();
+        if self.rom[ROM_T_MINUS_2..ROM_T_MINUS_2 + 2] != at {
+            return; // another ROM, with its own font
+        }
+        if let Some(glyphs) = self.kernel_font().and_then(|f| self.ram.get(f..f + FONT_GLYPHS_LEN)) {
+            self.rom[ROM_FONT_AT + FONT_HEADER.len()..][..FONT_GLYPHS_LEN].copy_from_slice(glyphs);
+        }
+    }
+
     /// The text console (mode 0) decoded back into characters, as
     /// `icon-ci screen` reads an ICON's; empty in the graphics modes or
     /// before the kernel's console font is in RAM. The font is the kernel's
@@ -1225,14 +1336,7 @@ impl Board {
         if self.ports.get(&VIDEO_MODE).copied().unwrap_or(0x20) & 7 != 0 {
             return String::new();
         }
-        const H: [u8; 10] = [0x00, 0x00, 0x44, 0x44, 0x44, 0x7C, 0x44, 0x44, 0x44, 0x00];
-        let font = self.ram.windows(10).enumerate().filter(|(_, w)| *w == H).find_map(|(p, _)| {
-            let base = p.checked_sub(b'H' as usize * 10)?;
-            let blank = self.ram.get(base + 0x20 * 10..base + 0x21 * 10)?.iter().all(|&b| b == 0);
-            let has_letters = (b'A'..=b'Z').filter(|&c| self.ram[base + c as usize * 10..][..10].iter().any(|&b| b != 0)).count() == 26;
-            (blank && has_letters).then_some(base)
-        });
-        let Some(font) = font else { return String::new() };
+        let Some(font) = self.kernel_font() else { return String::new() };
         let glyph = |c: u8| -> [u8; 10] { std::array::from_fn(|k| self.ram[font + c as usize * 10 + 9 - k]) };
         let base = (self.port16(VIDEO_HEADER) as usize + 2) * 16;
         crate::machine::decode_console(&self.ram, base, &[&glyph])
@@ -1418,6 +1522,31 @@ mod tests {
         rom
     }
 
+    /// The 5.00 kernel reads `[F000:T-2]` for the ROM's font; Conduct draws
+    /// its text with it.
+    #[test]
+    fn the_rom_offers_the_kernels_font() {
+        let mut b = Board::new(rom_with_nvram([0; NVRAM_WORDS]));
+        // A font off the paragraph boundary, with a kernel's 'H' and capitals.
+        let font = 0x2_1B87;
+        for c in b'!'..=b'z' {
+            b.ram[font + c as usize * 10 + 3] = c;
+        }
+        let h = [0x00, 0x00, 0x44, 0x44, 0x44, 0x7C, 0x44, 0x44, 0x44, 0x00];
+        b.ram[font + b'H' as usize * 10..][..10].copy_from_slice(&h);
+        let t = b.mem_read16(0xF_FFE2) as u32;
+        let at = 0xF_0000 + b.mem_read16(0xF_0000 + t - 2) as u32;
+        assert_eq!((b.mem_read8(at + 3), b.mem_read8(at + 6)), (8, 10), "a font file's header");
+        for c in 0..256u32 {
+            for k in 0..10 {
+                assert_eq!(b.mem_read8(at + 0x20 + c * 10 + k), b.ram[font + (c * 10 + k) as usize], "glyph {c:02X} line {k}");
+            }
+        }
+        // Another ROM's table is left alone.
+        let mut b = Board::new(rom_with(&[]));
+        assert_eq!(b.mem_read16(0xF_8000 + ROM_T_MINUS_2 as u32), 0xFFFF);
+    }
+
     /// The trap unit as /sys/icon_emul drives it: an ICON program's IN from
     /// the PPI and OUT to its PCB become records and an NMI.
     #[test]
@@ -1516,6 +1645,34 @@ mod tests {
         b.cycles += 10_000;
         b.service_sound();
         assert!(!b.snd_drq, "stopped");
+    }
+
+    /// The I/O card's modem port as `SCC_MIDI.slib` sets it up plays the
+    /// synthesizer; at another speed, or without the card, it is silent.
+    #[test]
+    fn midi_on_the_io_card_is_heard() {
+        let play = |card: Variant, count: u8| {
+            let mut b = Board::new(BUNDLED_ROM.to_vec());
+            b.variant = card;
+            b.audio_restart();
+            for (reg, v) in [(9, 0xC2), (4, 0x4C), (6, 0), (7, 0), (3, 0xC1), (5, 0x68), (10, 0), (11, 0x56), (12, count), (13, 0), (14, 1), (15, 0), (1, 0x10), (9, 0x0A)] {
+                b.io_write8(SCC_B_CTL, reg);
+                b.io_write8(SCC_B_CTL, v);
+            }
+            for m in [0x90, 69, 100] {
+                if card == Variant::Io {
+                    assert_eq!(b.io_read8(SCC_B_CTL) & 4, 4, "ready to send");
+                }
+                b.io_write8(SCC_B_DATA, m);
+            }
+            b.cycles += crate::machine::CPU_HZ as u64;
+            let a = b.take_audio(22_050);
+            a[2_000..20_000].windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count()
+        };
+        // 440 Hz for 18000 samples.
+        assert!((355..=363).contains(&play(Variant::Io, 4)), "{}", play(Variant::Io, 4));
+        assert_eq!(play(Variant::Io, 8), 0, "not MIDI's speed");
+        assert_eq!(play(Variant::Video, 4), 0);
     }
 
     /// A DOS program's PC speaker: the PIT's tone at its own pitch, however

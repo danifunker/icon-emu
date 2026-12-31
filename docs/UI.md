@@ -148,4 +148,5 @@ Each machine has its own buttons:
 ## Sound and version
 
 - **sound** (top right) turns the speaker and speech on or off.
+- **MIDI keyboard** (top right) lets a MIDI keyboard connected to your computer play into the machine you are typing on. The browser asks for permission first. Browsers that can't do this, such as Safari, don't show it. See [MIDI music](ADMIN.md#midi-music).
 - Next to it, **build** shows the date and code version of the emulator you are running. Mention it when you report a problem.

@@ -506,7 +506,7 @@ impl Server {
                 if a["on"].as_bool().unwrap_or(true) {
                     let node = a["node"].as_u64().unwrap_or(24) as u8;
                     use icon_core::icon2::{rom_with_nvram, workstation_nvram, Icon2};
-                    let card = match a["card"].as_str().unwrap_or("video") {
+                    let card = match a["card"].as_str().unwrap_or("io") {
                         "io" => icon_core::icon2::Variant::Io,
                         "disk" => icon_core::icon2::Variant::Disk,
                         _ => icon_core::icon2::Variant::Video,
@@ -575,25 +575,41 @@ impl Server {
                         let path = s("path")?;
                         let rate = 22050u32;
                         let samples = m.board.take_audio(rate);
-                        let mut w = Vec::with_capacity(44 + samples.len() * 2);
-                        let data = (samples.len() * 2) as u32;
-                        w.extend_from_slice(b"RIFF");
-                        w.extend_from_slice(&(36 + data).to_le_bytes());
-                        w.extend_from_slice(b"WAVEfmt ");
-                        for v in [16u32, 1 | 1 << 16, rate, rate * 2, 2 | 16 << 16] {
-                            w.extend_from_slice(&v.to_le_bytes());
-                        }
-                        w.extend_from_slice(b"data");
-                        w.extend_from_slice(&data.to_le_bytes());
-                        for x in &samples {
-                            w.extend_from_slice(&((x.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
-                        }
-                        std::fs::write(&path, w).map_err(|e| format!("{path}: {e}"))?;
+                        write_wav(&path, rate, &samples)?;
                         Ok(json!({"path": path, "samples": samples.len(), "rate": rate}))
                     }
                     _ => Err("icon2-audio K start|save FILE.wav".into()),
                 }
             }
+            // The same for an ICON: its speaker, speech and MIDI.
+            "audio" => {
+                let b = &mut self.rig.machine_mut(slot()).map_err(e)?.board;
+                match a["what"].as_str().unwrap_or("") {
+                    "start" => {
+                        b.audio_restart();
+                        Ok(json!("recording"))
+                    }
+                    "save" => {
+                        let (path, rate) = (s("path")?, 22050u32);
+                        let samples = b.take_audio(rate);
+                        write_wav(&path, rate, &samples)?;
+                        Ok(json!({"path": path, "samples": samples.len(), "rate": rate}))
+                    }
+                    _ => Err("audio SLOT start|save FILE.wav".into()),
+                }
+            }
+            // Play the MIDI keyboard: bytes in hex.
+            "midi-in" | "icon2-midi-in" => {
+                let bytes = s("bytes")?.split_whitespace().map(|b| u8::from_str_radix(b, 16).map_err(|_| format!("{b:?} is not a hex byte"))).collect::<Result<Vec<u8>, _>>()?;
+                if cmd == "midi-in" {
+                    self.rig.machine_mut(slot()).map_err(e)?.board.midi_in(&bytes);
+                } else {
+                    let k = a["k"].as_u64().unwrap_or(0) as usize;
+                    self.rig.lan.icon2.get_mut(k).and_then(|m| m.as_mut()).ok_or(format!("ICON2 {k} is off"))?.board.midi_in(&bytes);
+                }
+                Ok(json!("ok"))
+            }
+            "midi" => Ok(json!(midi_log(&self.rig.machine(slot()).map_err(e)?.board.midi))),
             // ICON2 key numbers (hex, bit 7 = release; docs/icon2_hardware.md
             // §11): a lone key is pressed and released, e.g. 4A = F1.
             "icon2-key" => {
@@ -641,6 +657,10 @@ impl Server {
                         let b = &m.board;
                         let p = |x: u16| b.ports.get(&x).copied().unwrap_or(0);
                         Ok(json!(format!("F700 {:02X} F708 {:02X}{:02X} trap F720 {:04X} pending {} keyboard{} queue {} waiting {:?} sound F7E0 {:02X} E2 {:02X} E4 {:02X} E6 {:02X} sent {:02X?}", p(0xF700), p(0xF709), p(0xF708), b.trap_ctl, b.traps.len(), if b.kbd_xt { " XT" } else { "" }, b.kbd_queue.len(), b.kbd_byte, p(0xF7E0), p(0xF7E2), p(0xF7E4), p(0xF7E6), b.kbd_sent)))
+                    }
+                    "midi" => {
+                        // The last bytes sent to the MIDI synthesizer, with the time in seconds.
+                        Ok(json!(midi_log(&m.board.midi)))
                     }
                     "traps" => {
                         let l: Vec<String> = m.board.trap_log.drain(..).map(|(p, r, d, (cs, ip))| format!("{p:04X} {} {d:04X} at {cs:04X}:{ip:04X}", if r { "in " } else { "out" })).collect();
@@ -814,4 +834,27 @@ impl Server {
             _ => Err(format!("unknown command {cmd:?}")),
         }
     }
+}
+
+/// Write `samples` as a 16-bit mono WAV file.
+fn write_wav(path: &str, rate: u32, samples: &[f32]) -> Result<(), String> {
+    let mut w = Vec::with_capacity(44 + samples.len() * 2);
+    let data = (samples.len() * 2) as u32;
+    w.extend_from_slice(b"RIFF");
+    w.extend_from_slice(&(36 + data).to_le_bytes());
+    w.extend_from_slice(b"WAVEfmt ");
+    for v in [16u32, 1 | 1 << 16, rate, rate * 2, 2 | 16 << 16] {
+        w.extend_from_slice(&v.to_le_bytes());
+    }
+    w.extend_from_slice(b"data");
+    w.extend_from_slice(&data.to_le_bytes());
+    for x in samples {
+        w.extend_from_slice(&((x.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
+    }
+    std::fs::write(path, w).map_err(|e| format!("{path}: {e}"))
+}
+
+/// The last bytes a machine sent to its MIDI synthesizer, each with its time in seconds.
+fn midi_log(synth: &icon_core::devices::midi_synth::MidiSynth) -> Vec<String> {
+    synth.log.iter().map(|(c, b)| format!("{:.4} {b:02X}", *c as f64 / icon_core::machine::CPU_HZ as f64)).collect()
 }

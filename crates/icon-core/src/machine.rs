@@ -15,6 +15,8 @@
 
 use crate::cpu::{CpuBus, I80186};
 use crate::cpu::ChipSelects;
+use crate::devices::midi_synth::MidiSynth;
+use crate::devices::mpu401::Mpu401;
 use crate::devices::parallel::Parallel;
 use crate::devices::{arcnet::Com9026, counter::MwCounter, crtc::Crtc, nvram::Nvram, ppi8255::Ppi8255, serial::Sio8274, wd1002::{Disk, Wd1002}, rtc::Msm5832, tms5220::Tms5220};
 
@@ -25,6 +27,9 @@ use std::collections::VecDeque;
 
 /// CPU clock: 14.318 MHz crystal / 2.
 pub const CPU_HZ: u32 = 7_159_090;
+/// The MPU-401's ports, as the music programs address them.
+pub const MPU_DATA: u16 = 0xFB00;
+pub const MPU_COMMAND: u16 = 0xFB02;
 const FRAME_HZ: u32 = 60;
 
 /// Value of PPI A port A bits 0–4 (board straps). 1Fh = normal boot.
@@ -117,6 +122,10 @@ pub struct Board {
     pub unknown_io: std::collections::BTreeMap<u16, u32>,
     /// The 1 MB upgrade card is fitted (`ram_kb` 1024).
     pub mem_card: bool,
+    /// An MPU-401 on the expansion bus (FB00 data, FB02 status and command,
+    /// INT3), and the MIDI synthesizer it plays.
+    pub mpu: Mpu401,
+    pub midi: MidiSynth,
     /// The parallel printer port and the printer on it.
     pub parallel: Parallel,
     /// Last word written to the card's port CF80 (None until written).
@@ -190,6 +199,8 @@ impl Machine {
             speech_next: 0.0,
             unknown_io: Default::default(),
             mem_card: cfg.ram_kb > 512,
+            mpu: Mpu401::default(),
+            midi: MidiSynth::default(),
             parallel: Parallel::default(),
             card_latch: None,
             chip_selects: ChipSelects::default(),
@@ -236,11 +247,13 @@ impl Machine {
         self.board.wd.tick(c);
         self.board.service_keyboard();
         self.board.run_speech();
+        self.board.run_mpu();
         // INT0 is shared by the keyboard (PA7) and disk (PA5); the kernel's
         // handler polls PPI A port A. INT2 is shared by the COM9026 (PC5) and
         // the speech chip (PC4), and the printer (PPI B PC0).
         self.cpu.set_int_line(0, self.board.kbd_pending || self.board.wd.irq);
         self.cpu.set_int_line(2, self.board.arcnet.irq() || self.board.speech_irq() || self.board.parallel.intr);
+        self.cpu.set_int_line(3, self.board.mpu.irq());
         c
     }
 
@@ -323,10 +336,28 @@ impl Board {
         }
     }
 
+    /// Bring the MPU-401 up to the current cycle, and play what it sent.
+    fn run_mpu(&mut self) {
+        self.mpu.tick(self.cycles, CPU_HZ);
+        for b in self.mpu.sent.drain(..) {
+            self.midi.send(self.cycles, b);
+        }
+    }
+
+    /// Bytes from the host's MIDI keyboard.
+    pub fn midi_in(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            if let Some(m) = self.midi.keyboard(self.cycles, b) {
+                self.mpu.receive(m);
+            }
+        }
+    }
+
     /// Forget the sound so far: the next `take_audio` starts now.
     pub fn audio_restart(&mut self) {
         self.audio_cursor = self.cycles;
         self.speaker_edges.clear();
+        self.midi.restart();
         self.speech_samples.clear();
         self.speech_next = self.cycles as f64;
         self.speech_base = self.speech_next;
@@ -372,6 +403,7 @@ impl Board {
             out.push(y * 0.25);
         }
         self.mix_speech(&mut out, per_sample);
+        self.midi.mix(&mut out, self.audio_cursor as f64, per_sample, rate);
         self.audio_cursor += (n as f64 * per_sample) as u64;
         self.speaker_edges = edges.collect(); // edges after this block's end
         out
@@ -774,6 +806,8 @@ impl Board {
             0xFAE5 => self.sio.ch[0].read_control(),
             0xFAE7 => self.sio.ch[1].read_control(),
             0xF880 => self.arcnet.read_status(),
+            MPU_DATA => self.mpu.read_data(),
+            MPU_COMMAND => self.mpu.read_status(),
             0xFA01 if self.speech.is_some() => {
                 self.run_speech();
                 self.speech.as_mut().unwrap().read_status()
@@ -814,6 +848,8 @@ impl Board {
                 self.speech.as_mut().unwrap().write(val)
             }
             0xF882 => self.arcnet.command(val),
+            MPU_DATA => self.mpu.write_data(val),
+            MPU_COMMAND => self.mpu.write_command(val),
             0xF920 => self.kbd_pending = false,
             0xFAA0..=0xFAAE if port & 1 == 0 && self.has_wd => self.wd.write(((port - 0xFAA0) >> 1) as u8, val),
             0xFAE1 => self.sio.ch[0].write_data(val),

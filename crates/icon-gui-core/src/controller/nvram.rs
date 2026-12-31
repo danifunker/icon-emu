@@ -123,7 +123,7 @@ pub const ICON2_FIELDS: &[NvFieldSpec] = &[
     NvFieldSpec {
         name: "card",
         label: "Expansion card",
-        kind: NvKind::Select(&[("io", "I/O card (SCSI, serial, parallel)"), ("video", "Video card"), ("disk", "Disk card (floppy and hard disk ports, two serial)")]),
+        kind: NvKind::Select(&[("io", "I/O card (SCSI, MIDI, serial, parallel)"), ("video", "Video card"), ("disk", "Disk card (floppy and hard disk ports, two serial)")]),
     },
     NvFieldSpec { name: "board", label: "Board", kind: NvKind::Select(&[("workstation", "Workstation"), ("fileserver", "Fileserver")]) },
     NvFieldSpec { name: "ram", label: "Memory", kind: NvKind::Select(&[("512", "512 KB"), ("1024", "1 MB")]) },
